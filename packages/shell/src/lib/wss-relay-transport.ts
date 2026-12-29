@@ -237,6 +237,7 @@ interface PendingPairWaiter {
 	reject: (err: Error) => void;
 	timer: ReturnType<typeof setTimeout>;
 	cleanupAbort?: () => void;
+	settled?: boolean;
 }
 
 interface PendingRpcResponse {
@@ -510,7 +511,9 @@ export class WssRelayTransport {
 			if (waiter) {
 				clearTimeout(waiter.timer);
 				waiter.cleanupAbort?.();
-				waiter.reject(err);
+				if (!waiter.settled) {
+					waiter.reject(err);
+				}
 			}
 		}
 		for (const [reqId, pending] of this.pendingRpcs.entries()) {
@@ -534,26 +537,33 @@ export class WssRelayTransport {
 		if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
 			await this.connect();
 		}
+		if (options?.signal?.aborted) {
+			throw new WssRelayTransportError("aborted", "Pairing aborted");
+		}
 
 		const timeoutMs = options?.timeoutMs ?? 15_000;
 		return new Promise<WssRelayPairResult>((resolve, reject) => {
 			const waiter: PendingPairWaiter = {
 				resolve: (res) => {
+					if (waiter.settled) return;
+					waiter.settled = true;
 					clearTimeout(waiter.timer);
 					waiter.cleanupAbort?.();
-					if (res.ok) {
+					if (res.ok && !options?.signal?.aborted) {
 						this.bearerToken = res.token;
 					}
 					resolve(res);
 				},
 				reject: (err) => {
+					if (waiter.settled) return;
+					waiter.settled = true;
 					clearTimeout(waiter.timer);
 					waiter.cleanupAbort?.();
 					reject(err);
 				},
 				timer: setTimeout(() => {
-					const idx = this.pairWaiters.indexOf(waiter);
-					if (idx !== -1) this.pairWaiters.splice(idx, 1);
+					if (waiter.settled) return;
+					waiter.settled = true;
 					waiter.cleanupAbort?.();
 					reject(new WssRelayTransportError("timeout", "Pairing timed out"));
 				}, timeoutMs),
@@ -561,9 +571,10 @@ export class WssRelayTransport {
 
 			if (options?.signal) {
 				const onAbort = () => {
-					const idx = this.pairWaiters.indexOf(waiter);
-					if (idx !== -1) this.pairWaiters.splice(idx, 1);
+					if (waiter.settled) return;
+					waiter.settled = true;
 					clearTimeout(waiter.timer);
+					waiter.cleanupAbort?.();
 					reject(new WssRelayTransportError("aborted", "Pairing aborted"));
 				};
 				options.signal.addEventListener("abort", onAbort, { once: true });
@@ -614,6 +625,8 @@ export class WssRelayTransport {
 		return new Promise<WssRelayPairResult>((resolve, reject) => {
 			const waiter: PendingPairWaiter = {
 				resolve: (res) => {
+					if (waiter.settled) return;
+					waiter.settled = true;
 					clearTimeout(waiter.timer);
 					waiter.cleanupAbort?.();
 					if (
@@ -626,13 +639,15 @@ export class WssRelayTransport {
 					resolve(res);
 				},
 				reject: (err) => {
+					if (waiter.settled) return;
+					waiter.settled = true;
 					clearTimeout(waiter.timer);
 					waiter.cleanupAbort?.();
 					reject(err);
 				},
 				timer: setTimeout(() => {
-					const idx = this.pairWaiters.indexOf(waiter);
-					if (idx !== -1) this.pairWaiters.splice(idx, 1);
+					if (waiter.settled) return;
+					waiter.settled = true;
 					waiter.cleanupAbort?.();
 					reject(new WssRelayTransportError("timeout", "Account pairing timed out"));
 				}, timeoutMs),
@@ -640,9 +655,10 @@ export class WssRelayTransport {
 
 			if (params.signal) {
 				const onAbort = () => {
-					const idx = this.pairWaiters.indexOf(waiter);
-					if (idx !== -1) this.pairWaiters.splice(idx, 1);
+					if (waiter.settled) return;
+					waiter.settled = true;
 					clearTimeout(waiter.timer);
+					waiter.cleanupAbort?.();
 					reject(new WssRelayTransportError("aborted", "Account pairing aborted"));
 				};
 				params.signal.addEventListener("abort", onAbort, { once: true });
@@ -944,7 +960,7 @@ export class WssRelayTransport {
 
 			case "client_pair_result": {
 				const waiter = this.pairWaiters.shift();
-				if (!waiter) return;
+				if (!waiter || waiter.settled) return;
 				if (parsed.ok === true && typeof parsed.token === "string") {
 					waiter.resolve({
 						ok: true,

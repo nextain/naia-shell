@@ -386,6 +386,9 @@ export function LocalBridgeSettingsSection({
 	const accountDiscoverySeqRef = useRef(0);
 	const accountDiscoveryAbortRef = useRef<AbortController | null>(null);
 	const quickConnectAbortRef = useRef<AbortController | null>(null);
+	const manualPairAbortRef = useRef<AbortController | null>(null);
+	const desktopPairAbortRef = useRef<AbortController | null>(null);
+	const accountSnapshotRef = useRef<AccountMasterSnapshot | null>(null);
 	const accountEpochRef = useRef(0);
 	const effectiveAccountTokenRef = useRef(effectiveAccountToken);
 	effectiveAccountTokenRef.current = effectiveAccountToken;
@@ -412,6 +415,7 @@ export function LocalBridgeSettingsSection({
 		accountDiscoveryAbortRef.current?.abort();
 		accountDiscoveryAbortRef.current = null;
 		accountDiscoverySeqRef.current += 1;
+		accountSnapshotRef.current = null;
 		setAccountSnapshot(null);
 		setSelectedAccountBridgeId("");
 		setAccountBridgeLoading(false);
@@ -419,19 +423,42 @@ export function LocalBridgeSettingsSection({
 		setAccountDiscoveryHint(t("masterBridgeSync.accountBridgesEmpty"));
 	}, []);
 
-	const handleAccountDiscoverySuccess = useCallback(
-		(snap: AccountMasterSnapshot, expectedEpoch?: number) => {
-			if (isUnmountedRef.current) return;
-			if (!effectiveAccountTokenRef.current) return;
+	const acceptAccountSnapshot = useCallback(
+		(
+			snap: AccountMasterSnapshot,
+			options: {
+				expectedEpoch: number;
+				requestSeq?: number;
+				minMasterEpoch?: number;
+			},
+		): boolean => {
 			if (
-				expectedEpoch !== undefined &&
-				accountEpochRef.current !== expectedEpoch
+				isUnmountedRef.current ||
+				accountEpochRef.current !== options.expectedEpoch ||
+				!effectiveAccountTokenRef.current
 			) {
-				return;
+				return false;
+			}
+			if (
+				options.requestSeq !== undefined &&
+				options.requestSeq < accountDiscoverySeqRef.current
+			) {
+				return false;
+			}
+			const currentSnap = accountSnapshotRef.current;
+			if (currentSnap !== null && snap.masterEpoch < currentSnap.masterEpoch) {
+				return false;
+			}
+			if (
+				options.minMasterEpoch !== undefined &&
+				snap.masterEpoch < options.minMasterEpoch
+			) {
+				return false;
 			}
 			accountDiscoveryAbortRef.current?.abort();
 			accountDiscoveryAbortRef.current = null;
 			accountDiscoverySeqRef.current += 1;
+			accountSnapshotRef.current = snap;
 			setAccountSnapshot(snap);
 			setAccountBridgeLoading(false);
 			setAccountBridgeError(null);
@@ -447,8 +474,17 @@ export function LocalBridgeSettingsSection({
 					""
 				);
 			});
+			return true;
 		},
 		[],
+	);
+
+	const handleAccountDiscoverySuccess = useCallback(
+		(snap: AccountMasterSnapshot): boolean =>
+			acceptAccountSnapshot(snap, {
+				expectedEpoch: accountEpochRef.current,
+			}),
+		[acceptAccountSnapshot],
 	);
 
 	const refreshAccountBridges = useCallback(async () => {
@@ -456,6 +492,7 @@ export function LocalBridgeSettingsSection({
 			accountDiscoveryAbortRef.current?.abort();
 			accountDiscoveryAbortRef.current = null;
 			accountDiscoverySeqRef.current += 1;
+			accountSnapshotRef.current = null;
 			setAccountSnapshot(null);
 			setSelectedAccountBridgeId("");
 			setAccountBridgeError(null);
@@ -486,7 +523,10 @@ export function LocalBridgeSettingsSection({
 			) {
 				return;
 			}
-			handleAccountDiscoverySuccess(snap, startEpoch);
+			acceptAccountSnapshot(snap, {
+				expectedEpoch: startEpoch,
+				requestSeq: reqSeq,
+			});
 		} catch (err) {
 			if (
 				isUnmountedRef.current ||
@@ -499,6 +539,7 @@ export function LocalBridgeSettingsSection({
 			const isNotFound =
 				err instanceof AccountMasterDiscoveryError &&
 				err.code === "not_found";
+			accountSnapshotRef.current = null;
 			setAccountSnapshot(null);
 			setSelectedAccountBridgeId("");
 			setAccountDiscoveryHintKind(isNotFound ? "status" : "alert");
@@ -524,7 +565,7 @@ export function LocalBridgeSettingsSection({
 		discoveryClient,
 		effectiveAccountToken,
 		effectiveAccountApiBaseUrl,
-		handleAccountDiscoverySuccess,
+		acceptAccountSnapshot,
 	]);
 
 	useEffect(() => {
@@ -532,12 +573,18 @@ export function LocalBridgeSettingsSection({
 		accountDiscoveryAbortRef.current = null;
 		quickConnectAbortRef.current?.abort();
 		quickConnectAbortRef.current = null;
+		manualPairAbortRef.current?.abort();
+		manualPairAbortRef.current = null;
+		desktopPairAbortRef.current?.abort();
+		desktopPairAbortRef.current = null;
 		accountDiscoverySeqRef.current += 1;
+		accountSnapshotRef.current = null;
 		resolvedAccountMasterRef.current = null;
 		setAccountSnapshot(null);
 		setSelectedAccountBridgeId("");
 		setAccountBridgeError(null);
 		setAccountBridgeBusy(false);
+		setBusy(false);
 		setAccountDiscoveryHint(null);
 		setAccountDiscoveryHintKind("status");
 		if (!discoveryClient || !effectiveAccountToken) {
@@ -550,6 +597,10 @@ export function LocalBridgeSettingsSection({
 			accountDiscoveryAbortRef.current = null;
 			quickConnectAbortRef.current?.abort();
 			quickConnectAbortRef.current = null;
+			manualPairAbortRef.current?.abort();
+			manualPairAbortRef.current = null;
+			desktopPairAbortRef.current?.abort();
+			desktopPairAbortRef.current = null;
 		};
 	}, [
 		discoveryClient,
@@ -597,7 +648,12 @@ export function LocalBridgeSettingsSection({
 					) {
 						return;
 					}
-					handleAccountDiscoverySuccess(activeSnapshot, startEpoch);
+					const accepted = acceptAccountSnapshot(activeSnapshot, {
+						expectedEpoch: startEpoch,
+					});
+					if (!accepted) {
+						return;
+					}
 				} catch (promoteErr) {
 					if (
 						isUnmountedRef.current ||
@@ -1012,6 +1068,10 @@ export function LocalBridgeSettingsSection({
 			accountDiscoveryAbortRef.current = null;
 			quickConnectAbortRef.current?.abort();
 			quickConnectAbortRef.current = null;
+			manualPairAbortRef.current?.abort();
+			manualPairAbortRef.current = null;
+			desktopPairAbortRef.current?.abort();
+			desktopPairAbortRef.current = null;
 			if (stopRefreshTimerRef.current !== null) {
 				clearTimeout(stopRefreshTimerRef.current);
 				stopRefreshTimerRef.current = null;
@@ -1230,6 +1290,11 @@ export function LocalBridgeSettingsSection({
 
 	const handleDesktopStartAndPair = async () => {
 		if (!desktopAvailable || externalLoopbackRequired) return;
+		const startEpoch = accountEpochRef.current;
+		const startAccountToken = effectiveAccountToken;
+		desktopPairAbortRef.current?.abort();
+		const controller = new AbortController();
+		desktopPairAbortRef.current = controller;
 		setBusy(true);
 		setStatusMessage(null);
 		try {
@@ -1244,7 +1309,15 @@ export function LocalBridgeSettingsSection({
 					config.transportMode === "relay" && config.relayUrl?.trim()
 						? config.relayUrl.trim()
 						: "",
+				signal: controller.signal,
 			});
+			if (
+				isUnmountedRef.current ||
+				controller.signal.aborted ||
+				accountEpochRef.current !== startEpoch
+			) {
+				return;
+			}
 			if (!res.ok) {
 				if (res.externalLoopbackRequired) {
 					setExternalLoopbackRequired(true);
@@ -1271,22 +1344,23 @@ export function LocalBridgeSettingsSection({
 				fetchImpl,
 				onStatus: setStatusMessage,
 			});
-			if (effectiveAccountToken) {
-				const bindEpoch = accountEpochRef.current;
+			if (startAccountToken) {
 				void bindLocalBridgeAccount({
 					baseUrl: nextConfig.baseUrl,
 					transportMode: nextConfig.transportMode,
 					relayUrl: nextConfig.relayUrl,
 					bridgeId: nextConfig.bridgeId,
-					accountToken: effectiveAccountToken,
+					accountToken: startAccountToken,
 					platform: "pc",
 					fetchImpl,
+					signal: controller.signal,
 				})
 					.then((bindRes) => {
 						if (
 							bindRes.ok &&
 							!isUnmountedRef.current &&
-							accountEpochRef.current === bindEpoch
+							!controller.signal.aborted &&
+							accountEpochRef.current === startEpoch
 						) {
 							void refreshAccountBridges();
 						}
@@ -1296,7 +1370,16 @@ export function LocalBridgeSettingsSection({
 			onBridgeActivated?.();
 			setStatusMessage(t("localBridge.statusDesktopStartComplete"));
 		} finally {
-			setBusy(false);
+			if (desktopPairAbortRef.current === controller) {
+				desktopPairAbortRef.current = null;
+			}
+			if (
+				!isUnmountedRef.current &&
+				!controller.signal.aborted &&
+				accountEpochRef.current === startEpoch
+			) {
+				setBusy(false);
+			}
 		}
 	};
 
@@ -1562,6 +1645,11 @@ export function LocalBridgeSettingsSection({
 	const handlePair = async () => {
 		const trimmed = pairCode.trim();
 		if (!trimmed) return;
+		const startEpoch = accountEpochRef.current;
+		const startAccountToken = effectiveAccountToken;
+		manualPairAbortRef.current?.abort();
+		const controller = new AbortController();
+		manualPairAbortRef.current = controller;
 		setBusy(true);
 		setStatusMessage(null);
 		try {
@@ -1571,7 +1659,15 @@ export function LocalBridgeSettingsSection({
 				transportMode: config.transportMode,
 				relayUrl: config.relayUrl,
 				bridgeId: config.bridgeId,
+				signal: controller.signal,
 			});
+			if (
+				isUnmountedRef.current ||
+				controller.signal.aborted ||
+				accountEpochRef.current !== startEpoch
+			) {
+				return;
+			}
 			if (res.ok) {
 				justPairedTargetRef.current = targetKey;
 				setHealth({ ok: true });
@@ -1584,22 +1680,23 @@ export function LocalBridgeSettingsSection({
 					fetchImpl,
 					onStatus: setStatusMessage,
 				});
-				if (effectiveAccountToken) {
-					const bindEpoch = accountEpochRef.current;
+				if (startAccountToken) {
 					void bindLocalBridgeAccount({
 						baseUrl: config.baseUrl,
 						transportMode: config.transportMode,
 						relayUrl: config.relayUrl,
 						bridgeId: config.bridgeId,
-						accountToken: effectiveAccountToken,
+						accountToken: startAccountToken,
 						platform: desktopAvailable ? "pc" : "web",
 						fetchImpl,
+						signal: controller.signal,
 					})
 						.then((bindRes) => {
 							if (
 								bindRes.ok &&
 								!isUnmountedRef.current &&
-								accountEpochRef.current === bindEpoch
+								!controller.signal.aborted &&
+								accountEpochRef.current === startEpoch
 							) {
 								void refreshAccountBridges();
 							}
@@ -1620,7 +1717,16 @@ export function LocalBridgeSettingsSection({
 				);
 			}
 		} finally {
-			setBusy(false);
+			if (manualPairAbortRef.current === controller) {
+				manualPairAbortRef.current = null;
+			}
+			if (
+				!isUnmountedRef.current &&
+				!controller.signal.aborted &&
+				accountEpochRef.current === startEpoch
+			) {
+				setBusy(false);
+			}
 		}
 	};
 
@@ -1905,6 +2011,8 @@ export function LocalBridgeSettingsSection({
 										justifyContent: "space-between",
 										flexWrap: "wrap",
 										gap: 8,
+										maxWidth: "100%",
+										overflow: "hidden",
 										padding: "8px 10px",
 										borderRadius: 8,
 										border: isSelected
@@ -1918,7 +2026,14 @@ export function LocalBridgeSettingsSection({
 										cursor: "pointer",
 									}}
 								>
-									<span style={{ fontWeight: 600 }}>
+									<span
+										style={{
+											fontWeight: 600,
+											minWidth: 0,
+											overflowWrap: "anywhere",
+											wordBreak: "break-word",
+										}}
+									>
 										{formatAccountBridgeLabel(
 											bridge,
 											t("localBridge.unnamedBridgeDevice"),

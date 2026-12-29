@@ -82,8 +82,9 @@ export interface MasterBridgeSyncPanelProps {
 	}) => void;
 	/**
 	 * Called whenever a fresh `AccountMasterSnapshot` is fetched (discovery or promotion refresh).
+	 * Returning `false` rejects stale snapshots before local state or master routing is updated.
 	 */
-	onDiscoverySuccess?: (snapshot: AccountMasterSnapshot) => void;
+	onDiscoverySuccess?: (snapshot: AccountMasterSnapshot) => boolean | void;
 	/**
 	 * Optional controlled discovery refresh handler. When supplied, clicking the panel's
 	 * Refresh/Retry button delegates to the parent owner instead of issuing a second request.
@@ -419,8 +420,13 @@ export function MasterBridgeSyncPanel({
 	const [lanUrlError, setLanUrlError] = useState<string | null>(null);
 
 	const lastResolvedMasterKeyRef = useRef<string | null>(null);
+	const lastResolvedMasterEpochRef = useRef<number>(-1);
+	const activeSnapshotRef = useRef<AccountMasterSnapshot | null>(
+		accountSnapshot ?? null,
+	);
 	const discoverySeqRef = useRef(0);
 	const activeDiscoveryAbortRef = useRef<AbortController | null>(null);
+	const promoteAbortRef = useRef<AbortController | null>(null);
 	const accountEpochRef = useRef(0);
 	const prevAccountContextRef = useRef<{
 		client: AccountMasterDiscoveryClient | undefined;
@@ -455,9 +461,11 @@ export function MasterBridgeSyncPanel({
 		const bridgeId = snapshot.masterBridgeId?.trim();
 		const relayUrl = snapshot.relayUrl?.trim();
 		if (!bridgeId || !relayUrl) return;
+		if (snapshot.masterEpoch < lastResolvedMasterEpochRef.current) return;
 		const key = `${bridgeId}|${relayUrl}|${snapshot.masterEpoch}`;
 		if (lastResolvedMasterKeyRef.current === key) return;
 		lastResolvedMasterKeyRef.current = key;
+		lastResolvedMasterEpochRef.current = snapshot.masterEpoch;
 		const masterBridge = snapshot.bridges.find((b) => b.bridgeId === bridgeId);
 		const deviceName = masterBridge
 			? formatBridgeDisplayName(
@@ -487,9 +495,13 @@ export function MasterBridgeSyncPanel({
 		lastResetEpochRef.current = accountEpochRef.current;
 		activeDiscoveryAbortRef.current?.abort();
 		activeDiscoveryAbortRef.current = null;
+		promoteAbortRef.current?.abort();
+		promoteAbortRef.current = null;
 		discoverySeqRef.current += 1;
 		lastAutoDiscoverRef.current = null;
 		lastResolvedMasterKeyRef.current = null;
+		lastResolvedMasterEpochRef.current = -1;
+		activeSnapshotRef.current = null;
 		setDiscoveryHint(null);
 		setDiscoveryHintKind("status");
 		setPromoteError(null);
@@ -503,6 +515,7 @@ export function MasterBridgeSyncPanel({
 			activeDiscoveryAbortRef.current?.abort();
 			activeDiscoveryAbortRef.current = null;
 			discoverySeqRef.current += 1;
+			activeSnapshotRef.current = accountSnapshot;
 			setActiveSnapshot(accountSnapshot);
 			if (accountSnapshot !== null) {
 				setDiscoveryHint(null);
@@ -519,6 +532,8 @@ export function MasterBridgeSyncPanel({
 			mountedRef.current = false;
 			activeDiscoveryAbortRef.current?.abort();
 			activeDiscoveryAbortRef.current = null;
+			promoteAbortRef.current?.abort();
+			promoteAbortRef.current = null;
 		};
 	}, []);
 
@@ -571,10 +586,21 @@ export function MasterBridgeSyncPanel({
 				) {
 					return;
 				}
+				if (onDiscoverySuccessRef.current) {
+					const accepted = onDiscoverySuccessRef.current(snapshot);
+					if (accepted === false) {
+						return;
+					}
+				} else if (
+					activeSnapshotRef.current !== null &&
+					snapshot.masterEpoch < activeSnapshotRef.current.masterEpoch
+				) {
+					return;
+				}
+				activeSnapshotRef.current = snapshot;
 				setActiveSnapshot(snapshot);
 				setDiscoveryHint(null);
 				notifyMasterResolved(snapshot);
-				onDiscoverySuccessRef.current?.(snapshot);
 			} catch (err) {
 				if (
 					!mountedRef.current ||
@@ -592,6 +618,7 @@ export function MasterBridgeSyncPanel({
 						err instanceof AccountMasterDiscoveryError ? err.code : "unknown",
 				});
 				if (isNotFound) {
+					activeSnapshotRef.current = null;
 					setActiveSnapshot(null);
 					onDiscoveryClearedRef.current?.();
 				}
@@ -738,6 +765,10 @@ export function MasterBridgeSyncPanel({
 			const trimmedId = targetBridgeId.trim();
 			if (!trimmedId) return;
 			const startEpoch = accountEpochRef.current;
+			const promoteStartSeq = discoverySeqRef.current;
+			promoteAbortRef.current?.abort();
+			const controller = new AbortController();
+			promoteAbortRef.current = controller;
 			setPromotingBridgeId(trimmedId);
 			setPromoteError(null);
 			Logger.debug("MasterBridgeSyncPanel", "promotePcAsMaster start", {
@@ -752,31 +783,52 @@ export function MasterBridgeSyncPanel({
 						accountToken,
 						baseUrl: accountApiBaseUrl,
 						bridgeId: trimmedId,
+						signal: controller.signal,
 					});
 				}
 				if (
 					!mountedRef.current ||
+					controller.signal.aborted ||
 					accountEpochRef.current !== startEpoch
 				) {
 					return;
 				}
 				if (updated && typeof updated === "object") {
+					if (onDiscoverySuccessRef.current) {
+						const accepted = onDiscoverySuccessRef.current(updated);
+						if (accepted === false) {
+							return;
+						}
+					} else {
+						const currentSnap = activeSnapshotRef.current;
+						if (
+							currentSnap &&
+							(updated.masterEpoch < currentSnap.masterEpoch ||
+								(discoverySeqRef.current > promoteStartSeq &&
+									updated.masterEpoch <= currentSnap.masterEpoch))
+						) {
+							return;
+						}
+					}
 					activeDiscoveryAbortRef.current?.abort();
 					activeDiscoveryAbortRef.current = null;
 					discoverySeqRef.current += 1;
+					activeSnapshotRef.current = updated;
 					setActiveSnapshot(updated);
 					setDiscoveryHint(null);
 					setDiscoveryBusy(false);
 					notifyMasterResolved(updated);
-					onDiscoverySuccessRef.current?.(updated);
 				} else {
-					setActiveSnapshot((prev) =>
-						prev ? applyOptimisticPromotion(prev, trimmedId) : prev,
-					);
+					setActiveSnapshot((prev) => {
+						const next = prev ? applyOptimisticPromotion(prev, trimmedId) : prev;
+						activeSnapshotRef.current = next;
+						return next;
+					});
 				}
 			} catch {
 				if (
 					!mountedRef.current ||
+					controller.signal.aborted ||
 					accountEpochRef.current !== startEpoch
 				) {
 					return;
@@ -784,8 +836,12 @@ export function MasterBridgeSyncPanel({
 				Logger.warn("MasterBridgeSyncPanel", "promotePcAsMaster failed");
 				setPromoteError(t("masterBridgeSync.promoteFailed"));
 			} finally {
+				if (promoteAbortRef.current === controller) {
+					promoteAbortRef.current = null;
+				}
 				if (
 					mountedRef.current &&
+					!controller.signal.aborted &&
 					accountEpochRef.current === startEpoch
 				) {
 					setPromotingBridgeId(null);
@@ -1228,6 +1284,7 @@ export function MasterBridgeSyncPanel({
 												data-testid={`master-account-bridge-${bridge.bridgeId}`}
 												data-bridge-role={isMaster ? "master" : "standby"}
 												data-bridge-online={bridge.online ? "true" : "false"}
+												data-pii-exclude="true"
 											>
 												<div
 													className="naia-b3-device-info"
@@ -1403,6 +1460,7 @@ export function MasterBridgeSyncPanel({
 											key={device.tokenId}
 											className="naia-b3-device-item"
 											data-testid={`master-sync-device-${device.tokenId}`}
+											data-pii-exclude="true"
 										>
 											<div
 												className="naia-b3-device-info"

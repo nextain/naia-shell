@@ -25,8 +25,9 @@ import {
 import { MasterBridgeSyncPanel } from "../MasterBridgeSyncPanel";
 import { resolveElementLabel } from "../../lib/telemetry/ui-click-tracker";
 import {
-	type AccountMasterDiscoveryClient,
+	AccountMasterDiscoveryClient,
 	AccountMasterDiscoveryError,
+	type AccountMasterSnapshot,
 } from "../../lib/web-runtime/account-master-discovery";
 import {
 	MasterBridgeSyncClient,
@@ -5733,6 +5734,476 @@ describe("LocalBridgeSettingsSection", () => {
 				resetLocalBridgeRelayTransport();
 				vi.unstubAllGlobals();
 			}
+		});
+
+		it("aborts in-flight manual pairing on account switch so Account A is never persisted, bound, or restored (Astra B1)", async () => {
+			await setLocale("en");
+			let resolvePairA: ((res: Response) => void) | null = null;
+			let pairSignalA: AbortSignal | null | undefined;
+			const bindCalls: string[] = [];
+
+			const fetchMock = vi.fn(
+				async (input: RequestInfo | URL, init?: RequestInit) => {
+					const url = String(input);
+					if (url.endsWith("/v1/pair/exchange")) {
+						pairSignalA = init?.signal;
+						return await new Promise<Response>((resolve) => {
+							resolvePairA = resolve;
+						});
+					}
+					if (url.endsWith("/v1/account/bind")) {
+						bindCalls.push(String(init?.body ?? ""));
+						return new Response(JSON.stringify({ ok: true, bound: true }), {
+							status: 200,
+							headers: { "Content-Type": "application/json" },
+						});
+					}
+					return new Response(JSON.stringify({ ok: true }), {
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					});
+				},
+			) as unknown as typeof fetch;
+
+			const discoveryFetch = vi.fn(
+				async (_input: RequestInfo | URL, init?: RequestInit) => {
+					const auth = new Headers(init?.headers).get("authorization") ?? "";
+					if (auth.includes("acct_a_b1")) {
+						return new Response(
+							JSON.stringify({
+								ok: true,
+								accountId: "acct_a",
+								masterBridgeId: "br_acct_a_b1",
+								masterEpoch: 1,
+								leaseUntil: Date.now() + 60_000,
+								relayUrl: "wss://api.naia.land/relay",
+								bridges: [
+									{
+										bridgeId: "br_acct_a_b1",
+										deviceName: "Account A Workstation",
+										platform: "linux",
+										role: "master",
+										online: true,
+									},
+								],
+							}),
+							{ status: 200, headers: { "Content-Type": "application/json" } },
+						);
+					}
+					// Account B has no bridges (404 clears both lists)
+					return new Response(JSON.stringify({ error: "not_found" }), {
+						status: 404,
+						headers: { "Content-Type": "application/json" },
+					});
+				},
+			) as unknown as typeof fetch;
+
+			const discoveryClient = new AccountMasterDiscoveryClient({
+				fetchImpl: discoveryFetch,
+				defaultBaseUrl: "https://api-dev.naia.land",
+			});
+			const onBridgeActivated = vi.fn();
+
+			const { rerender } = render(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchMock}
+					accountDiscoveryClient={discoveryClient}
+					accountTokenOverride="acct_a_b1"
+					accountApiBaseUrlOverride="https://api-dev.naia.land"
+					onBridgeActivated={onBridgeActivated}
+				/>,
+			);
+
+			// Wait for Account A's bridge to appear in both lists
+			await screen.findByTestId("account-bridge-item-br_acct_a_b1");
+			await screen.findByTestId("master-account-bridge-br_acct_a_b1");
+
+			// Switch to HTTP mode and start manual pairing while on Account A
+			fireEvent.change(screen.getByTestId("local-bridge-transport-mode"), {
+				target: { value: "http" },
+			});
+			fireEvent.change(screen.getByTestId("local-bridge-pair-code"), {
+				target: { value: "123456" },
+			});
+			fireEvent.click(screen.getByTestId("local-bridge-pair-btn"));
+
+			await waitFor(() => {
+				expect(resolvePairA).not.toBeNull();
+			});
+			expect(pairSignalA).toBeDefined();
+			expect(pairSignalA?.aborted).toBe(false);
+
+			// Switch to Account B while Account A's manual pairing is still in flight
+			rerender(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchMock}
+					accountDiscoveryClient={discoveryClient}
+					accountTokenOverride="acct_b_b1"
+					accountApiBaseUrlOverride="https://api-dev.naia.land"
+					onBridgeActivated={onBridgeActivated}
+				/>,
+			);
+
+			// Manual pair signal must be aborted immediately on account switch
+			expect(pairSignalA?.aborted).toBe(true);
+
+			// Account B's 404 clears both lists
+			await waitFor(() => {
+				expect(
+					screen.queryByTestId("account-bridge-item-br_acct_a_b1"),
+				).toBeNull();
+				expect(
+					screen.queryByTestId("master-account-bridge-br_acct_a_b1"),
+				).toBeNull();
+			});
+
+			// Now Account A's late pairing HTTP response resolves anyway
+			resolvePairA!(
+				new Response(
+					JSON.stringify({
+						token: "tok_stale_account_a_pair",
+						tokenId: "tid_stale_a",
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				),
+			);
+			await new Promise((resolve) => setTimeout(resolve, 40));
+
+			// Assert Account A was NOT persisted, NOT bound, NOT activated, and NOT shown
+			expect(getLocalBridgeToken()).toBeFalsy();
+			expect(bindCalls).toHaveLength(0);
+			expect(onBridgeActivated).not.toHaveBeenCalled();
+			expect(
+				screen.queryByTestId("account-bridge-item-br_acct_a_b1"),
+			).toBeNull();
+			expect(
+				screen.queryByTestId("master-account-bridge-br_acct_a_b1"),
+			).toBeNull();
+		});
+
+		it("passes AbortSignal to promotePcAsMaster and aborts immediately on logout (Astra B2)", async () => {
+			await setLocale("en");
+			let promoteSignal: AbortSignal | undefined;
+			let resolvePromote: ((snap: AccountMasterSnapshot) => void) | null = null;
+
+			const discoveryClient = {
+				fetchAccountMaster: vi.fn(async () => ({
+					masterBridgeId: "br_pc_1",
+					masterEpoch: 2,
+					relayUrl: "wss://api.naia.land/relay",
+					bridges: [
+						{
+							bridgeId: "br_pc_1",
+							deviceName: "PC One",
+							platform: "linux",
+							role: "master" as const,
+							online: true,
+						},
+						{
+							bridgeId: "br_pc_2",
+							deviceName: "PC Two",
+							platform: "win32",
+							role: "standby" as const,
+							online: true,
+						},
+					],
+				})),
+				promotePcAsMaster: vi.fn(
+					async (params: { signal?: AbortSignal }) => {
+						promoteSignal = params.signal;
+						return await new Promise<AccountMasterSnapshot>((resolve) => {
+							resolvePromote = resolve;
+						});
+					},
+				),
+			} as unknown as AccountMasterDiscoveryClient;
+
+			const { rerender } = render(
+				<LocalBridgeSettingsSection
+					accountDiscoveryClient={discoveryClient}
+					accountTokenOverride="acct_b2_token"
+					accountApiBaseUrlOverride="https://api-dev.naia.land"
+				/>,
+			);
+
+			const promoteBtn = await screen.findByTestId(
+				"master-promote-bridge-br_pc_2",
+			);
+			fireEvent.click(promoteBtn);
+
+			await waitFor(() => {
+				expect(discoveryClient.promotePcAsMaster).toHaveBeenCalledTimes(1);
+			});
+			expect(promoteSignal).toBeDefined();
+			expect(promoteSignal?.aborted).toBe(false);
+
+			// Log out while promotion is in flight
+			rerender(
+				<LocalBridgeSettingsSection
+					accountDiscoveryClient={discoveryClient}
+					accountTokenOverride={null}
+					accountApiBaseUrlOverride="https://api-dev.naia.land"
+				/>,
+			);
+
+			expect(promoteSignal?.aborted).toBe(true);
+
+			// Late resolution after logout must be ignored
+			(resolvePromote as ((snap: AccountMasterSnapshot) => void) | null)?.({
+				accountId: "acct_b2",
+				masterBridgeId: "br_pc_2",
+				masterEpoch: 3,
+				leaseUntil: Date.now() + 60_000,
+				relayUrl: "wss://api.naia.land/relay",
+				bridges: [
+					{
+						bridgeId: "br_pc_1",
+						deviceName: "PC One",
+						platform: "linux",
+						role: "standby",
+						online: true,
+					},
+					{
+						bridgeId: "br_pc_2",
+						deviceName: "PC Two",
+						platform: "win32",
+						role: "master",
+						online: true,
+					},
+				],
+			});
+			await new Promise((resolve) => setTimeout(resolve, 30));
+			expect(screen.queryByTestId("master-account-bridge-br_pc_2")).toBeNull();
+		});
+
+		it("rejects stale Master promotion with lower masterEpoch after newer discovery refresh (Astra B3)", async () => {
+			await setLocale("en");
+			let fetchCount = 0;
+			let resolvePromote: ((snap: AccountMasterSnapshot) => void) | null = null;
+
+			const makeSnapshot = (
+				masterBridgeId: "br_pc_1" | "br_pc_2",
+				masterEpoch: number,
+			): AccountMasterSnapshot => ({
+				accountId: "acct_b3",
+				masterBridgeId,
+				masterEpoch,
+				leaseUntil: Date.now() + 60_000,
+				relayUrl: "wss://api.naia.land/relay",
+				bridges: [
+					{
+						bridgeId: "br_pc_1",
+						deviceName: "PC One",
+						platform: "linux",
+						role: masterBridgeId === "br_pc_1" ? "master" : "standby",
+						online: true,
+					},
+					{
+						bridgeId: "br_pc_2",
+						deviceName: "PC Two",
+						platform: "win32",
+						role: masterBridgeId === "br_pc_2" ? "master" : "standby",
+						online: true,
+					},
+				],
+			});
+
+			const discoveryClient = {
+				fetchAccountMaster: vi.fn(async () => {
+					fetchCount += 1;
+					// 1st discovery -> epoch 2 (br_pc_1); 2nd refresh -> epoch 4 (br_pc_1)
+					return fetchCount === 1
+						? makeSnapshot("br_pc_1", 2)
+						: makeSnapshot("br_pc_1", 4);
+				}),
+				promotePcAsMaster: vi.fn(async () => {
+					return await new Promise<AccountMasterSnapshot>((resolve) => {
+						resolvePromote = resolve;
+					});
+				}),
+			} as unknown as AccountMasterDiscoveryClient;
+
+			render(
+				<LocalBridgeSettingsSection
+					accountDiscoveryClient={discoveryClient}
+					accountTokenOverride="acct_b3_token"
+					accountApiBaseUrlOverride="https://api-dev.naia.land"
+				/>,
+			);
+
+			// Initial discovery resolves epoch 2 (br_pc_1 is Master)
+			await waitFor(() => {
+				expect(
+					screen
+						.getByTestId("master-account-bridge-role-br_pc_1")
+						.getAttribute("data-role"),
+				).toBe("master");
+			});
+			expect(loadLocalBridgeConfig().bridgeId).toBe("br_pc_1");
+
+			// Start Master promotion for br_pc_2
+			fireEvent.click(
+				await screen.findByTestId("master-promote-bridge-br_pc_2"),
+			);
+			await waitFor(() => {
+				expect(resolvePromote).not.toBeNull();
+			});
+
+			// Newer refresh resolves epoch 4 (br_pc_1 is still Master)
+			fireEvent.click(screen.getByTestId("account-bridge-refresh-btn"));
+			await waitFor(() => {
+				expect(fetchCount).toBe(2);
+			});
+
+			// Now older promotion resolves with lower masterEpoch 3 (br_pc_2)
+			resolvePromote!(makeSnapshot("br_pc_2", 3));
+			await new Promise((resolve) => setTimeout(resolve, 40));
+
+			// Assert BOTH lists stay at epoch 4 (br_pc_1) and persisted bridge stays br_pc_1
+			expect(
+				screen
+					.getByTestId("master-account-bridge-role-br_pc_1")
+					.getAttribute("data-role"),
+			).toBe("master");
+			expect(
+				screen
+					.getByTestId("master-account-bridge-role-br_pc_2")
+					.getAttribute("data-role"),
+			).toBe("standby");
+			expect(
+				screen
+					.getByTestId("account-bridge-item-br_pc_1")
+					.getAttribute("aria-checked"),
+			).toBe("true");
+			expect(loadLocalBridgeConfig().bridgeId).toBe("br_pc_1");
+		});
+
+		it("applies overflow wrapping on Quick Connect device names (N1) and data-pii-exclude on Master list <li> rows (N2)", async () => {
+			await setLocale("en");
+			const longName = "A".repeat(110);
+			const discoveryClient = {
+				fetchAccountMaster: vi.fn(async () => ({
+					masterBridgeId: "br_wrap_1",
+					masterEpoch: 1,
+					relayUrl: "wss://api.naia.land/relay",
+					bridges: [
+						{
+							bridgeId: "br_wrap_1",
+							deviceName: longName,
+							platform: "linux",
+							role: "master" as const,
+							online: true,
+						},
+						{
+							bridgeId: "br_wrap_2",
+							deviceName: "Private Standby Laptop",
+							platform: "macos",
+							role: "standby" as const,
+							online: true,
+						},
+					],
+				})),
+				promotePcAsMaster: vi.fn(),
+			} as unknown as AccountMasterDiscoveryClient;
+
+			render(
+				<LocalBridgeSettingsSection
+					accountDiscoveryClient={discoveryClient}
+					accountTokenOverride="acct_n1_n2_token"
+					accountApiBaseUrlOverride="https://api-dev.naia.land"
+				/>,
+			);
+
+			// N1: Quick Connect radio button & device-name span wrapping styles
+			const radioBtn = await screen.findByTestId(
+				"account-bridge-item-br_wrap_1",
+			);
+			expect(radioBtn.style.maxWidth).toBe("100%");
+			expect(radioBtn.style.overflow).toBe("hidden");
+			const nameSpan = radioBtn.querySelector("span") as HTMLElement;
+			expect(nameSpan).not.toBeNull();
+			expect(nameSpan.style.minWidth).toMatch(/^0(px)?$/);
+			expect(nameSpan.style.overflowWrap).toBe("anywhere");
+			expect(nameSpan.style.wordBreak).toBe("break-word");
+
+			// N2: Account bridge list <li> row has data-pii-exclude="true" and resolveElementLabel(li) === ""
+			const accountLi = await screen.findByTestId(
+				"master-account-bridge-br_wrap_2",
+			);
+			expect(accountLi.getAttribute("data-pii-exclude")).toBe("true");
+			expect(resolveElementLabel(accountLi)).toBe("");
+			const promoteActionBtn = screen.getByTestId(
+				"master-promote-bridge-br_wrap_2",
+			);
+			expect(promoteActionBtn.getAttribute("data-track-id")).toBe(
+				"web.master-bridge-sync.promote-bridge",
+			);
+
+			// N2: Paired devices list <li> row also has data-pii-exclude="true" and resolveElementLabel(li) === ""
+			const memMap = new Map<string, string>();
+			const memStorage = {
+				getItem: (key: string) => memMap.get(key) ?? null,
+				setItem: (key: string, value: string) => {
+					memMap.set(key, value);
+				},
+				removeItem: (key: string) => {
+					memMap.delete(key);
+				},
+			};
+			const transport: MasterBridgeRpcTransport = {
+				async request(
+					req: MasterBridgeRpcRequest,
+				): Promise<MasterBridgeRpcResponse> {
+					if (req.method === "GET" && req.path === "/v1/master-state/devices") {
+						return {
+							status: 200,
+							body: {
+								devices: [
+									{
+										tokenId: "tok_n2_device_1",
+										deviceName: "Alice Personal Phone",
+										platform: "ios",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+								],
+							},
+						};
+					}
+					return { status: 404, body: { error: "not_found" } };
+				},
+			};
+			const syncClient = new MasterBridgeSyncClient({
+				transport,
+				bridgeId: "br_wrap_1",
+				deviceId: "dev-pc-1",
+				cache: new MasterStateLocalCache(memStorage),
+			});
+
+			render(
+				<MasterBridgeSyncPanel
+					paired={true}
+					syncClient={syncClient}
+					bridgeConfig={{
+						baseUrl: "http://127.0.0.1:3940",
+						adapter: "agy",
+						persistToken: true,
+						transportMode: "http",
+					}}
+				/>,
+			);
+
+			const pairedLi = await screen.findByTestId(
+				"master-sync-device-tok_n2_device_1",
+			);
+			expect(pairedLi.getAttribute("data-pii-exclude")).toBe("true");
+			expect(resolveElementLabel(pairedLi)).toBe("");
+			const revokeBtn = screen.getByTestId(
+				"master-sync-revoke-tok_n2_device_1",
+			);
+			expect(revokeBtn.getAttribute("data-track-id")).toBe(
+				"web.master-bridge-sync.revoke-device",
+			);
 		});
 	});
 });

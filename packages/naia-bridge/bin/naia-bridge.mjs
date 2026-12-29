@@ -79,7 +79,7 @@ export function formatHelpText() {
 		"  --open                               Open the Connect URL in the browser",
 		"  --no-open                            Never open the browser automatically",
 		"  --relay-url <url>                    Outbound relay WebSocket URL (default: wss://api.naia.land; --dev: wss://api-dev.naia.land)",
-		"  --no-relay                           Disable default outbound WSS relay (local-only mode; env: NAIA_BRIDGE_NO_RELAY=1)",
+		"  --no-relay                           Disable default outbound WSS relay (listener settings unchanged; env: NAIA_BRIDGE_NO_RELAY=1)",
 		"  --account-token <token>              Naia account Bearer token for automatic Account Master registration",
 		"                                       (env: NAIA_BRIDGE_ACCOUNT_TOKEN)",
 		"  --device-name <name>                 Friendly device name for this bridge (default: hostname)",

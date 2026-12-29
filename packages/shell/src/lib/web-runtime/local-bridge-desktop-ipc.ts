@@ -52,6 +52,7 @@ export interface DesktopBridgeIpcDeps {
 	allowExec?: boolean;
 	allowBrowser?: boolean;
 	relayUrl?: string;
+	signal?: AbortSignal;
 }
 
 export type AutoStartAndPairResult =
@@ -350,6 +351,13 @@ function resolveDesktopAdkPath(
 export async function autoStartAndPairDesktopBridge(
 	deps?: DesktopBridgeIpcDeps,
 ): Promise<AutoStartAndPairResult> {
+	if (deps?.signal?.aborted) {
+		return {
+			ok: false,
+			externalLoopbackRequired: false,
+			message: "aborted",
+		};
+	}
 	let workspaceAllow = deps?.workspaceAllow;
 	let allowExec = deps?.allowExec;
 	let allowBrowser = deps?.allowBrowser;
@@ -414,6 +422,14 @@ export async function autoStartAndPairDesktopBridge(
 		};
 	}
 
+	if (deps?.signal?.aborted) {
+		return {
+			ok: false,
+			externalLoopbackRequired: false,
+			message: "aborted",
+		};
+	}
+
 	if (
 		snapshot.mode === "external-loopback" ||
 		Boolean(snapshot.error?.includes("external_loopback_required"))
@@ -442,7 +458,15 @@ export async function autoStartAndPairDesktopBridge(
 			persistToken: deps?.persistToken ?? loadLocalBridgeConfig().persistToken,
 			fetchImpl: deps?.fetchImpl,
 			transportMode: "http",
+			signal: deps?.signal,
 		});
+		if (deps?.signal?.aborted) {
+			return {
+				ok: false,
+				externalLoopbackRequired: false,
+				message: "aborted",
+			};
+		}
 		if (!pairRes.ok) {
 			return {
 				ok: false,
@@ -464,6 +488,13 @@ export async function autoStartAndPairDesktopBridge(
 		};
 	}
 
+	if (deps?.signal?.aborted) {
+		return {
+			ok: false,
+			externalLoopbackRequired: false,
+			message: "aborted",
+		};
+	}
 	const existingToken = getLocalBridgeToken();
 	if (existingToken) {
 		saveLocalBridgeConfig({

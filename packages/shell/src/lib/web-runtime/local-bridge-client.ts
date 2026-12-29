@@ -7,6 +7,7 @@ import { getStoredLocalSessionId, useChatStore } from "../../stores/chat";
 import { localBridgeErrorGuidance } from "./local-bridge-error-guidance";
 import {
 	WssRelayTransport,
+	WssRelayTransportError,
 	type WssRpcResponse,
 } from "../wss-relay-transport";
 import {
@@ -1338,8 +1339,12 @@ export async function pairLocalBridge(
 		relayUrl?: string;
 		bridgeId?: string;
 		webSocketFactory?: (url: string) => WebSocket;
+		signal?: AbortSignal;
 	},
 ): Promise<PairResult> {
+	if (options?.signal?.aborted) {
+		return { ok: false, error: "aborted" };
+	}
 	const root = normalizeBaseUrl(baseUrl);
 	const fetchImpl = options?.fetchImpl ?? fetch;
 	const cfg = loadLocalBridgeConfig();
@@ -1358,7 +1363,15 @@ export async function pairLocalBridge(
 				effectiveCfg.bridgeId,
 				{ webSocketFactory: options?.webSocketFactory },
 			);
-			const pairRes = await transport.pair(code.trim());
+			if (options?.signal?.aborted) {
+				return { ok: false, error: "aborted" };
+			}
+			const pairRes = await transport.pair(code.trim(), {
+				signal: options?.signal,
+			});
+			if (options?.signal?.aborted) {
+				return { ok: false, error: "aborted" };
+			}
 			if (!pairRes.ok || !pairRes.token) {
 				return {
 					ok: false,
@@ -1376,6 +1389,12 @@ export async function pairLocalBridge(
 				expiresAt: pairRes.expiresAt,
 			};
 		} catch (err) {
+			if (
+				options?.signal?.aborted ||
+				(err instanceof WssRelayTransportError && err.code === "aborted")
+			) {
+				return { ok: false, error: "aborted" };
+			}
 			return {
 				ok: false,
 				error: err instanceof Error ? err.message : String(err),
@@ -1392,7 +1411,11 @@ export async function pairLocalBridge(
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify({ code: code.trim() }),
+			...(options?.signal ? { signal: options.signal } : {}),
 		});
+		if (options?.signal?.aborted) {
+			return { ok: false, error: "aborted" };
+		}
 		const data = (await res.json().catch(() => ({}))) as {
 			token?: string;
 			tokenId?: string;
@@ -1400,6 +1423,9 @@ export async function pairLocalBridge(
 			message?: string;
 			error?: string;
 		};
+		if (options?.signal?.aborted) {
+			return { ok: false, error: "aborted" };
+		}
 		if (!res.ok || typeof data.token !== "string" || !data.token) {
 			return {
 				ok: false,
@@ -1417,6 +1443,12 @@ export async function pairLocalBridge(
 			expiresAt: data.expiresAt,
 		};
 	} catch (err) {
+		if (
+			options?.signal?.aborted ||
+			(err instanceof Error && err.name === "AbortError")
+		) {
+			return { ok: false, error: "aborted" };
+		}
 		return {
 			ok: false,
 			error: formatLocalBridgeFetchError(err, root),
@@ -1448,7 +1480,11 @@ export async function bindLocalBridgeAccount(options: {
 	token?: string;
 	fetchImpl?: typeof fetch;
 	webSocketFactory?: (url: string) => WebSocket;
+	signal?: AbortSignal;
 }): Promise<BindLocalBridgeAccountResult> {
+	if (options.signal?.aborted) {
+		return { ok: false, error: "aborted" };
+	}
 	const accountToken = options.accountToken.trim();
 	if (!accountToken) {
 		return { ok: false, error: "missing_account_token" };
@@ -1484,7 +1520,11 @@ export async function bindLocalBridgeAccount(options: {
 				...(options.deviceName ? { deviceName: options.deviceName } : {}),
 				...(options.platform ? { platform: options.platform } : {}),
 			}),
+			...(options.signal ? { signal: options.signal } : {}),
 		});
+		if (options.signal?.aborted) {
+			return { ok: false, error: "aborted" };
+		}
 		const data = (await res.json().catch(() => ({}))) as {
 			ok?: boolean;
 			bound?: boolean;
@@ -1494,6 +1534,9 @@ export async function bindLocalBridgeAccount(options: {
 			error?: string;
 			message?: string;
 		};
+		if (options.signal?.aborted) {
+			return { ok: false, error: "aborted" };
+		}
 		if (!res.ok || data.ok !== true) {
 			return {
 				ok: false,
@@ -1508,6 +1551,12 @@ export async function bindLocalBridgeAccount(options: {
 			relayActive: data.relayActive,
 		};
 	} catch (err) {
+		if (
+			options.signal?.aborted ||
+			(err instanceof Error && err.name === "AbortError")
+		) {
+			return { ok: false, error: "aborted" };
+		}
 		return {
 			ok: false,
 			error: err instanceof Error ? err.message : String(err),

@@ -528,4 +528,142 @@ describe("WssRelayTransport (B-P1-1 real relay-server integration & unit tests)"
 		await new Promise((r) => setTimeout(r, 60));
 		expect(received.length).toBe(countAfterUnsub);
 	});
+
+	it("tombstones aborted pairing waiters in FIFO order so delayed failure/token frames never steal retry slots (Astra B4)", async () => {
+		class FakeRelaySocket extends EventTarget {
+			static readonly CONNECTING = 0;
+			static readonly OPEN = 1;
+			static readonly CLOSING = 2;
+			static readonly CLOSED = 3;
+
+			readonly url: string;
+			readyState = FakeRelaySocket.CONNECTING;
+			sentFrames: Array<Record<string, unknown>> = [];
+
+			constructor(url: string) {
+				super();
+				this.url = url;
+			}
+
+			send(data: string): void {
+				this.sentFrames.push(JSON.parse(data) as Record<string, unknown>);
+			}
+
+			open(): void {
+				this.readyState = FakeRelaySocket.OPEN;
+				this.dispatchEvent(new Event("open"));
+			}
+
+			emitMessage(payload: Record<string, unknown>): void {
+				this.dispatchEvent(
+					new MessageEvent("message", { data: JSON.stringify(payload) }),
+				);
+			}
+
+			close(): void {
+				this.readyState = FakeRelaySocket.CLOSED;
+				this.dispatchEvent(new CloseEvent("close"));
+			}
+		}
+
+		const origWebSocket = globalThis.WebSocket;
+		(globalThis as unknown as { WebSocket: unknown }).WebSocket = FakeRelaySocket;
+
+		try {
+			// Case 1: Delayed failure from aborted attempt #1 must NOT be delivered to retry #2
+			let sock1: FakeRelaySocket | null = null;
+			const transport1 = new WssRelayTransport({
+				relayUrl: "wss://api.naia.land/relay",
+				bridgeId: "br_fifo_fail",
+				autoReconnect: false,
+				heartbeatIntervalMs: 0,
+				webSocketFactory: (url) => {
+					sock1 = new FakeRelaySocket(url);
+					return sock1 as unknown as WebSocket;
+				},
+			});
+			cleanups.push(() => transport1.close());
+
+			const connectP1 = transport1.connect();
+			sock1!.open();
+			await connectP1;
+
+			const abort1 = new AbortController();
+			const pair1 = transport1.pairWithAccountToken({
+				accountToken: "acct_tok_1",
+				signal: abort1.signal,
+			});
+			abort1.abort();
+			await expect(pair1).rejects.toMatchObject({ code: "aborted" });
+
+			const pair2 = transport1.pairWithAccountToken({
+				accountToken: "acct_tok_2",
+			});
+
+			// Inject delayed failure for aborted #1, then actual failure for retry #2
+			sock1!.emitMessage({
+				type: "client_pair_result",
+				ok: false,
+				errorCode: "old_failure",
+			});
+			sock1!.emitMessage({
+				type: "client_pair_result",
+				ok: false,
+				errorCode: "retry_failure",
+			});
+
+			const res2 = await pair2;
+			expect(res2).toMatchObject({ ok: false, errorCode: "retry_failure" });
+
+			// Case 2: Delayed token from aborted attempt #1 must NOT be delivered to retry #2
+			let sock2: FakeRelaySocket | null = null;
+			const transport2 = new WssRelayTransport({
+				relayUrl: "wss://api.naia.land/relay",
+				bridgeId: "br_fifo_tok",
+				autoReconnect: false,
+				heartbeatIntervalMs: 0,
+				webSocketFactory: (url) => {
+					sock2 = new FakeRelaySocket(url);
+					return sock2 as unknown as WebSocket;
+				},
+			});
+			cleanups.push(() => transport2.close());
+
+			const connectP2 = transport2.connect();
+			sock2!.open();
+			await connectP2;
+
+			const abort2 = new AbortController();
+			const pairTok1 = transport2.pairWithAccountToken({
+				accountToken: "acct_tok_old",
+				signal: abort2.signal,
+			});
+			abort2.abort();
+			await expect(pairTok1).rejects.toMatchObject({ code: "aborted" });
+
+			const pairTok2 = transport2.pairWithAccountToken({
+				accountToken: "acct_tok_retry",
+			});
+
+			// Inject delayed old_token for aborted #1, then retry_token for #2
+			sock2!.emitMessage({
+				type: "client_pair_result",
+				ok: true,
+				token: "old_token",
+			});
+			expect(transport2.getBearerToken()).toBeNull();
+
+			sock2!.emitMessage({
+				type: "client_pair_result",
+				ok: true,
+				token: "retry_token",
+			});
+
+			const resTok2 = await pairTok2;
+			expect(resTok2).toMatchObject({ ok: true, token: "retry_token" });
+			expect(transport2.getBearerToken()).toBe("retry_token");
+		} finally {
+			(globalThis as unknown as { WebSocket: unknown }).WebSocket = origWebSocket;
+		}
+	});
 });
