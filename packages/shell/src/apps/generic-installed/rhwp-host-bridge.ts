@@ -39,6 +39,7 @@ export type NaiaWordSaveToDocsErrorCode =
 	| "INVALID_FORMAT"
 	| "FILE_TOO_LARGE"
 	| "FILE_EXISTS"
+	| "OVERWRITE_DECLINED"
 	| "UNSUPPORTED_HOST"
 	| "WRITE_FAILED";
 
@@ -151,6 +152,10 @@ function canSaveWordDocsViaWebFs(): boolean {
 
 export interface RhwpHostBridgeOptions {
 	onError?: (message: string | null) => void;
+	confirmOverwrite?: (
+		path: string,
+		fileName: string,
+	) => boolean | Promise<boolean>;
 }
 
 let wordRequestCounter = 0;
@@ -528,6 +533,43 @@ export function installRhwpHostBridge(
 						error: `File already exists at ${logicalPath}. Set overwrite: true to replace it.`,
 					});
 					return;
+				}
+				if (existed && overwrite) {
+					let approved = false;
+					try {
+						approved =
+							(options?.confirmOverwrite
+								? await options.confirmOverwrite(
+										logicalPath,
+										nameCheck.fileName,
+									)
+								: typeof window !== "undefined" &&
+									  typeof window.confirm === "function"
+									? window.confirm(
+											`기존 파일("${nameCheck.fileName}")을 덮어쓰시겠습니까?`,
+										)
+									: false) === true;
+					} catch {
+						approved = false;
+					}
+					if (!approved) {
+						Logger.debug(
+							"RhwpHostBridge",
+							"User declined overwriting existing work/docs file",
+							{
+								requestId,
+								path: logicalPath,
+							},
+						);
+						reply({
+							ok: false,
+							errorCode:
+								"OVERWRITE_DECLINED" satisfies NaiaWordSaveToDocsErrorCode,
+							path: logicalPath,
+							error: "User declined overwriting the existing file.",
+						});
+						return;
+					}
 				}
 				await fs.ensureDir(parentRelDir);
 				await fs.writeBytes(opfsRelPath, rawBytes);

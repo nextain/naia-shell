@@ -643,13 +643,16 @@ describe("rhwp-host-bridge — naia-word:save-to-docs host handler", () => {
 		}
 	});
 
-	it("returns FILE_EXISTS without modifying existing work/docs file when overwrite is false, and replaces when overwrite is true", async () => {
+	it("returns FILE_EXISTS without prompting when overwrite is false, and replaces when overwrite is true and host confirms", async () => {
 		const memFs = createMemoryWebFs();
 		await memFs.writeBytes("naia-adk/work/docs/notice.docx", zipDocxBytes);
 		setWebFsForTests(memFs);
 
+		const confirmOverwrite = vi.fn().mockResolvedValue(true);
 		const { iframe, fakeWindow, postMessage } = makeFakeFrame();
-		const dispose = installRhwpHostBridge(iframe, NAIA_WORD_APP_ID);
+		const dispose = installRhwpHostBridge(iframe, NAIA_WORD_APP_ID, {
+			confirmOverwrite,
+		});
 		try {
 			// Default overwrite (omitted -> false)
 			window.dispatchEvent(
@@ -678,12 +681,13 @@ describe("rhwp-host-bridge — naia-word:save-to-docs host handler", () => {
 				}),
 				"*",
 			);
+			expect(confirmOverwrite).not.toHaveBeenCalled();
 			// Original bytes untouched
 			expect(await memFs.readBytes?.("naia-adk/work/docs/notice.docx")).toEqual(
 				zipDocxBytes,
 			);
 
-			// Explicit overwrite: true
+			// Explicit overwrite: true with host confirmation -> ok: true, overwritten: true
 			window.dispatchEvent(
 				new MessageEvent("message", {
 					source: fakeWindow,
@@ -701,6 +705,11 @@ describe("rhwp-host-bridge — naia-word:save-to-docs host handler", () => {
 			);
 
 			await vi.waitFor(() => expect(postMessage).toHaveBeenCalledTimes(2));
+			expect(confirmOverwrite).toHaveBeenCalledTimes(1);
+			expect(confirmOverwrite).toHaveBeenCalledWith(
+				"opfs://naia-adk/work/docs/notice.docx",
+				"notice.docx",
+			);
 			expect(postMessage).toHaveBeenLastCalledWith(
 				{
 					type: NAIA_WORD_SAVE_TO_DOCS_RESULT_MESSAGE_TYPE,
@@ -716,7 +725,200 @@ describe("rhwp-host-bridge — naia-word:save-to-docs host handler", () => {
 			expect(await memFs.readBytes?.("naia-adk/work/docs/notice.docx")).toEqual(
 				updatedZipBytes,
 			);
+
+			// Non-existent file with overwrite: true does NOT prompt and returns overwritten: false
+			window.dispatchEvent(
+				new MessageEvent("message", {
+					source: fakeWindow,
+					origin: "null",
+					data: {
+						type: NAIA_WORD_SAVE_TO_DOCS_MESSAGE_TYPE,
+						requestId: "new-file-1",
+						fileName: "brand-new.docx",
+						overwrite: true,
+						mimeType:
+							"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+						bytes: updatedZipBytes,
+					},
+				}),
+			);
+
+			await vi.waitFor(() => expect(postMessage).toHaveBeenCalledTimes(3));
+			expect(confirmOverwrite).toHaveBeenCalledTimes(1);
+			expect(postMessage).toHaveBeenLastCalledWith(
+				{
+					type: NAIA_WORD_SAVE_TO_DOCS_RESULT_MESSAGE_TYPE,
+					requestId: "new-file-1",
+					ok: true,
+					path: "opfs://naia-adk/work/docs/brand-new.docx",
+					fileName: "brand-new.docx",
+					bytesLength: updatedZipBytes.byteLength,
+					overwritten: false,
+				},
+				"*",
+			);
 		} finally {
+			dispose();
+		}
+	});
+
+	it("returns OVERWRITE_DECLINED and preserves original bytes when confirmOverwrite returns false or throws", async () => {
+		const memFs = createMemoryWebFs();
+		await memFs.writeBytes("naia-adk/work/docs/notice.docx", zipDocxBytes);
+		setWebFsForTests(memFs);
+
+		const confirmOverwrite = vi
+			.fn()
+			.mockResolvedValueOnce(false)
+			.mockRejectedValueOnce(new Error("dialog failed"));
+		const { iframe, fakeWindow, postMessage } = makeFakeFrame();
+		const dispose = installRhwpHostBridge(iframe, NAIA_WORD_APP_ID, {
+			confirmOverwrite,
+		});
+		try {
+			window.dispatchEvent(
+				new MessageEvent("message", {
+					source: fakeWindow,
+					origin: "null",
+					data: {
+						type: NAIA_WORD_SAVE_TO_DOCS_MESSAGE_TYPE,
+						requestId: "decline-1",
+						fileName: "notice.docx",
+						overwrite: true,
+						bytes: updatedZipBytes,
+					},
+				}),
+			);
+
+			await vi.waitFor(() => expect(postMessage).toHaveBeenCalledTimes(1));
+			expect(postMessage).toHaveBeenLastCalledWith(
+				{
+					type: NAIA_WORD_SAVE_TO_DOCS_RESULT_MESSAGE_TYPE,
+					requestId: "decline-1",
+					ok: false,
+					errorCode: "OVERWRITE_DECLINED",
+					path: "opfs://naia-adk/work/docs/notice.docx",
+					error: "User declined overwriting the existing file.",
+				},
+				"*",
+			);
+			expect(await memFs.readBytes?.("naia-adk/work/docs/notice.docx")).toEqual(
+				zipDocxBytes,
+			);
+
+			// Throwing confirmOverwrite also fails closed
+			window.dispatchEvent(
+				new MessageEvent("message", {
+					source: fakeWindow,
+					origin: "null",
+					data: {
+						type: NAIA_WORD_SAVE_TO_DOCS_MESSAGE_TYPE,
+						requestId: "decline-throw",
+						fileName: "notice.docx",
+						overwrite: true,
+						bytes: updatedZipBytes,
+					},
+				}),
+			);
+
+			await vi.waitFor(() => expect(postMessage).toHaveBeenCalledTimes(2));
+			expect(postMessage).toHaveBeenLastCalledWith(
+				{
+					type: NAIA_WORD_SAVE_TO_DOCS_RESULT_MESSAGE_TYPE,
+					requestId: "decline-throw",
+					ok: false,
+					errorCode: "OVERWRITE_DECLINED",
+					path: "opfs://naia-adk/work/docs/notice.docx",
+					error: "User declined overwriting the existing file.",
+				},
+				"*",
+			);
+			expect(await memFs.readBytes?.("naia-adk/work/docs/notice.docx")).toEqual(
+				zipDocxBytes,
+			);
+		} finally {
+			dispose();
+		}
+	});
+
+	it("fails closed with OVERWRITE_DECLINED when confirmOverwrite is omitted and window.confirm returns false or is unavailable", async () => {
+		const memFs = createMemoryWebFs();
+		await memFs.writeBytes("naia-adk/work/docs/notice.docx", zipDocxBytes);
+		setWebFsForTests(memFs);
+
+		const originalConfirm = window.confirm;
+		const { iframe, fakeWindow, postMessage } = makeFakeFrame();
+		const dispose = installRhwpHostBridge(iframe, NAIA_WORD_APP_ID);
+		try {
+			// Case 1: window.confirm returns false
+			const confirmSpy = vi.fn().mockReturnValue(false);
+			window.confirm = confirmSpy;
+			window.dispatchEvent(
+				new MessageEvent("message", {
+					source: fakeWindow,
+					origin: "null",
+					data: {
+						type: NAIA_WORD_SAVE_TO_DOCS_MESSAGE_TYPE,
+						requestId: "win-confirm-false",
+						fileName: "notice.docx",
+						overwrite: true,
+						bytes: updatedZipBytes,
+					},
+				}),
+			);
+
+			await vi.waitFor(() => expect(postMessage).toHaveBeenCalledTimes(1));
+			expect(confirmSpy).toHaveBeenCalledWith(
+				'기존 파일("notice.docx")을 덮어쓰시겠습니까?',
+			);
+			expect(postMessage).toHaveBeenLastCalledWith(
+				{
+					type: NAIA_WORD_SAVE_TO_DOCS_RESULT_MESSAGE_TYPE,
+					requestId: "win-confirm-false",
+					ok: false,
+					errorCode: "OVERWRITE_DECLINED",
+					path: "opfs://naia-adk/work/docs/notice.docx",
+					error: "User declined overwriting the existing file.",
+				},
+				"*",
+			);
+			expect(await memFs.readBytes?.("naia-adk/work/docs/notice.docx")).toEqual(
+				zipDocxBytes,
+			);
+
+			// Case 2: window.confirm is unavailable
+			(window as unknown as { confirm?: unknown }).confirm = undefined;
+			window.dispatchEvent(
+				new MessageEvent("message", {
+					source: fakeWindow,
+					origin: "null",
+					data: {
+						type: NAIA_WORD_SAVE_TO_DOCS_MESSAGE_TYPE,
+						requestId: "win-confirm-unavailable",
+						fileName: "notice.docx",
+						overwrite: true,
+						bytes: updatedZipBytes,
+					},
+				}),
+			);
+
+			await vi.waitFor(() => expect(postMessage).toHaveBeenCalledTimes(2));
+			expect(postMessage).toHaveBeenLastCalledWith(
+				{
+					type: NAIA_WORD_SAVE_TO_DOCS_RESULT_MESSAGE_TYPE,
+					requestId: "win-confirm-unavailable",
+					ok: false,
+					errorCode: "OVERWRITE_DECLINED",
+					path: "opfs://naia-adk/work/docs/notice.docx",
+					error: "User declined overwriting the existing file.",
+				},
+				"*",
+			);
+			expect(await memFs.readBytes?.("naia-adk/work/docs/notice.docx")).toEqual(
+				zipDocxBytes,
+			);
+		} finally {
+			window.confirm = originalConfirm;
 			dispose();
 		}
 	});
