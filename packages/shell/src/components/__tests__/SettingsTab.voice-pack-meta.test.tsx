@@ -390,4 +390,41 @@ describe("SettingsTab custom browser voice pack metadata UX", () => {
 		expect(cancelSpy).toHaveBeenCalledTimes(1);
 		resolvePreview({ played: false });
 	});
+
+	it('defines a non-empty "settings.voicePreviewStop" label across all 14 locale tables', async () => {
+		const locales = [
+			"ko",
+			"en",
+			"ja",
+			"zh",
+			"fr",
+			"de",
+			"ru",
+			"es",
+			"ar",
+			"hi",
+			"bn",
+			"pt",
+			"id",
+			"vi",
+		] as const;
+
+		for (const locale of locales) {
+			const mod = (await import(`../../lib/locales/${locale}.ts`)) as {
+				default: Record<string, string | undefined>;
+			};
+			const value = mod.default["settings.voicePreviewStop"];
+			expect(
+				Object.prototype.hasOwnProperty.call(
+					mod.default,
+					"settings.voicePreviewStop",
+				),
+				`${locale} is missing settings.voicePreviewStop`,
+			).toBe(true);
+			expect(
+				typeof value === "string" && value.trim().length > 0,
+				`${locale} has empty settings.voicePreviewStop`,
+			).toBe(true);
+		}
+	});
 });
