@@ -32,8 +32,11 @@ OpenClaw, Hermes, or any local OpenAI-compatible LLM) a face and voice via
 **Web App (`www.naia.land/app`) and Native Desktop App (Windows / macOS / Linux)
 share one `naia-shell` frontend (1:1 single source).** **Windows (`.exe`/`.msi`),
 Direct macOS (`.dmg`), and Linux** Native Desktop App builds bundle and auto-start
-embedded `naia-bridge` locally so they launch and run **100% offline** out of the
-box — zero separate Node.js installation or cloud login required. The **Mac App
+embedded `naia-bridge` locally so they support local/disconnected operation out
+of the box — zero separate Node.js installation or cloud login required (default
+bridge startup keeps the outbound encrypted relay enabled for optional remote
+access; set `NAIA_BRIDGE_NO_RELAY=1` or pass `--no-relay` for strict local-only
+/ zero-egress startup). The **Mac App
 Store (MAS)** sandbox build (`packages/shell/src-tauri/tauri.conf.mas.json`,
 `naia_bridge_sidecar.rs`) excludes embedded `naia-bridge` sidecar resources due
 to macOS App Sandbox restrictions and connects to a separately user-launched
@@ -49,7 +52,7 @@ flagship public surface of the Naia Visual Agent stack.
 |---|---|---|---|
 | Avatar creation | Character Card (`.png` / `.json` / `.charx`) → `.nva` video avatar + `.naia` theme. No VRM/Live2D/Blender rigging | VRM/Live2D model + rigging workflow | None — text only |
 | Lip-sync | Pre-baked speech atlas with real-time browser lip-sync playback (`.nva`) | Real-time VRM mouth morphs | None |
-| Runtime | Unified single-source `naia-shell`: zero-install browser PWA ([www.naia.land/app](https://www.naia.land/app)) with WebGPU/WebLLM + OPFS local files, or Native Desktop App (Windows `.exe`/`.msi`, Direct macOS `.dmg`, and Linux bundle embedded `naia-bridge` 100% offline out of the box; Mac App Store sandbox build connects to a user-launched `naia-bridge` over local-only loopback or an encrypted outbound relay) | App install + GPU model | Terminal / web chat |
+| Runtime | Unified single-source `naia-shell`: zero-install browser PWA ([www.naia.land/app](https://www.naia.land/app)) with WebGPU/WebLLM + OPFS local files, or Native Desktop App (Windows `.exe`/`.msi`, Direct macOS `.dmg`, and Linux bundle embedded `naia-bridge` for local/disconnected use out of the box with zero separate Node.js or cloud login — set `NAIA_BRIDGE_NO_RELAY=1` or `--no-relay` for strict zero-egress startup; Mac App Store sandbox build connects to a user-launched `naia-bridge` over local-only loopback or an encrypted outbound relay) | App install + GPU model | Terminal / web chat |
 | Agent & workspace | Built-in file explorer, document/slide tools, static web publishing (`p.naia.land`), plus `naia-bridge` (subscription CLI / local OpenAI / SSH) and `naia-mcp` (memory & KB MCP server) | Chat + TTS overlay | Files via tools, no face or voice |
 
 ## What ships in this monorepo today (`v0.2.6`)
@@ -89,7 +92,7 @@ pnpm -C packages/naia-bridge run build && pnpm -C packages/naia-bridge test
 node --test scripts/__tests__/oss-readiness.test.mjs
 
 # Scoped shell unit tests (no Rust build or sibling repos required)
-pnpm -C packages/shell test -- src/components/__tests__/LocalBridgeSettingsSection.test.tsx
+pnpm -C packages/shell exec vitest run src/components/__tests__/LocalBridgeSettingsSection.test.tsx
 
 # Pre-PR structure, coverage, and OSS hygiene checks
 ./scripts/enforce-root-structure.sh
@@ -147,8 +150,11 @@ packaging are documented in [`.github/CONTRIBUTING.md`](.github/CONTRIBUTING.md)
 ## Give your own agent a face (`naia-bridge` & `naia-mcp`)
 
 **Windows (`.exe`/`.msi`), Direct macOS (`.dmg`), and Linux** Native Desktop App
-builds bundle and auto-start embedded `naia-bridge` locally (100% offline out of
-the box, no separate Node.js or cloud login required). The **Mac App Store
+builds bundle and auto-start embedded `naia-bridge` locally (local/disconnected
+operation out of the box with zero separate Node.js or cloud login required;
+default bridge startup keeps the outbound encrypted relay enabled for optional
+remote access — set `NAIA_BRIDGE_NO_RELAY=1` or pass `--no-relay` for strict
+local-only / zero-egress startup). The **Mac App Store
 (MAS)** sandbox build (`packages/shell/src-tauri/tauri.conf.mas.json`,
 `naia_bridge_sidecar.rs`) excludes embedded `naia-bridge` sidecar resources due
 to macOS App Sandbox restrictions and connects to a separately user-launched

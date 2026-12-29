@@ -2659,7 +2659,78 @@ describe("LocalBridgeSettingsSection", () => {
 					"br_123",
 					"Unnamed",
 				),
-			).toBe('Office {"path":" ","password":[REDACTED]}');
+			).toBe('Office {"path": ,"password":[REDACTED]}');
+			expect(
+				formatSafeBridgeDisplayName(
+					'Office {"accountToken":"demo-value"}',
+					"br_123",
+					"Unnamed",
+				),
+			).toBe('Office {"accountToken":[REDACTED]}');
+			expect(
+				formatSafeBridgeDisplayName(
+					'Office {"client_secret":"demo-value"}',
+					"br_123",
+					"Unnamed",
+				),
+			).toBe('Office {"client_secret":[REDACTED]}');
+			expect(
+				formatSafeBridgeDisplayName(
+					'Office {"pairingCode":"123456"}',
+					"br_123",
+					"Unnamed",
+				),
+			).toBe('Office {"pairingCode":[REDACTED]}');
+			expect(
+				formatSafeBridgeDisplayName('Office cookie="sid=1"', "br_123", "Unnamed"),
+			).toBe("Office cookie=[REDACTED]");
+			expect(
+				formatSafeBridgeDisplayName(
+					'Office authorization="Basic xyz"',
+					"br_123",
+					"Unnamed",
+				),
+			).toBe("Office authorization=[REDACTED]");
+			expect(
+				formatSafeBridgeDisplayName(
+					"Office authorization: Basic dXNlcjpwYXNz",
+					"br_123",
+					"Unnamed",
+				),
+			).toBe("Office authorization: [REDACTED]");
+			expect(
+				formatSafeBridgeDisplayName(
+					"Office authorization: [REDACTED]",
+					"br_123",
+					"Unnamed",
+				),
+			).toBe("Office authorization: [REDACTED]");
+			expect(
+				formatSafeBridgeDisplayName(
+					"Office cookie: sid=1; theme=dark",
+					"br_123",
+					"Unnamed",
+				),
+			).toBe("Office cookie: [REDACTED]");
+			expect(
+				formatSafeBridgeDisplayName("Office cookie: [REDACTED]", "br_123", "Unnamed"),
+			).toBe("Office cookie: [REDACTED]");
+			const spacedWinPath = ["C:", "Users", "Alice Smith", "work"].join("\\");
+			expect(
+				formatSafeBridgeDisplayName(`Office ${spacedWinPath}`, "br_123", "Unnamed"),
+			).toBe("Office");
+			expect(
+				formatSafeBridgeDisplayName(`Office "${spacedWinPath}"`, "br_123", "Unnamed"),
+			).toBe("Office");
+			const spacedJsonPathToken = formatSafeBridgeDisplayName(
+				'Office {"path":"/home/Alice Smith/work","accountToken":"demo-value"}',
+				"br_123",
+				"Unnamed",
+			);
+			expect(spacedJsonPathToken).toBe('Office {"path": ,"accountToken":[REDACTED]}');
+			expect(spacedJsonPathToken).not.toContain("Alice");
+			expect(spacedJsonPathToken).not.toContain("Smith");
+			expect(spacedJsonPathToken).not.toContain("demo-value");
 
 			await setLocale("en");
 			const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -2968,6 +3039,87 @@ describe("LocalBridgeSettingsSection", () => {
 								online: true,
 								relayUrl: "wss://api.naia.land/relay",
 							},
+							{
+								bridgeId: "br_r5_acct_token",
+								deviceName: 'Office {"accountToken":"demo-value"}',
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r5_client_secret",
+								deviceName: 'Office {"client_secret":"demo-value"}',
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r5_pairing_code",
+								deviceName: 'Office {"pairingCode":"123456"}',
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r5_cookie_eq",
+								deviceName: 'Office cookie="sid=1"',
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r5_auth_eq",
+								deviceName: 'Office authorization="Basic xyz"',
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r5_auth_redacted",
+								deviceName: "Office authorization: [REDACTED]",
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r5_cookie_redacted",
+								deviceName: "Office cookie: [REDACTED]",
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r5_winpath_space",
+								deviceName: `Office ${spacedWinPath}`,
+								platform: "windows",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r5_winpath_quoted_space",
+								deviceName: `Office "${spacedWinPath}"`,
+								platform: "windows",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r5_json_spaced_path_tok",
+								deviceName:
+									'Office {"path":"/home/Alice Smith/work","accountToken":"demo-value"}',
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
 						],
 					});
 				}
@@ -3072,8 +3224,34 @@ describe("LocalBridgeSettingsSection", () => {
 				["br_r4_json_url_pwd", 'Office {"url":" ","password":[REDACTED]}', "my secret"],
 				["br_r4_unquoted_url_pwd", "Office {url: ,password:[REDACTED]}", "example.com"],
 				["br_r4_unquoted_url_pwd", "Office {url: ,password:[REDACTED]}", "my secret"],
-				["br_r4_json_path_pwd", 'Office {"path":" ","password":[REDACTED]}', "/home/alice"],
-				["br_r4_json_path_pwd", 'Office {"path":" ","password":[REDACTED]}', "my secret"],
+				["br_r4_json_path_pwd", 'Office {"path": ,"password":[REDACTED]}', "/home/alice"],
+				["br_r4_json_path_pwd", 'Office {"path": ,"password":[REDACTED]}', "my secret"],
+				["br_r5_acct_token", 'Office {"accountToken":[REDACTED]}', "demo-value"],
+				["br_r5_client_secret", 'Office {"client_secret":[REDACTED]}', "demo-value"],
+				["br_r5_pairing_code", 'Office {"pairingCode":[REDACTED]}', "123456"],
+				["br_r5_cookie_eq", "Office cookie=[REDACTED]", "sid=1"],
+				["br_r5_auth_eq", "Office authorization=[REDACTED]", "Basic xyz"],
+				["br_r5_auth_redacted", "Office authorization: [REDACTED]", "]]"],
+				["br_r5_cookie_redacted", "Office cookie: [REDACTED]", "]]"],
+				["br_r5_winpath_space", "Office", "Alice"],
+				["br_r5_winpath_space", "Office", "Smith"],
+				["br_r5_winpath_quoted_space", "Office", "Alice"],
+				["br_r5_winpath_quoted_space", "Office", "Smith"],
+				[
+					"br_r5_json_spaced_path_tok",
+					'Office {"path": ,"accountToken":[REDACTED]}',
+					"Alice",
+				],
+				[
+					"br_r5_json_spaced_path_tok",
+					'Office {"path": ,"accountToken":[REDACTED]}',
+					"Smith",
+				],
+				[
+					"br_r5_json_spaced_path_tok",
+					'Office {"path": ,"accountToken":[REDACTED]}',
+					"demo-value",
+				],
 			] as const) {
 				const acctItem = await screen.findByTestId(`account-bridge-item-${id}`);
 				expect(acctItem.textContent, `acct:${id}`).toContain(expected);
@@ -3366,6 +3544,77 @@ describe("LocalBridgeSettingsSection", () => {
 										lastSeenAt: "2026-12-29T10:00:00.000Z",
 										revoked: false,
 									},
+									{
+										tokenId: "tok_r5_acct_token",
+										deviceName: 'Office {"accountToken":"demo-value"}',
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r5_client_secret",
+										deviceName: 'Office {"client_secret":"demo-value"}',
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r5_pairing_code",
+										deviceName: 'Office {"pairingCode":"123456"}',
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r5_cookie_eq",
+										deviceName: 'Office cookie="sid=1"',
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r5_auth_eq",
+										deviceName: 'Office authorization="Basic xyz"',
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r5_auth_redacted",
+										deviceName: "Office authorization: [REDACTED]",
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r5_cookie_redacted",
+										deviceName: "Office cookie: [REDACTED]",
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r5_winpath_space",
+										deviceName: `Office ${spacedWinPath}`,
+										platform: "windows",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r5_winpath_quoted_space",
+										deviceName: `Office "${spacedWinPath}"`,
+										platform: "windows",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r5_json_spaced_path_tok",
+										deviceName:
+											'Office {"path":"/home/Alice Smith/work","accountToken":"demo-value"}',
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
 								],
 							},
 						};
@@ -3478,8 +3727,34 @@ describe("LocalBridgeSettingsSection", () => {
 				["tok_r4_json_url_pwd", 'Office {"url":" ","password":[REDACTED]}', "my secret"],
 				["tok_r4_unquoted_url_pwd", "Office {url: ,password:[REDACTED]}", "example.com"],
 				["tok_r4_unquoted_url_pwd", "Office {url: ,password:[REDACTED]}", "my secret"],
-				["tok_r4_json_path_pwd", 'Office {"path":" ","password":[REDACTED]}', "/home/alice"],
-				["tok_r4_json_path_pwd", 'Office {"path":" ","password":[REDACTED]}', "my secret"],
+				["tok_r4_json_path_pwd", 'Office {"path": ,"password":[REDACTED]}', "/home/alice"],
+				["tok_r4_json_path_pwd", 'Office {"path": ,"password":[REDACTED]}', "my secret"],
+				["tok_r5_acct_token", 'Office {"accountToken":[REDACTED]}', "demo-value"],
+				["tok_r5_client_secret", 'Office {"client_secret":[REDACTED]}', "demo-value"],
+				["tok_r5_pairing_code", 'Office {"pairingCode":[REDACTED]}', "123456"],
+				["tok_r5_cookie_eq", "Office cookie=[REDACTED]", "sid=1"],
+				["tok_r5_auth_eq", "Office authorization=[REDACTED]", "Basic xyz"],
+				["tok_r5_auth_redacted", "Office authorization: [REDACTED]", "]]"],
+				["tok_r5_cookie_redacted", "Office cookie: [REDACTED]", "]]"],
+				["tok_r5_winpath_space", "Office", "Alice"],
+				["tok_r5_winpath_space", "Office", "Smith"],
+				["tok_r5_winpath_quoted_space", "Office", "Alice"],
+				["tok_r5_winpath_quoted_space", "Office", "Smith"],
+				[
+					"tok_r5_json_spaced_path_tok",
+					'Office {"path": ,"accountToken":[REDACTED]}',
+					"Alice",
+				],
+				[
+					"tok_r5_json_spaced_path_tok",
+					'Office {"path": ,"accountToken":[REDACTED]}',
+					"Smith",
+				],
+				[
+					"tok_r5_json_spaced_path_tok",
+					'Office {"path": ,"accountToken":[REDACTED]}',
+					"demo-value",
+				],
 			] as const) {
 				const pairedRow = await screen.findByTestId(
 					`master-sync-device-${tokId}`,
@@ -3576,6 +3851,102 @@ describe("LocalBridgeSettingsSection", () => {
 				"master-account-discovery-hint",
 			);
 			expect(statusHint.getAttribute("role")).toBe("status");
+		});
+
+		it("supports roving tabIndex and Arrow/Home/End keyboard navigation in the account device radiogroup", async () => {
+			await setLocale("en");
+			const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.includes("/v1/account/master-bridge")) {
+					return jsonResponse({
+						accountId: "acct_radio_nav",
+						masterBridgeId: "br_pc_1",
+						masterEpoch: 2,
+						relayUrl: "wss://api.naia.land/relay",
+						bridges: [
+							{
+								bridgeId: "br_pc_1",
+								deviceName: "Desk PC",
+								platform: "win32",
+								role: "master",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_pc_2",
+								deviceName: "Studio Mac",
+								platform: "darwin",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_pc_3",
+								deviceName: "Linux Workstation",
+								platform: "linux",
+								role: "standby",
+								online: false,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+						],
+					});
+				}
+				return jsonResponse({ ok: true, adapters: [], models: [] });
+			}) as unknown as typeof fetch;
+
+			render(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchMock}
+					accountTokenOverride="gw_live_radio_nav_1229"
+					accountApiBaseUrlOverride="https://api.example.test"
+				/>,
+			);
+
+			const r1 = await screen.findByTestId("account-bridge-item-br_pc_1");
+			const r2 = await screen.findByTestId("account-bridge-item-br_pc_2");
+			const r3 = await screen.findByTestId("account-bridge-item-br_pc_3");
+
+			expect(r1.getAttribute("aria-checked")).toBe("true");
+			expect(r1.getAttribute("tabindex")).toBe("0");
+			expect(r2.getAttribute("tabindex")).toBe("-1");
+			expect(r3.getAttribute("tabindex")).toBe("-1");
+
+			r1.focus();
+			fireEvent.keyDown(r1, { key: "ArrowDown" });
+			expect(r2.getAttribute("aria-checked")).toBe("true");
+			expect(r2.getAttribute("tabindex")).toBe("0");
+			expect(r1.getAttribute("tabindex")).toBe("-1");
+			expect(document.activeElement).toBe(r2);
+
+			fireEvent.keyDown(r2, { key: "ArrowRight" });
+			expect(r3.getAttribute("aria-checked")).toBe("true");
+			expect(r3.getAttribute("tabindex")).toBe("0");
+			expect(document.activeElement).toBe(r3);
+
+			// Wraps from last back to first on ArrowDown
+			fireEvent.keyDown(r3, { key: "ArrowDown" });
+			expect(r1.getAttribute("aria-checked")).toBe("true");
+			expect(r1.getAttribute("tabindex")).toBe("0");
+			expect(document.activeElement).toBe(r1);
+
+			// Wraps from first to last on ArrowUp
+			fireEvent.keyDown(r1, { key: "ArrowUp" });
+			expect(r3.getAttribute("aria-checked")).toBe("true");
+			expect(r3.getAttribute("tabindex")).toBe("0");
+			expect(document.activeElement).toBe(r3);
+
+			fireEvent.keyDown(r3, { key: "ArrowLeft" });
+			expect(r2.getAttribute("aria-checked")).toBe("true");
+			expect(r2.getAttribute("tabindex")).toBe("0");
+			expect(document.activeElement).toBe(r2);
+
+			fireEvent.keyDown(r2, { key: "Home" });
+			expect(r1.getAttribute("aria-checked")).toBe("true");
+			expect(document.activeElement).toBe(r1);
+
+			fireEvent.keyDown(r1, { key: "End" });
+			expect(r3.getAttribute("aria-checked")).toBe("true");
+			expect(document.activeElement).toBe(r3);
 		});
 	});
 });

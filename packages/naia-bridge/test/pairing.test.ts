@@ -365,7 +365,22 @@ describe("PairingStore [H3]", () => {
 			],
 			[
 				'Office {"path":"/home/alice/work","password":"my secret"}',
-				'Office {"path":" ","password":[REDACTED]}',
+				'Office {"path": ,"password":[REDACTED]}',
+			],
+			['Office {"accountToken":"demo-value"}', 'Office {"accountToken":[REDACTED]}'],
+			['Office {"client_secret":"demo-value"}', 'Office {"client_secret":[REDACTED]}'],
+			['Office {"pairingCode":"123456"}', 'Office {"pairingCode":[REDACTED]}'],
+			['Office cookie="sid=1"', "Office cookie=[REDACTED]"],
+			['Office authorization="Basic xyz"', "Office authorization=[REDACTED]"],
+			["Office authorization: Basic dXNlcjpwYXNz", "Office authorization: [REDACTED]"],
+			["Office authorization: [REDACTED]", "Office authorization: [REDACTED]"],
+			["Office cookie: sid=1; theme=dark", "Office cookie: [REDACTED]"],
+			["Office cookie: [REDACTED]", "Office cookie: [REDACTED]"],
+			[`Office ${["C:", "Users", "Alice Smith", "work"].join("\\")}`, "Office"],
+			[`Office "${["C:", "Users", "Alice Smith", "work"].join("\\")}"`, "Office"],
+			[
+				'Office {"path":"/home/Alice Smith/work","accountToken":"demo-value"}',
+				'Office {"path": ,"accountToken":[REDACTED]}',
 			],
 		];
 
@@ -380,6 +395,25 @@ describe("PairingStore [H3]", () => {
 			if (!res.ok) continue;
 			const listed = store.listDevices().find((d) => d.tokenId === res.tokenId);
 			expect(listed?.deviceName, `raw=${rawName}`).toBe(expected);
+		}
+
+		// Verify raw pairings.json on disk contains ZERO unredacted credentials or spaced OS paths
+		const rawPersistedJson = await fs.readFile(path.join(stateDir, "pairings.json"), "utf8");
+		expect(rawPersistedJson).not.toContain("demo-value");
+		expect(rawPersistedJson).not.toContain("123456");
+		expect(rawPersistedJson).not.toContain("sid=1");
+		expect(rawPersistedJson).not.toContain("Basic xyz");
+		expect(rawPersistedJson).not.toContain("dXNlcjpwYXNz");
+		expect(rawPersistedJson).not.toContain("Alice");
+		expect(rawPersistedJson).not.toContain("Smith");
+		const reloadedClean = await PairingStore.create({ stateDir, now: () => now });
+		const reloadedDevices = reloadedClean.listDevices();
+		expect(reloadedDevices.length).toBe(vectors.length);
+		for (const dev of reloadedDevices) {
+			if (!dev.deviceName) continue;
+			expect(dev.deviceName).not.toContain("demo-value");
+			expect(dev.deviceName).not.toContain("Alice");
+			expect(dev.deviceName).not.toContain("Smith");
 		}
 
 		// Also verify persisted dirty names in pairings.json are sanitized on reload + listDevices()
@@ -412,6 +446,26 @@ describe("PairingStore [H3]", () => {
 						deviceName: "Officebr_abcdefghijklmnop",
 						platform: "pc",
 					},
+					{
+						tokenId: "tok_dirty_3",
+						tokenHashHex: dummyHash,
+						hashAlg: "sha512",
+						createdAt: now - 1000,
+						expiresAt: now + 60_000,
+						scopes: DEFAULT_LEGACY_PAIRING_SCOPES,
+						deviceName: 'Office {"path":"/home/Alice Smith/work","accountToken":"demo-value"}',
+						platform: "pc",
+					},
+					{
+						tokenId: "tok_dirty_4",
+						tokenHashHex: dummyHash,
+						hashAlg: "sha512",
+						createdAt: now - 1000,
+						expiresAt: now + 60_000,
+						scopes: DEFAULT_LEGACY_PAIRING_SCOPES,
+						deviceName: `Office ${["C:", "Users", "Alice Smith", "work"].join("\\")}`,
+						platform: "pc",
+					},
 				],
 			}),
 			{ encoding: "utf8", mode: 0o600 },
@@ -420,6 +474,8 @@ describe("PairingStore [H3]", () => {
 		expect(reloaded.listDevices().map((d) => [d.tokenId, d.deviceName])).toEqual([
 			["tok_dirty_1", "Office token=[REDACTED]"],
 			["tok_dirty_2", "Office"],
+			["tok_dirty_3", 'Office {"path": ,"accountToken":[REDACTED]}'],
+			["tok_dirty_4", "Office"],
 		]);
 	});
 });

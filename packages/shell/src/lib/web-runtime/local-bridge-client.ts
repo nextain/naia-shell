@@ -4199,25 +4199,22 @@ function escapeDisplayRegExp(value: string): string {
 
 const MAX_SAFE_BRIDGE_DISPLAY_NAME_LEN = 128;
 
+const QUOTED_SENSITIVE_OS_PATH_RE =
+	/(["'])(?:[a-zA-Z]:[\\/][^"'\r\n]*|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/[^"'\r\n]*)(?:\1|$)/gi;
+const UNQUOTED_SENSITIVE_OS_PATH_RE =
+	/(?:^|(?<=[\s([{"'=,]))(?:[a-zA-Z]:[\\/][^)\]"'{}<>,;|\r\n]*|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/[^)\]"'{}<>,;|\r\n]*)/gi;
+
 const DISPLAY_SECRET_STRING_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
 	[
-		/(["']?)\b(cookie|set-cookie)\1(\s*:\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*$|'(?:\\.|[^'\\])*$|[^\r\n}]+)/gi,
+		/(["']?)\b(set-cookie|cookie)\1(\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*$|'(?:\\.|[^'\\])*$|[^\r\n}"']+)/gi,
 		"$1$2$1$3[REDACTED]",
 	],
 	[
-		/(["']?)\b(x-naia-[\w-]+)\1(\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*$|'(?:\\.|[^'\\])*'|(?:\[REDACTED\]|[^\s,'";&)\]}])+)/gi,
+		/(["']?)\b(authorization)\1(\s*[=:]\s*)(?!\s*["']?Bearer\s)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*$|'(?:\\.|[^'\\])*$|(?:\[REDACTED\]|[^\r\n,;'"}\])])+)/gi,
 		"$1$2$1$3[REDACTED]",
 	],
 	[
-		/(["']?)\b(authorization)\1(\s*:\s*)(?!\s*["']?Bearer\s)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*$|'(?:\\.|[^'\\])*'|(?:\[REDACTED\]|[^\r\n,;'"}\])])+)/gi,
-		"$1$2$1$3[REDACTED]",
-	],
-	[
-		/(["']?)\bnaia_ctrl\1(\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*$|'(?:\\.|[^'\\])*'|(?:\[REDACTED\]|[^\s;,"'&)\]}])+)/gi,
-		"$1naia_ctrl$1$2[REDACTED]",
-	],
-	[
-		/(["']?)\b(bootstrapCode|bootstrap_code|naia_ctrl|controlToken|token|secret|password|passwd|api[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?id|credential|private[_-]?key|x-naia-[\w-]+)\1(\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*$|'(?:\\.|[^'\\])*$|(?:\[REDACTED\]|[^\s&,;)\]}"'])+)/gi,
+		/(["']?)\b([A-Za-z0-9_-]*(?:api[_-]?key|secret|token|password|passwd|private[_-]?key|access[_-]?key|auth[_-]?(?:key|header)|authorization|set-cookie|cookie|credential|pairing[_-]?code|approval[_-]?code|bootstrap[_-]?code|session[_-]?id|jwt|naia_ctrl|x-naia-[\w-]+)[A-Za-z0-9_-]*)\1(\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*$|'(?:\\.|[^'\\])*$|(?:\[REDACTED\]|[^\s&,;)\]}"'])+)/gi,
 		"$1$2$1$3[REDACTED]",
 	],
 	[/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]"],
@@ -4288,10 +4285,8 @@ export function formatSafeBridgeDisplayName(
 			" ",
 		)
 		.replace(/(?<!:):\d{1,5}\b/g, "")
-		.replace(
-			/(?:^|(?<=[\s([{"'=,]))(?:[a-zA-Z]:[\\/][^\s)\]"'{}<>,]+|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/[^\s)\]"'{}<>,]+)/gi,
-			" ",
-		);
+		.replace(QUOTED_SENSITIVE_OS_PATH_RE, " ")
+		.replace(UNQUOTED_SENSITIVE_OS_PATH_RE, " ");
 	cleaned = redactDisplaySecretString(cleaned);
 	cleaned = cleaned
 		.replace(/\(\s*br_[A-Za-z0-9_-]+\s*\)/gi, " ")

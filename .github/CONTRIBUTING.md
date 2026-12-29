@@ -103,7 +103,7 @@ pnpm -C packages/naia-bridge run build && pnpm -C packages/naia-bridge test
 node --test scripts/__tests__/oss-readiness.test.mjs
 
 # Run scoped shell unit tests (no Rust build required)
-pnpm -C packages/shell test -- src/components/__tests__/LocalBridgeSettingsSection.test.tsx
+pnpm -C packages/shell exec vitest run src/components/__tests__/LocalBridgeSettingsSection.test.tsx
 
 # Run the classic shell dev server
 pnpm -C packages/shell run dev

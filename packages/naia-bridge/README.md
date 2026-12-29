@@ -2,8 +2,11 @@
 
 Local bridge daemon for `naia-shell` — **embedded and auto-started locally in
 Windows (`.exe`/`.msi`), Direct macOS (`.dmg`), and Linux Native Desktop App
-builds** (100% offline out of the box with zero separate Node.js or cloud login
-required) and also available as a standalone CLI package. Note that the **Mac
+builds** (supports local/disconnected operation out of the box with zero
+separate Node.js or cloud login required; default startup keeps the outbound
+encrypted relay enabled for optional remote access — set
+`NAIA_BRIDGE_NO_RELAY=1` or pass `--no-relay` for strict local-only /
+zero-egress startup) and also available as a standalone CLI package. Note that the **Mac
 App Store (MAS)** sandbox build (`packages/shell/src-tauri/tauri.conf.mas.json`,
 `naia_bridge_sidecar.rs`) excludes embedded `naia-bridge` sidecar resources due
 to macOS App Sandbox restrictions and connects to a separately user-launched

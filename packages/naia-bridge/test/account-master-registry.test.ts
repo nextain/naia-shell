@@ -335,7 +335,46 @@ describe("AccountMasterRegistry sanitization & ordering", () => {
 				'Office {"path":"/home/alice/work","password":"my secret"}',
 				"br_fallback",
 			),
-		).toBe('Office {"path":" ","password":[REDACTED]}');
+		).toBe('Office {"path": ,"password":[REDACTED]}');
+		expect(
+			sanitizeDeviceName('Office {"accountToken":"demo-value"}', "br_fallback"),
+		).toBe('Office {"accountToken":[REDACTED]}');
+		expect(
+			sanitizeDeviceName('Office {"client_secret":"demo-value"}', "br_fallback"),
+		).toBe('Office {"client_secret":[REDACTED]}');
+		expect(
+			sanitizeDeviceName('Office {"pairingCode":"123456"}', "br_fallback"),
+		).toBe('Office {"pairingCode":[REDACTED]}');
+		expect(sanitizeDeviceName('Office cookie="sid=1"', "br_fallback")).toBe(
+			"Office cookie=[REDACTED]",
+		);
+		expect(
+			sanitizeDeviceName('Office authorization="Basic xyz"', "br_fallback"),
+		).toBe("Office authorization=[REDACTED]");
+		expect(
+			sanitizeDeviceName("Office authorization: Basic dXNlcjpwYXNz", "br_fallback"),
+		).toBe("Office authorization: [REDACTED]");
+		expect(
+			sanitizeDeviceName("Office authorization: [REDACTED]", "br_fallback"),
+		).toBe("Office authorization: [REDACTED]");
+		expect(
+			sanitizeDeviceName("Office cookie: sid=1; theme=dark", "br_fallback"),
+		).toBe("Office cookie: [REDACTED]");
+		expect(
+			sanitizeDeviceName("Office cookie: [REDACTED]", "br_fallback"),
+		).toBe("Office cookie: [REDACTED]");
+		const spacedWinPath = ["C:", "Users", "Alice Smith", "work"].join("\\");
+		expect(sanitizeDeviceName(`Office ${spacedWinPath}`, "br_fallback")).toBe("Office");
+		expect(sanitizeDeviceName(`Office "${spacedWinPath}"`, "br_fallback")).toBe("Office");
+		expect(sanitizeDeviceName(`Office (${spacedWinPath})`, "br_fallback")).toBe("Office");
+		const spacedJsonPathToken = sanitizeDeviceName(
+			'Office {"path":"/home/Alice Smith/work","accountToken":"demo-value"}',
+			"br_fallback",
+		);
+		expect(spacedJsonPathToken).toBe('Office {"path": ,"accountToken":[REDACTED]}');
+		expect(spacedJsonPathToken).not.toContain("Alice");
+		expect(spacedJsonPathToken).not.toContain("Smith");
+		expect(spacedJsonPathToken).not.toContain("demo-value");
 		expect(
 			sanitizeLocalUrls([
 				"http://192.168.1.10:31337/v1/health?token=secret",

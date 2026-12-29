@@ -99,7 +99,7 @@ pnpm -C packages/naia-bridge run build && pnpm -C packages/naia-bridge test
 node --test scripts/__tests__/oss-readiness.test.mjs
 
 # 범위 지정 shell 단위 테스트 (Rust 빌드 불필요)
-pnpm -C packages/shell test -- src/components/__tests__/LocalBridgeSettingsSection.test.tsx
+pnpm -C packages/shell exec vitest run src/components/__tests__/LocalBridgeSettingsSection.test.tsx
 
 # 클래식 셸 개발 서버 실행
 pnpm -C packages/shell run dev

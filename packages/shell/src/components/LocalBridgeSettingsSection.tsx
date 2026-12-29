@@ -1654,10 +1654,14 @@ export function LocalBridgeSettingsSection({
 						aria-label={t("localBridge.accountBridgeCardTitle")}
 						style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 12 }}
 					>
-						{accountSnapshot.bridges.map((bridge) => {
-							const isSelected =
-								(selectedAccountBridgeId || accountSnapshot.masterBridgeId) ===
-								bridge.bridgeId;
+						{accountSnapshot.bridges.map((bridge, index) => {
+							const activeBridgeId =
+								selectedAccountBridgeId || accountSnapshot.masterBridgeId;
+							const hasActiveMatch = accountSnapshot.bridges.some(
+								(b) => b.bridgeId === activeBridgeId,
+							);
+							const isSelected = activeBridgeId === bridge.bridgeId;
+							const isTabStop = isSelected || (!hasActiveMatch && index === 0);
 							const isMaster =
 								bridge.bridgeId === accountSnapshot.masterBridgeId ||
 								bridge.role === "master";
@@ -1667,9 +1671,44 @@ export function LocalBridgeSettingsSection({
 									type="button"
 									role="radio"
 									aria-checked={isSelected}
+									tabIndex={isTabStop ? 0 : -1}
 									data-testid={`account-bridge-item-${bridge.bridgeId}`}
 									data-track-id="web.local-bridge.account-select-device"
 									onClick={() => setSelectedAccountBridgeId(bridge.bridgeId)}
+									onKeyDown={(event) => {
+										const bridges = accountSnapshot.bridges;
+										if (bridges.length <= 1) return;
+										let nextIndex = -1;
+										if (
+											event.key === "ArrowDown" ||
+											event.key === "ArrowRight"
+										) {
+											nextIndex = (index + 1) % bridges.length;
+										} else if (
+											event.key === "ArrowUp" ||
+											event.key === "ArrowLeft"
+										) {
+											nextIndex =
+												(index - 1 + bridges.length) % bridges.length;
+										} else if (event.key === "Home") {
+											nextIndex = 0;
+										} else if (event.key === "End") {
+											nextIndex = bridges.length - 1;
+										} else {
+											return;
+										}
+										event.preventDefault();
+										const target = bridges[nextIndex];
+										if (!target) return;
+										setSelectedAccountBridgeId(target.bridgeId);
+										const radioGroup = event.currentTarget.closest(
+											'[role="radiogroup"]',
+										);
+										const radios = radioGroup?.querySelectorAll<HTMLElement>(
+											'[role="radio"]',
+										);
+										radios?.[nextIndex]?.focus();
+									}}
 									style={{
 										display: "flex",
 										alignItems: "center",

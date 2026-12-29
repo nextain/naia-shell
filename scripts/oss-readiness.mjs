@@ -351,8 +351,12 @@ function normalizeRepoSlug(url) {
     const pathPart = scpMatch[2].replace(/\/+$/, "").replace(/\.git$/i, "").replace(/^\/+/, "");
     return `${host}/${pathPart}`.toLowerCase();
   }
-  return trimmed
-    .replace(/^(?:https?|ssh):\/\/(?:[^@/\s]+@)?/i, "")
+  const isSshScheme = /^ssh:\/\//i.test(trimmed);
+  let normalized = trimmed.replace(/^(?:https?|ssh):\/\/(?:[^@/\s]+@)?/i, "");
+  if (isSshScheme) {
+    normalized = normalized.replace(/^([^:/\s]+):22(?=\/)/i, "$1");
+  }
+  return normalized
     .replace(/\/+$/, "")
     .replace(/\.git$/i, "")
     .toLowerCase();

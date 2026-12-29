@@ -20,8 +20,12 @@ function normalizeRepoSlug(url) {
     const pathPart = scpMatch[2].replace(/\/+$/, "").replace(/\.git$/i, "").replace(/^\/+/, "");
     return `${host}/${pathPart}`.toLowerCase();
   }
-  return trimmed
-    .replace(/^(?:https?|ssh):\/\/(?:[^@/\s]+@)?/i, "")
+  const isSshScheme = /^ssh:\/\//i.test(trimmed);
+  let normalized = trimmed.replace(/^(?:https?|ssh):\/\/(?:[^@/\s]+@)?/i, "");
+  if (isSshScheme) {
+    normalized = normalized.replace(/^([^:/\s]+):22(?=\/)/i, "$1");
+  }
+  return normalized
     .replace(/\/+$/, "")
     .replace(/\.git$/i, "")
     .toLowerCase();
@@ -94,6 +98,21 @@ describe("scripts/oss-readiness.mjs", () => {
     {
       name: "lookalike owner suffix fork HTTPS origin",
       originUrl: "https://github.com/example-nextain/naia-shell.git",
+      expectedScore: 6,
+    },
+    {
+      name: "canonical ssh:// origin",
+      originUrl: "ssh://git@github.com/nextain/naia-shell.git",
+      expectedScore: 7,
+    },
+    {
+      name: "canonical ssh:// origin with explicit :22 port",
+      originUrl: "ssh://git@github.com:22/nextain/naia-shell.git",
+      expectedScore: 7,
+    },
+    {
+      name: "lookalike owner suffix fork ssh:// origin",
+      originUrl: "ssh://git@github.com/example-nextain/naia-shell.git",
       expectedScore: 6,
     },
   ]) {

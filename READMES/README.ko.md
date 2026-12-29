@@ -35,7 +35,10 @@ OpenAI 호환 LLM 무엇이든)에 `naia-bridge`와 `naia-mcp`로 얼굴과 목�
 단일 `naia-shell` 프론트엔드(1:1 단일 소스)를 공유합니다.** **Windows
 (`.exe`/`.msi`), Direct macOS(`.dmg`), Linux** 네이티브 데스크톱 앱 빌드는
 내장 `naia-bridge`를 함께 패키징하고 로컬에서 자동 실행해 별도 Node.js 설치나
-클라우드 로그인 없이도 **100% 오프라인**으로 바로 동작합니다. 반면 **Mac App
+클라우드 로그인 없이도 로컬·오프라인 환경에서 바로 동작합니다(기본 브릿지 시작
+시 선택적 원격 접속을 위한 암호화 아웃바운드 릴레이가 활성화되며, 엄격한 로컬
+전용·외부 통신 차단 시작이 필요하면 `NAIA_BRIDGE_NO_RELAY=1` 또는 `--no-relay`를
+지정하세요). 반면 **Mac App
 Store(MAS)** 샌드박스 빌드(`packages/shell/src-tauri/tauri.conf.mas.json`,
 `naia_bridge_sidecar.rs`)는 macOS 앱 샌드박스 제약으로 인해 내장 `naia-bridge`
 사이드카 리소스를 제외하며, 사용자가 별도로 실행한 로컬 루프백 전용 `naia-bridge`
@@ -50,7 +53,7 @@ Store(MAS)** 샌드박스 빌드(`packages/shell/src-tauri/tauri.conf.mas.json`,
 |---|---|---|---|
 | 아바타 제작 | 캐릭터 카드(`.png` / `.json` / `.charx`) → `.nva` 비디오 아바타 + `.naia` 테마. VRM/Live2D/블렌더 리깅 불필요 | VRM/Live2D 모델 + 리깅 작업 | 없음 — 텍스트 전용 |
 | 립싱크 | 사전 생성 발화 아틀라스 기반 브라우저 실시간 립싱크 재생(`.nva`) | 실시간 VRM 입 모양 모프 | 없음 |
-| 실행 환경 | 단일 소스 `naia-shell`: 무설치 브라우저 PWA ([www.naia.land/app](https://www.naia.land/app), WebGPU/WebLLM + OPFS 로컬 파일) 또는 네이티브 데스크톱 앱 (Windows `.exe`/`.msi`, Direct macOS `.dmg`, Linux는 내장 `naia-bridge`로 설치 즉시 100% 오프라인 동작; Mac App Store 샌드박스 빌드는 사용자가 별도 실행한 로컬 루프백 전용 `naia-bridge` 또는 암호화 아웃바운드 릴레이에 연결) | 앱 설치 + GPU 모델 | 터미널 / 웹 채팅 |
+| 실행 환경 | 단일 소스 `naia-shell`: 무설치 브라우저 PWA ([www.naia.land/app](https://www.naia.land/app), WebGPU/WebLLM + OPFS 로컬 파일) 또는 네이티브 데스크톱 앱 (Windows `.exe`/`.msi`, Direct macOS `.dmg`, Linux는 별도 Node.js·클라우드 로그인 없이 내장 `naia-bridge`로 로컬·오프라인 즉시 동작 — 엄격한 로컬 전용·외부 통신 차단은 `NAIA_BRIDGE_NO_RELAY=1` 또는 `--no-relay`; Mac App Store 샌드박스 빌드는 사용자가 별도 실행한 로컬 루프백 전용 `naia-bridge` 또는 암호화 아웃바운드 릴레이에 연결) | 앱 설치 + GPU 모델 | 터미널 / 웹 채팅 |
 | 에이전트·작업 공간 | 내장 파일 탐색기, 문서/슬라이드 도구, 정적 웹 게시(`p.naia.land`)에 더해 `naia-bridge`(구독 CLI / 로컬 OpenAI / SSH)와 `naia-mcp`(메모리·지식 MCP 서버) | 채팅 + TTS 오버레이 | 도구로 파일 처리, 얼굴·목소리 없음 |
 
 ## 이 모노레포에 오늘 들어 있는 것 (`v0.2.6`)
@@ -89,7 +92,7 @@ pnpm -C packages/naia-bridge run build && pnpm -C packages/naia-bridge test
 node --test scripts/__tests__/oss-readiness.test.mjs
 
 # 범위 지정 shell 단위 테스트 (Rust 빌드 및 형제 레포 불필요)
-pnpm -C packages/shell test -- src/components/__tests__/LocalBridgeSettingsSection.test.tsx
+pnpm -C packages/shell exec vitest run src/components/__tests__/LocalBridgeSettingsSection.test.tsx
 
 # PR 전 구조·커버리지·OSS 공개 준비 점검
 ./scripts/enforce-root-structure.sh
@@ -148,7 +151,10 @@ pnpm -C packages/shell build
 
 **Windows(`.exe`/`.msi`), Direct macOS(`.dmg`), Linux** 네이티브 데스크톱 앱
 빌드는 내장 `naia-bridge`를 함께 패키징·자동 실행해 별도 Node.js나 클라우드
-로그인 없이도 100% 오프라인으로 즉시 동작합니다. 반면 **Mac App Store(MAS)**
+로그인 없이도 로컬·오프라인 환경에서 즉시 동작합니다(기본 브릿지 시작 시 선택적
+원격 접속용 암호화 아웃바운드 릴레이가 활성화되며, 엄격한 로컬 전용·외부 통신
+차단이 필요하면 `NAIA_BRIDGE_NO_RELAY=1` 또는 `--no-relay`를 사용하세요). 반면
+**Mac App Store(MAS)**
 샌드박스 빌드(`packages/shell/src-tauri/tauri.conf.mas.json`,
 `naia_bridge_sidecar.rs`)는 macOS 앱 샌드박스 제약으로 내장 `naia-bridge`
 사이드카 리소스를 제외하며, 사용자가 별도 실행한 로컬 루프백 전용 `naia-bridge`

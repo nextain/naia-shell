@@ -16,28 +16,22 @@ const LOCALHOST_RE = /\blocalhost(?::\d{1,5})?\b/gi;
 const MULTI_LABEL_HOST_PORT_RE =
 	/\b[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+:\d{1,5}\b/gi;
 const ATTACHED_OR_STANDALONE_PORT_RE = /(?<!:):\d{1,5}\b/g;
-const MID_STRING_SENSITIVE_OS_PATH_RE =
-	/(?:^|(?<=[\s([{"'=,]))(?:[a-zA-Z]:[\\/][^\s)\]"'{}<>,]+|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/[^\s)\]"'{}<>,]+)/gi;
+const QUOTED_SENSITIVE_OS_PATH_RE =
+	/(["'])(?:[a-zA-Z]:[\\/][^"'\r\n]*|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/[^"'\r\n]*)(?:\1|$)/gi;
+const UNQUOTED_SENSITIVE_OS_PATH_RE =
+	/(?:^|(?<=[\s([{"'=,]))(?:[a-zA-Z]:[\\/][^)\]"'{}<>,;|\r\n]*|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/[^)\]"'{}<>,;|\r\n]*)/gi;
 
 const DISPLAY_SECRET_STRING_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
 	[
-		/(["']?)\b(cookie|set-cookie)\1(\s*:\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*$|'(?:\\.|[^'\\])*$|[^\r\n}]+)/gi,
+		/(["']?)\b(set-cookie|cookie)\1(\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*$|'(?:\\.|[^'\\])*$|[^\r\n}"']+)/gi,
 		"$1$2$1$3[REDACTED]",
 	],
 	[
-		/(["']?)\b(x-naia-[\w-]+)\1(\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*$|'(?:\\.|[^'\\])*'|(?:\[REDACTED\]|[^\s,'";&)\]}])+)/gi,
+		/(["']?)\b(authorization)\1(\s*[=:]\s*)(?!\s*["']?Bearer\s)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*$|'(?:\\.|[^'\\])*$|(?:\[REDACTED\]|[^\r\n,;'"}\])])+)/gi,
 		"$1$2$1$3[REDACTED]",
 	],
 	[
-		/(["']?)\b(authorization)\1(\s*:\s*)(?!\s*["']?Bearer\s)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*$|'(?:\\.|[^'\\])*'|(?:\[REDACTED\]|[^\r\n,;'"}\])])+)/gi,
-		"$1$2$1$3[REDACTED]",
-	],
-	[
-		/(["']?)\bnaia_ctrl\1(\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*$|'(?:\\.|[^'\\])*'|(?:\[REDACTED\]|[^\s;,"'&)\]}])+)/gi,
-		"$1naia_ctrl$1$2[REDACTED]",
-	],
-	[
-		/(["']?)\b(bootstrapCode|bootstrap_code|naia_ctrl|controlToken|token|secret|password|passwd|api[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?id|credential|private[_-]?key|x-naia-[\w-]+)\1(\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*$|'(?:\\.|[^'\\])*$|(?:\[REDACTED\]|[^\s&,;)\]}"'])+)/gi,
+		/(["']?)\b([A-Za-z0-9_-]*(?:api[_-]?key|secret|token|password|passwd|private[_-]?key|access[_-]?key|auth[_-]?(?:key|header)|authorization|set-cookie|cookie|credential|pairing[_-]?code|approval[_-]?code|bootstrap[_-]?code|session[_-]?id|jwt|naia_ctrl|x-naia-[\w-]+)[A-Za-z0-9_-]*)\1(\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*$|'(?:\\.|[^'\\])*$|(?:\[REDACTED\]|[^\s&,;)\]}"'])+)/gi,
 		"$1$2$1$3[REDACTED]",
 	],
 	[/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]"],
@@ -106,7 +100,8 @@ export function sanitizeDisplayName(
 		.replace(LOCALHOST_RE, " ")
 		.replace(MULTI_LABEL_HOST_PORT_RE, " ")
 		.replace(ATTACHED_OR_STANDALONE_PORT_RE, "")
-		.replace(MID_STRING_SENSITIVE_OS_PATH_RE, " ");
+		.replace(QUOTED_SENSITIVE_OS_PATH_RE, " ")
+		.replace(UNQUOTED_SENSITIVE_OS_PATH_RE, " ");
 
 	// Apply browser-safe secret-assignment & token-prefix redaction.
 	cleaned = redactDisplaySecretString(cleaned);
