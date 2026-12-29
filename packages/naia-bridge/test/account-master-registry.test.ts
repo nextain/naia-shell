@@ -445,6 +445,39 @@ describe("AccountMasterRegistry sanitization & ordering", () => {
 		expect(
 			sanitizeAccountDeviceName("Office Bearer secret-tok-123", "safe-host"),
 		).toBe("safe-host");
+		// Round 7 Astra B1 & B2: compound authorization/cookie headers & brace/quote OS paths
+		const braceWinPath = ["C:", "Users", "Team {EU}", "Alice Smith", "work"].join("\\");
+		const quoteUnixPath = ["", "home", 'Team "HQ"', "Alice Smith", "work"].join("/");
+		const escapedQuoteUnixPath = ["", "home", 'Team \\"HQ\\"', "Alice Smith", "work"].join("/");
+		expect(
+			sanitizeDeviceName("Office authHeader: Basic demo-value", "br_fallback"),
+		).toBe("Office authHeader: [REDACTED]");
+		expect(
+			sanitizeDeviceName("Office authorizationHeader: Basic demo-value", "br_fallback"),
+		).toBe("Office authorizationHeader: [REDACTED]");
+		expect(
+			sanitizeDeviceName("Office sessionCookie: sid=first; session=demo-value", "br_fallback"),
+		).toBe("Office sessionCookie: [REDACTED]");
+		expect(sanitizeDeviceName(`Office ${braceWinPath}`, "br_fallback")).toBe("Office");
+		expect(
+			sanitizeDeviceName(`Office ${quoteUnixPath}`, "br_fallback"),
+		).toBe("Office");
+		const escapedQuoteJsonPath = sanitizeDeviceName(
+			`Office {"path":"${escapedQuoteUnixPath}","accountToken":"demo-value"}`,
+			"br_fallback",
+		);
+		expect(escapedQuoteJsonPath).toBe('Office {"path": ,"accountToken":[REDACTED]}');
+		expect(escapedQuoteJsonPath).not.toContain("HQ");
+		expect(escapedQuoteJsonPath).not.toContain("Alice");
+		expect(escapedQuoteJsonPath).not.toContain("demo-value");
+		const braceJsonPath = sanitizeDeviceName(
+			`Office {"path":${braceWinPath},"accountToken":"demo-value"}`,
+			"br_fallback",
+		);
+		expect(braceJsonPath).toBe('Office {"path": ,"accountToken":[REDACTED]}');
+		expect(braceJsonPath).not.toContain("EU");
+		expect(braceJsonPath).not.toContain("Alice");
+		expect(braceJsonPath).not.toContain("demo-value");
 		expect(
 			sanitizeLocalUrls([
 				"http://192.168.1.10:31337/v1/health?token=secret",

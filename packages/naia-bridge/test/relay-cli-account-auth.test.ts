@@ -898,6 +898,9 @@ describe("naia-relay CLI account auth, public URL, and durable epoch store", () 
 	describe("sanitizeAccountDeviceName and account-binding.json persistence", () => {
 		const commaWinPath = ["C:", "Users", "Smith, Alice", "work"].join("\\");
 		const parenWinPath = ["C:", "Users", "Alice (Work)", "projects"].join("\\");
+		const braceWinPath = ["C:", "Users", "Team {EU}", "Alice Smith", "work"].join("\\");
+		const quoteUnixPath = ["", "home", 'Team "HQ"', "Alice Smith", "work"].join("/");
+		const escapedQuoteUnixPath = ["", "home", 'Team \\"HQ\\"', "Alice Smith", "work"].join("/");
 
 		it("redacts embedded credentials and punctuation-containing sensitive OS paths, and falls back on bare sensitive paths", () => {
 			expect(
@@ -912,6 +915,33 @@ describe("naia-relay CLI account auth, public URL, and durable epoch store", () 
 			expect(
 				sanitizeAccountDeviceName("/Users/alice/.ssh/id_ed25519", "safe-host"),
 			).toBe("safe-host");
+			expect(
+				sanitizeAccountDeviceName("Office authHeader: Basic demo-value", "safe-host"),
+			).toBe("Office authHeader: [REDACTED]");
+			expect(
+				sanitizeAccountDeviceName("Office authorizationHeader: Basic demo-value", "safe-host"),
+			).toBe("Office authorizationHeader: [REDACTED]");
+			expect(
+				sanitizeAccountDeviceName("Office sessionCookie: sid=first; session=demo-value", "safe-host"),
+			).toBe("Office sessionCookie: [REDACTED]");
+			expect(
+				sanitizeAccountDeviceName(`Office ${braceWinPath}`, "safe-host"),
+			).toBe("Office");
+			expect(
+				sanitizeAccountDeviceName(`Office ${quoteUnixPath}`, "safe-host"),
+			).toBe("Office");
+			expect(
+				sanitizeAccountDeviceName(
+					`Office {"path":"${escapedQuoteUnixPath}","accountToken":"demo-value"}`,
+					"safe-host",
+				),
+			).toBe('Office {"path": ,"accountToken":[REDACTED]}');
+			expect(
+				sanitizeAccountDeviceName(
+					`Office {"path":${braceWinPath},"accountToken":"demo-value"}`,
+					"safe-host",
+				),
+			).toBe('Office {"path": ,"accountToken":[REDACTED]}');
 		});
 
 		it("persists sanitized deviceName in account-binding.json and reloads without leaking Alice, Smith, or demo-value", async () => {
@@ -927,6 +957,34 @@ describe("naia-relay CLI account auth, public URL, and durable epoch store", () 
 				{
 					rawDeviceName: 'Office {"accountToken":"demo-value"}',
 					expectedDeviceName: 'Office {"accountToken":[REDACTED]}',
+				},
+				{
+					rawDeviceName: "Office authHeader: Basic demo-value",
+					expectedDeviceName: "Office authHeader: [REDACTED]",
+				},
+				{
+					rawDeviceName: "Office authorizationHeader: Basic demo-value",
+					expectedDeviceName: "Office authorizationHeader: [REDACTED]",
+				},
+				{
+					rawDeviceName: "Office sessionCookie: sid=first; session=demo-value",
+					expectedDeviceName: "Office sessionCookie: [REDACTED]",
+				},
+				{
+					rawDeviceName: `Office ${braceWinPath}`,
+					expectedDeviceName: "Office",
+				},
+				{
+					rawDeviceName: `Office ${quoteUnixPath}`,
+					expectedDeviceName: "Office",
+				},
+				{
+					rawDeviceName: `Office {"path":"${escapedQuoteUnixPath}","accountToken":"demo-value"}`,
+					expectedDeviceName: 'Office {"path": ,"accountToken":[REDACTED]}',
+				},
+				{
+					rawDeviceName: `Office {"path":${braceWinPath},"accountToken":"demo-value"}`,
+					expectedDeviceName: 'Office {"path": ,"accountToken":[REDACTED]}',
 				},
 			];
 
@@ -947,6 +1005,9 @@ describe("naia-relay CLI account auth, public URL, and durable epoch store", () 
 				expect(parsedOnDisk.deviceName).not.toContain("Alice");
 				expect(parsedOnDisk.deviceName).not.toContain("Smith");
 				expect(parsedOnDisk.deviceName).not.toContain("demo-value");
+				expect(parsedOnDisk.deviceName).not.toContain("{EU}");
+				expect(parsedOnDisk.deviceName).not.toContain("HQ");
+				expect(parsedOnDisk.deviceName).not.toContain("sid=first");
 
 				const loaded = await loadAccountBinding(stateDir);
 				expect(loaded).not.toBeNull();
@@ -954,6 +1015,9 @@ describe("naia-relay CLI account auth, public URL, and durable epoch store", () 
 				expect(loaded?.deviceName).not.toContain("Alice");
 				expect(loaded?.deviceName).not.toContain("Smith");
 				expect(loaded?.deviceName).not.toContain("demo-value");
+				expect(loaded?.deviceName).not.toContain("{EU}");
+				expect(loaded?.deviceName).not.toContain("HQ");
+				expect(loaded?.deviceName).not.toContain("sid=first");
 			}
 		});
 	});

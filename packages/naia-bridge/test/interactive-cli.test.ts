@@ -5,6 +5,8 @@ import { mkdtempSync, mkdirSync, symlinkSync, rmSync, writeFileSync } from "node
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { finalizeEffectiveBridgeConfig, parseArgs } from "../bin/naia-bridge.mjs";
+import { resolveEffectiveConfig, validateBridgeConfig } from "../src/config.js";
 import { resolveLaunchMode, shouldLoadAmbientConfig, validateInteractiveWorkspacePath, resolveSafeOllamaPullArgs, runSafeOllamaPull, runSetupWizard, startLiveConsole } from "../src/interactive-cli.js";
 import { LOCAL_MODEL_RECOMMENDATION_CATALOG } from "../src/model-defaults.js";
 
@@ -231,5 +233,84 @@ for term in ('xterm', 'dumb'):
    expect(reconnect).toHaveBeenCalledOnce(); expect(update).toHaveBeenCalledWith(expect.objectContaining({ voiceEnabled: true })); expect(quit).toHaveBeenCalledOnce();
    expect(text.indexOf("host:")).toBeLessThan(text.indexOf("Fields:")); expect(text).toContain("Voice: ready"); expect(input.setRawMode).toHaveBeenLastCalledWith(false);
   } finally { rmSync(temp, { recursive: true, force: true }); }
+ });
+ it("allows toggling voiceEnabled and saving in startLiveConsole under NAIA_BRIDGE_NO_RELAY=1 and --no-relay --no-open over a saved relay config (B6)", async () => {
+  const savedBase = {
+   ...(await consoleConfig()),
+   voiceEnabled: true,
+   relayEnabled: true,
+   relayUrl: "wss://api.naia.land",
+  };
+  for (const [label, opts] of [
+   ["env", parseArgs([], { NAIA_BRIDGE_NO_RELAY: "1" })],
+   ["cli", parseArgs(["--no-relay", "--no-open"], {})],
+  ] as const) {
+   const effective = finalizeEffectiveBridgeConfig(
+    resolveEffectiveConfig({
+     mode: "console",
+     cliOverrides: opts.explicitFlags,
+     envOverrides: opts.envOverrides,
+     savedConfig: savedBase,
+     defaults: {
+      ...savedBase,
+      relayEnabled: opts.relayEnabled,
+      relayUrl: undefined,
+     },
+    }),
+   );
+   expect(effective.relayEnabled, label).toBe(false);
+   expect(effective.relayUrl, label).toBeUndefined();
+   const validated = await validateBridgeConfig(effective);
+   expect(validated.relayEnabled, label).toBe(false);
+   expect(validated.relayUrl, label).toBeUndefined();
+
+   const input = tty();
+   const output = new PassThrough();
+   let text = "";
+   output.on("data", (chunk) => { text += chunk.toString(); });
+   const update = vi.fn();
+   const quit = vi.fn();
+   let savedSnapshot: typeof effective | undefined;
+   const save = vi.fn(async (_path: string, nextCfg: typeof effective) => {
+    await validateBridgeConfig(nextCfg);
+    savedSnapshot = nextCfg;
+   });
+   const handle = startLiveConsole({
+    stdin: input,
+    stdout: output,
+    env: { TERM: "dumb", NO_COLOR: "1" },
+    config: effective,
+    configPath: "config.json",
+    stateDir: "state",
+    baseUrl: "http://127.0.0.1:3940",
+    version: "1",
+    updateRuntimeConfig: update,
+    pairingStore: { generateCode: () => ({ code: "new-code", expiresAt: 0 }) },
+    pairingCode: "old-code",
+    connectUrl: "https://www.naia.land/app",
+    onQuit: quit,
+    saveConfig: save,
+    ask: vi.fn().mockResolvedValueOnce("y"),
+    detectGpus: async () => [],
+    discoverProviders: async () => [],
+    probeVoice: async () => ({ reachable: false, ttsReady: false, url: "" }),
+   });
+   try {
+    input.write("v\n");
+    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+    input.write("q\n");
+    await handle.done;
+    expect(text, label).not.toContain("Action failed");
+    expect(text, label).not.toContain("Invalid relayUrl");
+    expect(update, label).toHaveBeenCalledWith(expect.objectContaining({ voiceEnabled: false }));
+    expect(savedSnapshot, label).toBeDefined();
+    expect(savedSnapshot?.voiceEnabled, label).toBe(false);
+    expect(savedSnapshot?.relayEnabled, label).toBe(false);
+    expect(savedSnapshot?.relayUrl, label).toBeUndefined();
+    expect(quit, label).toHaveBeenCalledOnce();
+   } finally {
+    handle.dispose();
+   }
+  }
  });
 });

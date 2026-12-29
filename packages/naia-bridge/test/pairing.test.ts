@@ -422,6 +422,31 @@ describe("PairingStore [H3]", () => {
 				`Office {"path":${["C:", "Users", "Smith, Alice", "work"].join("\\")},"accountToken":"demo-value"}`,
 				'Office {"path": ,"accountToken":[REDACTED]}',
 			],
+			["Office authHeader: Basic demo-value", "Office authHeader: [REDACTED]"],
+			[
+				"Office authorizationHeader: Basic demo-value",
+				"Office authorizationHeader: [REDACTED]",
+			],
+			[
+				"Office sessionCookie: sid=first; session=demo-value",
+				"Office sessionCookie: [REDACTED]",
+			],
+			[
+				`Office ${["C:", "Users", "Team {EU}", "Alice Smith", "work"].join("\\")}`,
+				"Office",
+			],
+			[
+				`Office ${["", "home", 'Team "HQ"', "Alice Smith", "work"].join("/")}`,
+				"Office",
+			],
+			[
+				`Office {"path":"${["", "home", 'Team \\"HQ\\"', "Alice Smith", "work"].join("/")}","accountToken":"demo-value"}`,
+				'Office {"path": ,"accountToken":[REDACTED]}',
+			],
+			[
+				`Office {"path":${["C:", "Users", "Team {EU}", "Alice Smith", "work"].join("\\")},"accountToken":"demo-value"}`,
+				'Office {"path": ,"accountToken":[REDACTED]}',
+			],
 		];
 
 		const expectedByTokenId = new Map<string, string | undefined>();
@@ -463,6 +488,9 @@ describe("PairingStore [H3]", () => {
 		expect(rawPersistedJson).not.toContain("Smith");
 		expect(rawPersistedJson).not.toContain("(Work)");
 		expect(rawPersistedJson).not.toContain("projects");
+		expect(rawPersistedJson).not.toContain("{EU}");
+		expect(rawPersistedJson).not.toContain("HQ");
+		expect(rawPersistedJson).not.toContain("sid=first");
 		expect(rawPersistedJson).not.toContain("O'Connor");
 		expect(rawPersistedJson).not.toContain("Connor");
 		expect(rawPersistedJson).not.toContain("unclosed secret");
@@ -654,6 +682,76 @@ describe("PairingStore [H3]", () => {
 						deviceName: `Office {"path":${["C:", "Users", "Smith, Alice", "work"].join("\\")},"accountToken":"demo-value"}`,
 						platform: "pc",
 					},
+					{
+						tokenId: "tok_dirty_17",
+						tokenHashHex: dummyHash,
+						hashAlg: "sha512",
+						createdAt: now - 1000,
+						expiresAt: now + 60_000,
+						scopes: DEFAULT_LEGACY_PAIRING_SCOPES,
+						deviceName: "Office authHeader: Basic demo-value",
+						platform: "pc",
+					},
+					{
+						tokenId: "tok_dirty_18",
+						tokenHashHex: dummyHash,
+						hashAlg: "sha512",
+						createdAt: now - 1000,
+						expiresAt: now + 60_000,
+						scopes: DEFAULT_LEGACY_PAIRING_SCOPES,
+						deviceName: "Office authorizationHeader: Basic demo-value",
+						platform: "pc",
+					},
+					{
+						tokenId: "tok_dirty_19",
+						tokenHashHex: dummyHash,
+						hashAlg: "sha512",
+						createdAt: now - 1000,
+						expiresAt: now + 60_000,
+						scopes: DEFAULT_LEGACY_PAIRING_SCOPES,
+						deviceName: "Office sessionCookie: sid=first; session=demo-value",
+						platform: "pc",
+					},
+					{
+						tokenId: "tok_dirty_20",
+						tokenHashHex: dummyHash,
+						hashAlg: "sha512",
+						createdAt: now - 1000,
+						expiresAt: now + 60_000,
+						scopes: DEFAULT_LEGACY_PAIRING_SCOPES,
+						deviceName: `Office ${["C:", "Users", "Team {EU}", "Alice Smith", "work"].join("\\")}`,
+						platform: "pc",
+					},
+					{
+						tokenId: "tok_dirty_21",
+						tokenHashHex: dummyHash,
+						hashAlg: "sha512",
+						createdAt: now - 1000,
+						expiresAt: now + 60_000,
+						scopes: DEFAULT_LEGACY_PAIRING_SCOPES,
+						deviceName: `Office ${["", "home", 'Team "HQ"', "Alice Smith", "work"].join("/")}`,
+						platform: "pc",
+					},
+					{
+						tokenId: "tok_dirty_22",
+						tokenHashHex: dummyHash,
+						hashAlg: "sha512",
+						createdAt: now - 1000,
+						expiresAt: now + 60_000,
+						scopes: DEFAULT_LEGACY_PAIRING_SCOPES,
+						deviceName: `Office {"path":"${["", "home", 'Team \\"HQ\\"', "Alice Smith", "work"].join("/")}","accountToken":"demo-value"}`,
+						platform: "pc",
+					},
+					{
+						tokenId: "tok_dirty_23",
+						tokenHashHex: dummyHash,
+						hashAlg: "sha512",
+						createdAt: now - 1000,
+						expiresAt: now + 60_000,
+						scopes: DEFAULT_LEGACY_PAIRING_SCOPES,
+						deviceName: `Office {"path":${["C:", "Users", "Team {EU}", "Alice Smith", "work"].join("\\")},"accountToken":"demo-value"}`,
+						platform: "pc",
+					},
 				],
 			}),
 			{ encoding: "utf8", mode: 0o600 },
@@ -676,6 +774,13 @@ describe("PairingStore [H3]", () => {
 			["tok_dirty_14", "Office"],
 			["tok_dirty_15", "Office"],
 			["tok_dirty_16", 'Office {"path": ,"accountToken":[REDACTED]}'],
+			["tok_dirty_17", "Office authHeader: [REDACTED]"],
+			["tok_dirty_18", "Office authorizationHeader: [REDACTED]"],
+			["tok_dirty_19", "Office sessionCookie: [REDACTED]"],
+			["tok_dirty_20", "Office"],
+			["tok_dirty_21", "Office"],
+			["tok_dirty_22", 'Office {"path": ,"accountToken":[REDACTED]}'],
+			["tok_dirty_23", 'Office {"path": ,"accountToken":[REDACTED]}'],
 		]);
 	});
 });

@@ -4203,11 +4203,11 @@ const DISPLAY_SECRET_COMPOUND_KEY =
 	"[A-Za-z0-9_-]*(?:api[_-]?key|secret|token|password|passwd|private[_-]?key|access[_-]?key|auth[_-]?(?:key|header)|authorization|set-cookie|cookie|credential|pairing[_-]?code|approval[_-]?code|bootstrap[_-]?code|session[_-]?id|jwt|naia_ctrl|x-naia-[\\w-]+)[A-Za-z0-9_-]*";
 
 const QUOTED_SENSITIVE_OS_PATH_RE =
-	/"(?:[a-zA-Z]:[\\/][^"\r\n]*|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/[^"\r\n]*)(?:"|$)|'(?:[a-zA-Z]:[\\/][^'\r\n]*|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/[^'\r\n]*)(?:'|$)/gi;
+	/"(?:[a-zA-Z]:[\\/]|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/)(?:\\.|[^"\\\r\n])*(?:"|$)|'(?:[a-zA-Z]:[\\/]|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/)(?:\\.|[^'\\\r\n])*(?:'|$)/gi;
 const WRAPPED_SENSITIVE_OS_PATH_RE =
 	/\(\s*(?:[a-zA-Z]:[\\/]|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/)(?:[^()\r\n]|\([^()\r\n]*\))*\s*\)|\[\s*(?:[a-zA-Z]:[\\/]|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/)(?:[^[\]\r\n]|\[[^[\]\r\n]*\])*\s*\]/gi;
 const UNQUOTED_SENSITIVE_OS_PATH_RE = new RegExp(
-	`(?:^|(?<=[\\s([{"'=,:]))(?:[a-zA-Z]:[\\\\/]|\\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\\/)(?:(?!["}\\r\\n]|[,;]\\s*["']?${DISPLAY_SECRET_COMPOUND_KEY}["']?\\s*[=:])[^\\r\\n])*`,
+	`(?:^|(?<=[\\s([{"'=,:]))(?:[a-zA-Z]:[\\\\/]|\\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\\/)(?:\\{[^}\\r\\n]*\\}|"[^"\\r\\n]*"|'(?:[^'\\r\\n]*)'|(?!["}\\r\\n]|[,;]\\s*["']?${DISPLAY_SECRET_COMPOUND_KEY}["']?\\s*[=:])[^\\r\\n]|\\}(?=[\\\\/]))*`,
 	"gi",
 );
 
@@ -4220,12 +4220,12 @@ const DISPLAY_SECRET_STRING_PATTERNS: ReadonlyArray<readonly [RegExp, string]> =
 		"$1$2$1$3[REDACTED]",
 	],
 	[
-		/(["']?)\b(set-cookie|cookie)\1(\s*[=:]\s*)(?!\s*\[REDACTED\])(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*$|'(?:\\.|[^'\\])*$|[^\r\n,}])+/gi,
+		/(["']?)\b([A-Za-z0-9_-]*(?:set-cookie|cookie)[A-Za-z0-9_-]*)\1(\s*[=:]\s*)(?!\s*\[REDACTED\])(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*$|'(?:\\.|[^'\\])*$|[^\r\n,}])+/gi,
 		"$1$2$1$3[REDACTED]",
 	],
 	[
 		new RegExp(
-			`(["']?)\\b(authorization)\\1(\\s*[=:]\\s*)(?!\\s*["']?Bearer\\s)(?!\\s*\\[REDACTED\\])(?:"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|"(?:\\\\.|[^"\\\\])*$|'(?:\\\\.|[^'\\\\])*$|(?!,\\s*["']?${DISPLAY_SECRET_COMPOUND_KEY}["']?\\s*[=:])[^\\r\\n;}\\])])+`,
+			`(["']?)\\b([A-Za-z0-9_-]*(?:authorization|auth[_-]?header)[A-Za-z0-9_-]*)\\1(\\s*[=:]\\s*)(?!\\s*["']?Bearer\\s)(?!\\s*\\[REDACTED\\])(?:"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|"(?:\\\\.|[^"\\\\])*$|'(?:\\\\.|[^'\\\\])*$|(?!,\\s*["']?${DISPLAY_SECRET_COMPOUND_KEY}["']?\\s*[=:])[^\\r\\n;}\\])])+`,
 			"gi",
 		),
 		"$1$2$1$3[REDACTED]",

@@ -4,8 +4,13 @@ import os from "node:os";
 import net from "node:net";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { formatHelpText, formatHostForUrl, parseArgs } from "../bin/naia-bridge.mjs";
-import { resolveEffectiveConfig } from "../src/config.js";
+import {
+	finalizeEffectiveBridgeConfig,
+	formatHelpText,
+	formatHostForUrl,
+	parseArgs,
+} from "../bin/naia-bridge.mjs";
+import { resolveEffectiveConfig, validateBridgeConfig } from "../src/config.js";
 
 describe("naia-bridge CLI parseArgs", () => {
 	it("parses daemon lifecycle commands and options with bounded log lines", () => {
@@ -93,7 +98,7 @@ describe("naia-bridge CLI parseArgs", () => {
 		expect(optsWithFlags.workspaceAllow).toEqual(["/tmp/demo"]);
 	});
 
-	it("--dev defaults the Connect URL to dev.naia.land and uses a separate state dir", () => {
+	it("--dev defaults the Connect URL to dev.naia.land and uses a separate state dir", async () => {
 		const prod = parseArgs([], {});
 		expect(prod.dev).toBe(false);
 		expect(prod.appUrl).toBe("https://www.naia.land/app");
@@ -119,27 +124,76 @@ describe("naia-bridge CLI parseArgs", () => {
 		expect(noRelayWithFlag).toMatchObject({
 			relayEnabled: false,
 			relayUrl: "",
-			envOverrides: { relayEnabled: false, relayUrl: "" },
+			envOverrides: { relayEnabled: false },
 		});
+		expect(noRelayWithFlag.envOverrides.relayUrl).toBeUndefined();
 		expect(noRelayWithFlag.explicitFlags.relayEnabled).toBeUndefined();
 		expect(noRelayWithFlag.explicitFlags.relayUrl).toBeUndefined();
-		const effectiveNoRelay = resolveEffectiveConfig({
-			mode: "console",
-			cliOverrides: noRelayWithFlag.explicitFlags,
-			envOverrides: noRelayWithFlag.envOverrides,
-			savedConfig: {
-				relayEnabled: true,
-				relayUrl: "wss://relay.example.test",
-			},
-			defaults: {
-				relayEnabled: noRelayWithFlag.relayEnabled,
-				relayUrl: noRelayWithFlag.relayUrl,
-			},
-		});
-		expect(effectiveNoRelay).toMatchObject({
-			relayEnabled: false,
-			relayUrl: "",
-		});
+
+		const baseSavedConfig = {
+			version: 1 as const,
+			host: "127.0.0.1",
+			port: 3940,
+			allowNonLoopbackBind: false,
+			workspaceAllow: [os.tmpdir()],
+			sshAllow: [],
+			originAllow: [],
+			requireApproval: true,
+			allowAutoApprove: false,
+			allowExec: false,
+			allowBrowser: false,
+			allowBrowserLoopbackPorts: [],
+			allowLanOpenAi: false,
+			voiceEnabled: true,
+			allowLanVoice: false,
+			relayEnabled: true,
+			relayUrl: "wss://api.naia.land",
+			appUrl: "https://www.naia.land/app",
+			autoOpenBrowser: false,
+			updatedAt: "2026-12-29T00:00:00.000Z",
+		};
+		const effectiveEnvNoRelay = finalizeEffectiveBridgeConfig(
+			resolveEffectiveConfig({
+				mode: "console",
+				cliOverrides: noRelayWithFlag.explicitFlags,
+				envOverrides: noRelayWithFlag.envOverrides,
+				savedConfig: baseSavedConfig,
+				defaults: {
+					...baseSavedConfig,
+					relayEnabled: noRelayWithFlag.relayEnabled,
+					relayUrl: undefined,
+				},
+			}),
+		);
+		expect(effectiveEnvNoRelay.relayEnabled).toBe(false);
+		expect(effectiveEnvNoRelay.relayUrl).toBeUndefined();
+		const validatedEnv = await validateBridgeConfig(effectiveEnvNoRelay);
+		expect(validatedEnv.relayEnabled).toBe(false);
+		expect(validatedEnv.relayUrl).toBeUndefined();
+
+		const cliNoRelayNoOpen = parseArgs(["--no-relay", "--no-open"], {});
+		expect(cliNoRelayNoOpen.relayEnabled).toBe(false);
+		expect(cliNoRelayNoOpen.relayUrl).toBe("");
+		expect(cliNoRelayNoOpen.explicitFlags.relayEnabled).toBe(false);
+		expect(cliNoRelayNoOpen.explicitFlags.relayUrl).toBeUndefined();
+		const effectiveCliNoRelay = finalizeEffectiveBridgeConfig(
+			resolveEffectiveConfig({
+				mode: "console",
+				cliOverrides: cliNoRelayNoOpen.explicitFlags,
+				envOverrides: cliNoRelayNoOpen.envOverrides,
+				savedConfig: baseSavedConfig,
+				defaults: {
+					...baseSavedConfig,
+					relayEnabled: cliNoRelayNoOpen.relayEnabled,
+					relayUrl: undefined,
+				},
+			}),
+		);
+		expect(effectiveCliNoRelay.relayEnabled).toBe(false);
+		expect(effectiveCliNoRelay.relayUrl).toBeUndefined();
+		const validatedCli = await validateBridgeConfig(effectiveCliNoRelay);
+		expect(validatedCli.relayEnabled).toBe(false);
+		expect(validatedCli.relayUrl).toBeUndefined();
 		expect(parseArgs(["--account-token", "tok-123", "--device-name", "AI-PC"], {})).toMatchObject({
 			accountToken: "tok-123",
 			deviceName: "AI-PC",

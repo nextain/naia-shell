@@ -76,9 +76,9 @@ Useful flags:
 - `--workspace-allow <dir>` (repeatable): workspace roots the bridge may serve (standalone CLI defaults to `Documents/Naia`; embedded Desktop App defaults to `<state-dir>/workspace` when no workspace is supplied).
 - `--allow-exec`: opt in to `POST /v1/exec` (local terminal, off by default).
 - `--allow-browser`: opt in to `/v1/browser/*` (local CDP control, off by default).
-- `--state-dir <dir>`: daemon state directory (standalone CLI defaults to `$XDG_STATE_HOME/naia-bridge` or `~/.local/state/naia-bridge`, or `naia-bridge-dev` when `--dev` is passed; embedded Desktop App defaults to the platform-local application data directory).
+- `--state-dir <dir>`: daemon state directory (standalone CLI defaults to `$XDG_STATE_HOME/naia-bridge` or `~/.local/state/naia-bridge`, or `naia-bridge-dev` when `--dev` is passed; embedded Desktop App checks `$XDG_STATE_HOME/<naia-bridge|naia-bridge-dev>` first, then the platform-local application data directory `<local-app-data>/naia-shell/<naia-bridge|naia-bridge-dev>`, falling back to the OS temp directory — using `naia-bridge` for prod and `naia-bridge-dev` for dev).
 - `--relay-url <url>`: custom outbound encrypted `wss://` relay endpoint (non-interactive CLI startup enables the outbound encrypted relay by default — disable with `--no-relay` or `NAIA_BRIDGE_NO_RELAY=1` — whereas the first-run interactive setup wizard prompts `Enable relay? [y/N]`, off by default until confirmed).
-- `--no-relay`: disable the outbound encrypted relay and serve over local-only loopback HTTP (setting `NAIA_BRIDGE_NO_RELAY=1` enforces this even when `--relay-url` or a saved relay URL is present).
+- `--no-relay`: disable the outbound encrypted relay (the bridge binds to loopback `127.0.0.1` by default; `--no-relay` does not override independently configured non-loopback listener settings such as `--host` / `allowNonLoopbackBind`, and setting `NAIA_BRIDGE_NO_RELAY=1` enforces relay disable even when `--relay-url` or a saved relay URL is present).
 - `--no-open`: disable automatic browser launch of the hosted web app (`https://www.naia.land/app`); combine with `--no-relay` (`--no-relay --no-open`, or `NAIA_BRIDGE_NO_RELAY=1` with `--no-open`) for standalone CLI startup without outbound relay or browser launch.
 
 See `naia-bridge --help` for the full flag list.

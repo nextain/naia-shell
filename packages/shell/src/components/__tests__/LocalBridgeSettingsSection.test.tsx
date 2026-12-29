@@ -23,6 +23,7 @@ import {
 	getManualBridgeRunCmd,
 } from "../LocalBridgeSettingsSection";
 import { MasterBridgeSyncPanel } from "../MasterBridgeSyncPanel";
+import { resolveElementLabel } from "../../lib/telemetry/ui-click-tracker";
 import {
 	type AccountMasterDiscoveryClient,
 	AccountMasterDiscoveryError,
@@ -3319,6 +3320,62 @@ describe("LocalBridgeSettingsSection", () => {
 								online: true,
 								relayUrl: "wss://api.naia.land/relay",
 							},
+							{
+								bridgeId: "br_r7_auth_header",
+								deviceName: "Office authHeader: Basic demo-value",
+								platform: "windows",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r7_authorization_header",
+								deviceName: "Office authorizationHeader: Basic demo-value",
+								platform: "windows",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r7_session_cookie",
+								deviceName: "Office sessionCookie: sid=first; session=demo-value",
+								platform: "windows",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r7_win_brace",
+								deviceName: `Office ${["C:", "Users", "Team {EU}", "Alice Smith", "work"].join("\\")}`,
+								platform: "windows",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r7_unix_quote",
+								deviceName: `Office ${["", "home", 'Team "HQ"', "Alice Smith", "work"].join("/")}`,
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r7_json_escaped_quote_tok",
+								deviceName: `Office {"path":"${["", "home", 'Team \\"HQ\\"', "Alice Smith", "work"].join("/")}","accountToken":"demo-value"}`,
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r7_json_unquoted_brace_tok",
+								deviceName: `Office {"path":${["C:", "Users", "Team {EU}", "Alice Smith", "work"].join("\\")},"accountToken":"demo-value"}`,
+								platform: "windows",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
 						],
 					});
 				}
@@ -3511,6 +3568,46 @@ describe("LocalBridgeSettingsSection", () => {
 				],
 				[
 					"br_r6_json_unquoted_comma_tok",
+					'Office {"path": ,"accountToken":[REDACTED]}',
+					"demo-value",
+				],
+				["br_r7_auth_header", "Office authHeader: [REDACTED]", "demo-value"],
+				[
+					"br_r7_authorization_header",
+					"Office authorizationHeader: [REDACTED]",
+					"demo-value",
+				],
+				[
+					"br_r7_session_cookie",
+					"Office sessionCookie: [REDACTED]",
+					"sid=first",
+				],
+				[
+					"br_r7_session_cookie",
+					"Office sessionCookie: [REDACTED]",
+					"demo-value",
+				],
+				["br_r7_win_brace", "Office", "{EU}"],
+				["br_r7_win_brace", "Office", "Alice"],
+				["br_r7_unix_quote", "Office", "HQ"],
+				["br_r7_unix_quote", "Office", "Alice"],
+				[
+					"br_r7_json_escaped_quote_tok",
+					'Office {"path": ,"accountToken":[REDACTED]}',
+					"HQ",
+				],
+				[
+					"br_r7_json_escaped_quote_tok",
+					'Office {"path": ,"accountToken":[REDACTED]}',
+					"demo-value",
+				],
+				[
+					"br_r7_json_unquoted_brace_tok",
+					'Office {"path": ,"accountToken":[REDACTED]}',
+					"{EU}",
+				],
+				[
+					"br_r7_json_unquoted_brace_tok",
 					'Office {"path": ,"accountToken":[REDACTED]}',
 					"demo-value",
 				],
@@ -3977,6 +4074,55 @@ describe("LocalBridgeSettingsSection", () => {
 										lastSeenAt: "2026-12-29T10:00:00.000Z",
 										revoked: false,
 									},
+									{
+										tokenId: "tok_r7_auth_header",
+										deviceName: "Office authHeader: Basic demo-value",
+										platform: "windows",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r7_authorization_header",
+										deviceName: "Office authorizationHeader: Basic demo-value",
+										platform: "windows",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r7_session_cookie",
+										deviceName: "Office sessionCookie: sid=first; session=demo-value",
+										platform: "windows",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r7_win_brace",
+										deviceName: `Office ${["C:", "Users", "Team {EU}", "Alice Smith", "work"].join("\\")}`,
+										platform: "windows",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r7_unix_quote",
+										deviceName: `Office ${["", "home", 'Team "HQ"', "Alice Smith", "work"].join("/")}`,
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r7_json_escaped_quote_tok",
+										deviceName: `Office {"path":"${["", "home", 'Team \\"HQ\\"', "Alice Smith", "work"].join("/")}","accountToken":"demo-value"}`,
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r7_json_unquoted_brace_tok",
+										deviceName: `Office {"path":${["C:", "Users", "Team {EU}", "Alice Smith", "work"].join("\\")},"accountToken":"demo-value"}`,
+										platform: "windows",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
 								],
 							},
 						};
@@ -4177,6 +4323,46 @@ describe("LocalBridgeSettingsSection", () => {
 				],
 				[
 					"tok_r6_json_unquoted_comma_tok",
+					'Office {"path": ,"accountToken":[REDACTED]}',
+					"demo-value",
+				],
+				["tok_r7_auth_header", "Office authHeader: [REDACTED]", "demo-value"],
+				[
+					"tok_r7_authorization_header",
+					"Office authorizationHeader: [REDACTED]",
+					"demo-value",
+				],
+				[
+					"tok_r7_session_cookie",
+					"Office sessionCookie: [REDACTED]",
+					"sid=first",
+				],
+				[
+					"tok_r7_session_cookie",
+					"Office sessionCookie: [REDACTED]",
+					"demo-value",
+				],
+				["tok_r7_win_brace", "Office", "{EU}"],
+				["tok_r7_win_brace", "Office", "Alice"],
+				["tok_r7_unix_quote", "Office", "HQ"],
+				["tok_r7_unix_quote", "Office", "Alice"],
+				[
+					"tok_r7_json_escaped_quote_tok",
+					'Office {"path": ,"accountToken":[REDACTED]}',
+					"HQ",
+				],
+				[
+					"tok_r7_json_escaped_quote_tok",
+					'Office {"path": ,"accountToken":[REDACTED]}',
+					"demo-value",
+				],
+				[
+					"tok_r7_json_unquoted_brace_tok",
+					'Office {"path": ,"accountToken":[REDACTED]}',
+					"{EU}",
+				],
+				[
+					"tok_r7_json_unquoted_brace_tok",
 					'Office {"path": ,"accountToken":[REDACTED]}',
 					"demo-value",
 				],
@@ -4459,6 +4645,319 @@ describe("LocalBridgeSettingsSection", () => {
 				"account-bridge-connect-btn",
 			);
 			expect(connectBtn).toBeTruthy();
+		});
+
+		it("excludes user device names from click telemetry label via data-pii-exclude while preserving data-track-id (B3)", async () => {
+			await setLocale("en");
+			const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.includes("/v1/account/master-bridge")) {
+					return jsonResponse({
+						accountId: "acct_pii_exclude",
+						masterBridgeId: "br_alice_laptop",
+						masterEpoch: 1,
+						relayUrl: "wss://api.naia.land/relay",
+						bridges: [
+							{
+								bridgeId: "br_alice_laptop",
+								deviceName: "Alice Smith's laptop",
+								platform: "darwin",
+								role: "master",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+						],
+					});
+				}
+				return jsonResponse({ ok: true, adapters: [], models: [] });
+			}) as unknown as typeof fetch;
+
+			render(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchMock}
+					accountTokenOverride="gw_live_pii_exclude_1229"
+					accountApiBaseUrlOverride="https://api.example.test"
+				/>,
+			);
+
+			const radioBtn = await screen.findByTestId(
+				"account-bridge-item-br_alice_laptop",
+			);
+			expect(radioBtn.textContent).toContain("Alice Smith's laptop");
+			expect(radioBtn.getAttribute("data-track-id")).toBe(
+				"web.local-bridge.account-select-device",
+			);
+			expect(radioBtn.getAttribute("data-pii-exclude")).toBe("true");
+			expect(resolveElementLabel(radioBtn)).toBe("");
+
+			const masterRow = await screen.findByTestId(
+				"master-account-bridge-br_alice_laptop",
+			);
+			const masterDeviceNameEl = masterRow.querySelector(".naia-b3-device-name");
+			expect(masterDeviceNameEl).not.toBeNull();
+			expect(masterDeviceNameEl?.getAttribute("data-pii-exclude")).toBe("true");
+			expect(resolveElementLabel(masterDeviceNameEl as Element)).toBe("");
+		});
+
+		it("clears Account A devices from both Quick Connect and Master panel on logout and Account A -> Account B (404) switch (B4)", async () => {
+			await setLocale("en");
+			const fetchMock = vi.fn(
+				async (input: RequestInfo | URL, init?: RequestInit) => {
+					const url = String(input);
+					if (url.includes("/v1/account/master-bridge")) {
+						const headers = new Headers(init?.headers);
+						const auth = headers.get("Authorization") ?? "";
+						if (auth === "Bearer tok_acct_a") {
+							return jsonResponse({
+								accountId: "acct_a",
+								masterBridgeId: "br_acct_a_pc",
+								masterEpoch: 2,
+								relayUrl: "wss://api.naia.land/relay",
+								bridges: [
+									{
+										bridgeId: "br_acct_a_pc",
+										deviceName: "Account A Workstation",
+										platform: "win32",
+										role: "master",
+										online: true,
+										relayUrl: "wss://api.naia.land/relay",
+									},
+								],
+							});
+						}
+						return new Response(JSON.stringify({ error: "not_found" }), {
+							status: 404,
+							headers: { "content-type": "application/json" },
+						});
+					}
+					return jsonResponse({ ok: true, adapters: [], models: [] });
+				},
+			) as unknown as typeof fetch;
+
+			const { rerender } = render(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchMock}
+					accountTokenOverride="tok_acct_a"
+					accountApiBaseUrlOverride="https://api.example.test"
+				/>,
+			);
+
+			expect(
+				(await screen.findByTestId("account-bridge-item-br_acct_a_pc"))
+					.textContent,
+			).toContain("Account A Workstation");
+			expect(
+				(await screen.findByTestId("master-account-bridge-br_acct_a_pc"))
+					.textContent,
+			).toContain("Account A Workstation");
+
+			// 1. Logout clears both Quick Connect and Master panel immediately
+			rerender(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchMock}
+					accountTokenOverride={null}
+					accountApiBaseUrlOverride="https://api.example.test"
+				/>,
+			);
+			await waitFor(() => {
+				expect(screen.queryByTestId("account-bridge-quick-connect")).toBeNull();
+				expect(
+					screen.queryByTestId("master-account-bridge-br_acct_a_pc"),
+				).toBeNull();
+			});
+
+			// 2. Log back in as Account A, then switch directly to Account B (404)
+			rerender(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchMock}
+					accountTokenOverride="tok_acct_a"
+					accountApiBaseUrlOverride="https://api.example.test"
+				/>,
+			);
+			await screen.findByTestId("account-bridge-item-br_acct_a_pc");
+			await screen.findByTestId("master-account-bridge-br_acct_a_pc");
+
+			rerender(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchMock}
+					accountTokenOverride="tok_acct_b"
+					accountApiBaseUrlOverride="https://api.example.test"
+				/>,
+			);
+			await waitFor(() => {
+				expect(screen.queryByTestId("account-bridge-quick-connect")).toBeNull();
+				expect(
+					screen.queryByTestId("master-account-bridge-br_acct_a_pc"),
+				).toBeNull();
+			});
+		});
+
+		it("preserves recovered Master retry devices when an older pending Quick Connect fetch later rejects with 503 (B5 direction 1)", async () => {
+			await setLocale("en");
+			const pendingQuick: { resolve: ((res: Response) => void) | null } = {
+				resolve: null,
+			};
+			let callCount = 0;
+
+			const fetchMock = vi.fn(
+				async (input: RequestInfo | URL): Promise<Response> => {
+					const url = String(input);
+					if (url.includes("/v1/account/master-bridge")) {
+						callCount += 1;
+						if (callCount === 1) {
+							// Child MasterBridgeSyncPanel mount effect runs first: fail with 503 so user sees Retry button
+							return new Response(JSON.stringify({ error: "unavailable" }), {
+								status: 503,
+								headers: { "content-type": "application/json" },
+							});
+						}
+						if (callCount === 2) {
+							// Parent Quick Connect mount effect runs second: stay pending until Master retry succeeds
+							return await new Promise<Response>((resolve) => {
+								pendingQuick.resolve = resolve;
+							});
+						}
+						// Manual Master retry succeeds
+						return jsonResponse({
+							accountId: "acct_race_1",
+							masterBridgeId: "br_race_ok",
+							masterEpoch: 7,
+							relayUrl: "wss://api.naia.land/relay",
+							bridges: [
+								{
+									bridgeId: "br_race_ok",
+									deviceName: "Recovered Studio PC",
+									platform: "win32",
+									role: "master",
+									online: true,
+									relayUrl: "wss://api.naia.land/relay",
+								},
+							],
+						});
+					}
+					return jsonResponse({ ok: true, adapters: [], models: [] });
+				},
+			) as unknown as typeof fetch;
+
+			render(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchMock}
+					accountTokenOverride="gw_live_race_1229"
+					accountApiBaseUrlOverride="https://api.example.test"
+				/>,
+			);
+
+			const alertHint = await screen.findByTestId(
+				"master-account-discovery-hint",
+			);
+			expect(alertHint.getAttribute("role")).toBe("alert");
+			expect(pendingQuick.resolve).not.toBeNull();
+
+			// Master retry succeeds while initial Quick Connect fetch is still pending
+			const refreshBtn = await screen.findByTestId(
+				"master-account-refresh-btn",
+			);
+			fireEvent.click(refreshBtn);
+
+			expect(
+				(await screen.findByTestId("master-account-bridge-br_race_ok"))
+					.textContent,
+			).toContain("Recovered Studio PC");
+			expect(
+				(await screen.findByTestId("account-bridge-item-br_race_ok"))
+					.textContent,
+			).toContain("Recovered Studio PC");
+			expect(screen.getByTestId("account-bridge-connect-btn")).toBeTruthy();
+
+			// Now the stale initial Quick Connect fetch resolves with 503
+			pendingQuick.resolve?.(
+				new Response(JSON.stringify({ error: "stale_503" }), {
+					status: 503,
+					headers: { "content-type": "application/json" },
+				}),
+			);
+			await new Promise((r) => setTimeout(r, 30));
+
+			// BOTH Quick Connect radios/Connect button AND Master panel stay intact
+			expect(
+				screen.getByTestId("account-bridge-item-br_race_ok").textContent,
+			).toContain("Recovered Studio PC");
+			expect(screen.getByTestId("account-bridge-connect-btn")).toBeTruthy();
+			expect(
+				screen.getByTestId("master-account-bridge-br_race_ok").textContent,
+			).toContain("Recovered Studio PC");
+		});
+
+		it("immediately updates Master panel when Quick Connect Refresh returns an updated device list (B5 direction 2)", async () => {
+			await setLocale("en");
+			let phase = 1;
+			const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.includes("/v1/account/master-bridge")) {
+					if (phase === 1) {
+						return jsonResponse({
+							accountId: "acct_bidir",
+							masterBridgeId: "br_v1",
+							masterEpoch: 1,
+							relayUrl: "wss://api.naia.land/relay",
+							bridges: [
+								{
+									bridgeId: "br_v1",
+									deviceName: "Old Desktop",
+									platform: "win32",
+									role: "master",
+									online: true,
+									relayUrl: "wss://api.naia.land/relay",
+								},
+							],
+						});
+					}
+					return jsonResponse({
+						accountId: "acct_bidir",
+						masterBridgeId: "br_v2",
+						masterEpoch: 2,
+						relayUrl: "wss://api.naia.land/relay",
+						bridges: [
+							{
+								bridgeId: "br_v2",
+								deviceName: "New Mac Studio",
+								platform: "darwin",
+								role: "master",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+						],
+					});
+				}
+				return jsonResponse({ ok: true, adapters: [], models: [] });
+			}) as unknown as typeof fetch;
+
+			render(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchMock}
+					accountTokenOverride="gw_live_bidir_1229"
+					accountApiBaseUrlOverride="https://api.example.test"
+				/>,
+			);
+
+			expect(
+				(await screen.findByTestId("account-bridge-item-br_v1")).textContent,
+			).toContain("Old Desktop");
+			expect(
+				(await screen.findByTestId("master-account-bridge-br_v1")).textContent,
+			).toContain("Old Desktop");
+
+			phase = 2;
+			const quickRefreshBtn = screen.getByTestId("account-bridge-refresh-btn");
+			fireEvent.click(quickRefreshBtn);
+
+			expect(
+				(await screen.findByTestId("account-bridge-item-br_v2")).textContent,
+			).toContain("New Mac Studio");
+			expect(
+				(await screen.findByTestId("master-account-bridge-br_v2")).textContent,
+			).toContain("New Mac Studio");
+			expect(screen.queryByTestId("master-account-bridge-br_v1")).toBeNull();
 		});
 	});
 });

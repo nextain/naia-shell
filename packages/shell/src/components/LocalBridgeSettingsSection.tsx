@@ -376,11 +376,17 @@ export function LocalBridgeSettingsSection({
 	const [accountBridgeError, setAccountBridgeError] = useState<string | null>(
 		null,
 	);
+	const accountDiscoverySeqRef = useRef(0);
+	const accountDiscoveryAbortRef = useRef<AbortController | null>(null);
 
 	const handleAccountDiscoverySuccess = useCallback(
 		(snap: AccountMasterSnapshot) => {
 			if (isUnmountedRef.current) return;
+			accountDiscoveryAbortRef.current?.abort();
+			accountDiscoveryAbortRef.current = null;
+			accountDiscoverySeqRef.current += 1;
 			setAccountSnapshot(snap);
+			setAccountBridgeLoading(false);
 			setAccountBridgeError(null);
 			setSelectedAccountBridgeId((prev) => {
 				if (prev && snap.bridges.some((b) => b.bridgeId === prev)) {
@@ -399,24 +405,55 @@ export function LocalBridgeSettingsSection({
 
 	const refreshAccountBridges = useCallback(async () => {
 		if (!discoveryClient || !effectiveAccountToken) {
+			accountDiscoveryAbortRef.current?.abort();
+			accountDiscoveryAbortRef.current = null;
+			accountDiscoverySeqRef.current += 1;
 			setAccountSnapshot(null);
+			setSelectedAccountBridgeId("");
+			setAccountBridgeError(null);
+			setAccountBridgeLoading(false);
 			return;
 		}
+		accountDiscoveryAbortRef.current?.abort();
+		const controller = new AbortController();
+		accountDiscoveryAbortRef.current = controller;
+		const reqSeq = ++accountDiscoverySeqRef.current;
+
 		setAccountBridgeLoading(true);
 		setAccountBridgeError(null);
 		try {
 			const snap = await discoveryClient.fetchAccountMaster({
 				accountToken: effectiveAccountToken,
 				baseUrl: effectiveAccountApiBaseUrl,
+				signal: controller.signal,
 			});
-			if (isUnmountedRef.current) return;
+			if (
+				isUnmountedRef.current ||
+				controller.signal.aborted ||
+				reqSeq !== accountDiscoverySeqRef.current
+			) {
+				return;
+			}
 			handleAccountDiscoverySuccess(snap);
 		} catch {
-			if (!isUnmountedRef.current) {
-				setAccountSnapshot(null);
+			if (
+				isUnmountedRef.current ||
+				controller.signal.aborted ||
+				reqSeq !== accountDiscoverySeqRef.current
+			) {
+				return;
 			}
+			setAccountSnapshot(null);
+			setSelectedAccountBridgeId("");
 		} finally {
-			if (!isUnmountedRef.current) {
+			if (accountDiscoveryAbortRef.current === controller) {
+				accountDiscoveryAbortRef.current = null;
+			}
+			if (
+				!isUnmountedRef.current &&
+				!controller.signal.aborted &&
+				reqSeq === accountDiscoverySeqRef.current
+			) {
 				setAccountBridgeLoading(false);
 			}
 		}
@@ -428,12 +465,28 @@ export function LocalBridgeSettingsSection({
 	]);
 
 	useEffect(() => {
+		accountDiscoveryAbortRef.current?.abort();
+		accountDiscoveryAbortRef.current = null;
+		accountDiscoverySeqRef.current += 1;
+		resolvedAccountMasterRef.current = null;
+		setAccountSnapshot(null);
+		setSelectedAccountBridgeId("");
+		setAccountBridgeError(null);
 		if (!discoveryClient || !effectiveAccountToken) {
-			setAccountSnapshot(null);
+			setAccountBridgeLoading(false);
 			return;
 		}
 		void refreshAccountBridges();
-	}, [discoveryClient, effectiveAccountToken, refreshAccountBridges]);
+		return () => {
+			accountDiscoveryAbortRef.current?.abort();
+			accountDiscoveryAbortRef.current = null;
+		};
+	}, [
+		discoveryClient,
+		effectiveAccountToken,
+		effectiveAccountApiBaseUrl,
+		refreshAccountBridges,
+	]);
 
 	const handleAccountQuickConnect = async () => {
 		if (!accountSnapshot || !effectiveAccountToken) return;
@@ -463,7 +516,7 @@ export function LocalBridgeSettingsSection({
 						bridgeId: targetBridge.bridgeId,
 					});
 					if (!isUnmountedRef.current) {
-						setAccountSnapshot(activeSnapshot);
+						handleAccountDiscoverySuccess(activeSnapshot);
 					}
 				} catch (promoteErr) {
 					if (!isUnmountedRef.current) {
@@ -848,6 +901,8 @@ export function LocalBridgeSettingsSection({
 		isUnmountedRef.current = false;
 		return () => {
 			isUnmountedRef.current = true;
+			accountDiscoveryAbortRef.current?.abort();
+			accountDiscoveryAbortRef.current = null;
 			if (stopRefreshTimerRef.current !== null) {
 				clearTimeout(stopRefreshTimerRef.current);
 				stopRefreshTimerRef.current = null;
@@ -1688,6 +1743,7 @@ export function LocalBridgeSettingsSection({
 									tabIndex={isTabStop ? 0 : -1}
 									data-testid={`account-bridge-item-${bridge.bridgeId}`}
 									data-track-id="web.local-bridge.account-select-device"
+									data-pii-exclude="true"
 									onClick={() => setSelectedAccountBridgeId(bridge.bridgeId)}
 									onKeyDown={(event) => {
 										const bridges = accountSnapshot.bridges;
@@ -2315,6 +2371,7 @@ export function LocalBridgeSettingsSection({
 					bridgeConfig={config}
 					paired={paired}
 					fetchImpl={fetchImpl}
+					accountSnapshot={accountSnapshot}
 					discoveryClient={discoveryClient}
 					accountToken={effectiveAccountToken}
 					accountApiBaseUrl={effectiveAccountApiBaseUrl}

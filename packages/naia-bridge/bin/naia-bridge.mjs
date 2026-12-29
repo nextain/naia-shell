@@ -141,7 +141,6 @@ export function parseArgs(argv, env = process.env) {
 	if (["1", "true", "0", "false"].includes(env?.NAIA_BRIDGE_ALLOW_AUTO_APPROVE)) opts.envOverrides.allowAutoApprove = envAllowAutoApprove;
 	if (["1", "true"].includes(env?.NAIA_BRIDGE_NO_RELAY)) {
 		opts.envOverrides.relayEnabled = false;
-		opts.envOverrides.relayUrl = "";
 	}
 	if (env?.NAIA_BRIDGE_ALLOWED_HOSTS !== undefined && env.NAIA_BRIDGE_ALLOWED_HOSTS !== "") opts.envOverrides.allowedHosts = [...envAllowedHosts];
 	let appUrlExplicit = false;
@@ -325,7 +324,6 @@ export function parseArgs(argv, env = process.env) {
 				opts.relayEnabled = false;
 				opts.relayUrl = "";
 				opts.explicitFlags.relayEnabled = false;
-				opts.explicitFlags.relayUrl = "";
 				break;
 			case "--account-token":
 				if (!next || next.startsWith("-")) {
@@ -398,6 +396,14 @@ function buildServiceManager(opts) {
 		try { const s = await status(opts.stateDir); if (!s.running) return false; if (!s.host || !s.port) return true; return (await fetch(`http://${probeHostForUrl(s.host)}:${s.port}/health`, { signal: AbortSignal.timeout(500) })).ok; } catch { return false; }
 	} });
 }
+export function finalizeEffectiveBridgeConfig(effective) {
+	const next = { ...effective };
+	if (!next.relayEnabled) {
+		delete next.relayUrl;
+	}
+	return next;
+}
+
 export async function startBridgeServerWithPortFallback(
 	createServerFn,
 	serverOptions,
@@ -495,8 +501,11 @@ async function main() {
 		savedConfig = result.config;
 	}
 	const defaults = { version: 1, host: opts.host, port: opts.port, allowNonLoopbackBind: opts.allowNonLoopbackBind, ...(opts.allowedHosts.length > 0 ? { allowedHosts: opts.allowedHosts } : {}), workspaceAllow: opts.workspaceAllow, sshAllow: opts.sshAllow, originAllow: opts.originAllow, requireApproval: opts.requireApproval, allowAutoApprove: false, allowExec: opts.allowExec, allowBrowser: opts.allowBrowser, allowBrowserLoopbackPorts: opts.allowBrowserLoopbackPorts, allowLanOpenAi: opts.allowLanOpenAi, voiceEnabled: true, allowLanVoice: opts.allowLanVoice, relayEnabled: opts.relayEnabled, ...(opts.relayUrl ? { relayUrl: opts.relayUrl } : {}), appUrl: opts.appUrl, autoOpenBrowser: false, updatedAt: new Date().toISOString() };
-	const effective = resolveEffectiveConfig({ mode, explicitConfigPath: opts.configPath || undefined, cliOverrides: opts.explicitFlags, envOverrides: opts.envOverrides, savedConfig, defaults });
+	const effective = finalizeEffectiveBridgeConfig(
+		resolveEffectiveConfig({ mode, explicitConfigPath: opts.configPath || undefined, cliOverrides: opts.explicitFlags, envOverrides: opts.envOverrides, savedConfig, defaults }),
+	);
 	Object.assign(opts, effective);
+	if (!effective.relayEnabled) opts.relayUrl = "";
 	if (opts.explicitFlags.autoOpenBrowser !== undefined) opts.open = opts.explicitFlags.autoOpenBrowser;
 	else if (savedConfig && (mode !== "non_interactive" || opts.configPath)) opts.open = effective.autoOpenBrowser;
 	const leaseManager = await LeaseManager.create({
