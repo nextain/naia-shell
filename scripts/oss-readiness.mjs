@@ -7,6 +7,7 @@ import { execSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { isCodeIdentifierShape } from "./lib/oss-token-shape.mjs";
+import { keywordIn, skipBalanced, tokenizeRust } from "./lib/rust-tokens.mjs";
 
 const repo = process.argv[2];
 if (!repo) { console.error("usage: node oss-readiness.mjs <repo-path>"); process.exit(2); }
@@ -111,128 +112,123 @@ function isSyntheticTestSecret(name, val, line) {
   }
   return false;
 }
-const RUST_CHAR_LITERAL = /^'(?:[^'\\]|\\(?:['"\\nrt0]|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,6}\}))'/;
-const RUST_RAW_STR_START = /^r(#*)"/;
+const RUST_BLOCK_ITEM_KEYWORDS = new Set([
+  "mod", "fn", "struct", "enum", "trait", "impl", "union", "macro_rules",
+]);
+const RUST_SEMI_ITEM_KEYWORDS = new Set([
+  "use", "const", "static", "type", "let",
+]);
 
-function rustTestLineMask(lines) {
-  const mask = new Array(lines.length).fill(false);
-  let pendingCfgTest = false;
-  let inTest = false;
-  let depth = 0;
-  let blockCommentDepth = 0;
-  let attrBracketDepth = 0;
+function isCfgTestOuterAttr(tokens, i) {
+  if (tokens[i]?.kind !== "punct" || tokens[i].text !== "#") return -1;
+  if (tokens[i + 1]?.kind !== "punct" || tokens[i + 1].text !== "[") return -1;
+  const attrEnd = skipBalanced(tokens, i + 1, "[", "]");
+  if (attrEnd !== i + 7) return -1;
+  if (
+    tokens[i + 2]?.kind === "ident" && !tokens[i + 2].raw && tokens[i + 2].text === "cfg" &&
+    tokens[i + 3]?.kind === "punct" && tokens[i + 3].text === "(" &&
+    tokens[i + 4]?.kind === "ident" && !tokens[i + 4].raw && tokens[i + 4].text === "test" &&
+    tokens[i + 5]?.kind === "punct" && tokens[i + 5].text === ")"
+  ) {
+    return attrEnd;
+  }
+  return -1;
+}
 
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (!inTest && blockCommentDepth === 0 && attrBracketDepth === 0 && /^\s*#\[cfg\(test\)\]/.test(line)) {
-      pendingCfgTest = true;
+function collectRustCfgTestSpans(source) {
+  const tokens = tokenizeRust(source);
+  const spans = [];
+
+  for (let i = 0; i < tokens.length; i++) {
+    const attrEnd = isCfgTestOuterAttr(tokens, i);
+    if (attrEnd === -1) continue;
+
+    // Advance past #[cfg(test)] and any immediately following stacked outer attributes #[...].
+    let k = attrEnd;
+    while (
+      tokens[k]?.kind === "punct" &&
+      tokens[k].text === "#" &&
+      tokens[k + 1]?.kind === "punct" &&
+      tokens[k + 1].text === "["
+    ) {
+      k = skipBalanced(tokens, k + 1, "[", "]");
     }
-    if (inTest) mask[i] = true;
+    if (k >= tokens.length) break;
 
-    let inStr = false;
-    let esc = false;
-    let rawHashes = -1;
+    const itemStart = tokens[k].start;
+    let sawBlockItem = false;
+    let sawSemiItem = false;
+    let inHeader = true;
+    let j = k;
 
-    for (let j = 0; j < line.length; j++) {
-      const ch = line[j];
-
-      if (blockCommentDepth > 0) {
-        if (ch === "/" && line[j + 1] === "*") {
-          blockCommentDepth++;
-          j++;
-        } else if (ch === "*" && line[j + 1] === "/") {
-          blockCommentDepth--;
-          j++;
-        }
-        continue;
-      }
-
-      if (rawHashes >= 0) {
-        if (ch === '"') {
-          let k = 0;
-          while (k < rawHashes && line[j + 1 + k] === "#") k++;
-          if (k === rawHashes) {
-            rawHashes = -1;
-            j += k;
-          }
-        }
-        continue;
-      }
-
-      if (inStr) {
-        if (esc) { esc = false; continue; }
-        if (ch === "\\") { esc = true; continue; }
-        if (ch === '"') inStr = false;
-        continue;
-      }
-
-      if (ch === "/" && line[j + 1] === "/") break;
-      if (ch === "/" && line[j + 1] === "*") {
-        blockCommentDepth++;
-        j++;
-        continue;
-      }
-
-      if (ch === "r") {
-        const rawMatch = RUST_RAW_STR_START.exec(line.slice(j));
-        if (rawMatch) {
-          rawHashes = rawMatch[1].length;
-          j += rawMatch[0].length - 1;
+    while (j < tokens.length) {
+      const t = tokens[j];
+      if (t.kind === "punct") {
+        if (t.text === "(") {
+          j = skipBalanced(tokens, j, "(", ")");
           continue;
         }
-      }
-
-      if (ch === '"') {
-        inStr = true;
-        continue;
-      }
-
-      if (ch === "'") {
-        const charMatch = RUST_CHAR_LITERAL.exec(line.slice(j));
-        if (charMatch) {
-          j += charMatch[0].length - 1;
+        if (t.text === "[") {
+          j = skipBalanced(tokens, j, "[", "]");
           continue;
         }
-      }
-
-      if (attrBracketDepth > 0) {
-        if (ch === "[") attrBracketDepth++;
-        else if (ch === "]") attrBracketDepth--;
-        continue;
-      }
-
-      if (pendingCfgTest && !inTest && ch === "#" && line[j + 1] === "[") {
-        attrBracketDepth = 1;
-        j++;
-        continue;
-      }
-
-      if (pendingCfgTest && !inTest) {
-        if (ch === "{") {
-          inTest = true;
-          pendingCfgTest = false;
-          depth = 1;
-          mask[i] = true;
-        } else if (ch === ";") {
-          mask[i] = true;
-          pendingCfgTest = false;
-        } else if (!/\s/.test(ch)) {
-          mask[i] = true;
+        if (t.text === ";") {
+          spans.push([itemStart, t.end]);
+          i = j;
+          break;
         }
-      } else if (inTest) {
-        if (ch === "{") {
-          depth++;
-        } else if (ch === "}") {
-          depth--;
-          if (depth <= 0) {
-            inTest = false;
-            depth = 0;
+        if (t.text === "{") {
+          const after = skipBalanced(tokens, j, "{", "}");
+          if (sawSemiItem && !sawBlockItem) {
+            j = after;
+            continue;
           }
+          if (tokens[after]?.kind === "punct" && tokens[after].text === ";") {
+            spans.push([itemStart, tokens[after].end]);
+            i = after;
+          } else {
+            spans.push([itemStart, tokens[after - 1].end]);
+            i = after - 1;
+          }
+          break;
         }
+        if (t.text === "=") {
+          inHeader = false;
+        } else if (t.text === ":") {
+          if (tokens[j + 1]?.kind === "punct" && tokens[j + 1].text === ":") {
+            j += 2;
+            continue;
+          }
+          inHeader = false;
+        }
+      } else if (inHeader) {
+        if (keywordIn(t, RUST_BLOCK_ITEM_KEYWORDS)) sawBlockItem = true;
+        else if (keywordIn(t, RUST_SEMI_ITEM_KEYWORDS)) sawSemiItem = true;
       }
+      j += 1;
+    }
+
+    if (j >= tokens.length) break;
+  }
+
+  return spans;
+}
+
+function isOffsetInSpans(spans, start, end) {
+  let lo = 0;
+  let hi = spans.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const [spanStart, spanEnd] = spans[mid];
+    if (start < spanStart) {
+      hi = mid - 1;
+    } else if (start >= spanEnd) {
+      lo = mid + 1;
+    } else {
+      return end <= spanEnd;
     }
   }
-  return mask;
+  return false;
 }
 const DUMMY_BIZ = new Set(["123-45-67890", "000-00-00000", "111-11-11111", "123-45-67891"]);
 
@@ -247,9 +243,18 @@ for (const f of tracked) {
   if (body.indexOf(NUL) !== -1) continue; // binary (nul byte)
   const lines = body.split("\n");
   const isTestFile = TEST_FILE.test(f);
-  const rsTestMask = !isTestFile && f.endsWith(".rs") ? rustTestLineMask(lines) : null;
-  lines.forEach((line, i) => {
-    const isTestCtx = isTestFile || (rsTestMask ? rsTestMask[i] : false);
+  const rustTestSpans = !isTestFile && f.endsWith(".rs") ? collectRustCfgTestSpans(body) : null;
+  let lineOffset = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const currentLineOffset = lineOffset;
+    lineOffset += line.length + 1;
+    const isMatchInTest = (matchIndex, matchLength) => {
+      if (isTestFile) return true;
+      if (!rustTestSpans) return false;
+      const start = currentLineOffset + matchIndex;
+      return isOffsetInSpans(rustTestSpans, start, start + matchLength);
+    };
     const isPubkey = /pub(lic)?[_-]?key/i.test(line); // 공개키 라인 = 시크릿 아님
     if (!isPubkey) for (const [name, re, mode] of SECRET_RULES) {
       re.lastIndex = 0; let m;
@@ -259,7 +264,7 @@ for (const f of tracked) {
         if (mode === "ctx" && DUMMY.test(val)) continue;
         // quoted-long-hex: 표준 해시(SHA-1=40, SHA-256=64) 또는 해시 컨텍스트 = 시크릿 아님(탐지용 다이제스트).
         if (name === "quoted-long-hex(token)" && (val.length === 40 || val.length === 64 || /sha-?\d|hash|digest|checksum|fingerprint|integrity/i.test(line))) continue;
-        if (isTestCtx && isSyntheticTestSecret(name, val, line)) continue;
+        if (isMatchInTest(m.index, m[0].length) && isSyntheticTestSecret(name, val, line)) continue;
         findings.secrets.push({ file: f, line: i + 1, rule: name, val: val.slice(0, 10) + "..." });
         break;
       }
@@ -268,7 +273,7 @@ for (const f of tracked) {
       re.lastIndex = 0; let m;
       while ((m = re.exec(line))) {
         const user = (m[1] ?? "").trim().toLowerCase();
-        if (isTestCtx && TEST_SYNTHETIC_USERS.has(user)) continue;
+        if (isMatchInTest(m.index, m[0].length) && TEST_SYNTHETIC_USERS.has(user)) continue;
         findings.paths.push({ file: f, line: i + 1, rule: name, val: line.trim().slice(0, 60) });
         break;
       }
@@ -278,19 +283,20 @@ for (const f of tracked) {
       while ((m = re.exec(line))) {
         const val = m[0];
         if (name === "biz-reg-no(KR)" && DUMMY_BIZ.has(val)) continue;
+        const inTest = isMatchInTest(m.index, val.length);
         if (name === "private/cloud-ip") {
           if (RFC1918_CIDR_DOC.test(line.slice(m.index))) continue;
-          if (isTestCtx && RFC1918_PRIVATE_IP.test(val)) continue;
+          if (inTest && RFC1918_PRIVATE_IP.test(val)) continue;
         }
         if (name === "tailscale-host") {
           if (val.toLowerCase() === "my-pc.tailnet.ts.net") continue;
-          if (isTestCtx && TEST_PLACEHOLDER_TAILSCALE.test(val)) continue;
+          if (inTest && TEST_PLACEHOLDER_TAILSCALE.test(val)) continue;
         }
         findings.leaks.push({ file: f, line: i + 1, rule: name, val: val.slice(0, 48) });
         break;
       }
     }
-  });
+  }
   const emails = [...new Set((body.match(EMAIL) || []).filter((e) => !/(example|test|noreply|your|sample)\./i.test(e)))];
   if (emails.length) emailByFile[f] = emails;
 }

@@ -219,6 +219,82 @@ describe("scripts/oss-readiness.mjs", () => {
         );
       });
     });
+
+    it("fails on production leak after multiline normal string containing '{' inside #[cfg(test)] mod", () => {
+      const rs = [
+        "#[cfg(test)]",
+        "mod tests {",
+        '  const S: &str = "line one {',
+        'line two";',
+        "}",
+        `fn prod() { let ip = "${["192", "168", "1", "99"].join(".")}"; }`,
+        "",
+      ].join("\n");
+      withTempGitRepo({ "src/lib.rs": rs }, (dir) => {
+        const res = runScanner(dir);
+        assert.equal(res.status, 1, `expected exit 1 after multiline string with '{', got ${res.status}:\n${res.stdout}`);
+        assert.ok(
+          res.stdout.includes("[private/cloud-ip]"),
+          `expected [private/cloud-ip] in output:\n${res.stdout}`,
+        );
+      });
+    });
+
+    it("fails on production leak after multiline raw string containing '{' inside #[cfg(test)] mod", () => {
+      const rs = [
+        "#[cfg(test)]",
+        "mod tests {",
+        '  const S: &str = r#"raw line one {',
+        'raw line two"#;',
+        "}",
+        `fn prod() { let ip = "${["192", "168", "1", "99"].join(".")}"; }`,
+        "",
+      ].join("\n");
+      withTempGitRepo({ "src/lib.rs": rs }, (dir) => {
+        const res = runScanner(dir);
+        assert.equal(res.status, 1, `expected exit 1 after multiline raw string with '{', got ${res.status}:\n${res.stdout}`);
+        assert.ok(
+          res.stdout.includes("[private/cloud-ip]"),
+          `expected [private/cloud-ip] in output:\n${res.stdout}`,
+        );
+      });
+    });
+
+    it("fails on same-line trailing production code after #[cfg(test)] use item", () => {
+      const rs = `#[cfg(test)] use crate::fixture; fn prod() { let ip = "${["192", "168", "1", "99"].join(".")}"; }\n`;
+      withTempGitRepo({ "src/lib.rs": rs }, (dir) => {
+        const res = runScanner(dir);
+        assert.equal(res.status, 1, `expected exit 1 for same-line trailing prod after #[cfg(test)] use, got ${res.status}:\n${res.stdout}`);
+        assert.ok(
+          res.stdout.includes("[private/cloud-ip]"),
+          `expected [private/cloud-ip] in output:\n${res.stdout}`,
+        );
+      });
+    });
+
+    it("fails on same-line trailing production code after #[cfg(test)] mod block containing allowed test IP", () => {
+      const rs = `#[cfg(test)] mod t { const A: &str = "${["192", "168", "1", "10"].join(".")}"; } fn prod() { const B: &str = "${["192", "168", "1", "99"].join(".")}"; }\n`;
+      withTempGitRepo({ "src/lib.rs": rs }, (dir) => {
+        const res = runScanner(dir);
+        assert.equal(res.status, 1, `expected exit 1 for same-line trailing prod after #[cfg(test)] mod, got ${res.status}:\n${res.stdout}`);
+        assert.ok(
+          res.stdout.includes("[private/cloud-ip]"),
+          `expected [private/cloud-ip] in output:\n${res.stdout}`,
+        );
+      });
+    });
+
+    it("fails on same-line trailing production code after #[cfg(test)] use group", () => {
+      const rs = `#[cfg(test)] use crate::{a, b}; fn prod() { let ip = "${["192", "168", "1", "99"].join(".")}"; }\n`;
+      withTempGitRepo({ "src/lib.rs": rs }, (dir) => {
+        const res = runScanner(dir);
+        assert.equal(res.status, 1, `expected exit 1 for same-line trailing prod after #[cfg(test)] use group, got ${res.status}:\n${res.stdout}`);
+        assert.ok(
+          res.stdout.includes("[private/cloud-ip]"),
+          `expected [private/cloud-ip] in output:\n${res.stdout}`,
+        );
+      });
+    });
   });
 
   describe("false-positive regressions (must PASS with exit 0)", () => {
