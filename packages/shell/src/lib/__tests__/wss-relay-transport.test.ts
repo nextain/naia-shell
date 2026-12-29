@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	createBridgeServer,
 	createRelayBridgeClient,
@@ -799,6 +799,198 @@ describe("WssRelayTransport (B-P1-1 real relay-server integration & unit tests)"
 			expect(transport3.getBearerToken()).toBe("fresh_after_timeout_token");
 			expect(transport3.getState()).toBe("connected");
 		} finally {
+			(globalThis as unknown as { WebSocket: unknown }).WebSocket = origWebSocket;
+		}
+	});
+
+	it("recovers from connect timeout and consecutive outage timeouts when autoReconnect is true", async () => {
+		class DelayedCloseFakeSocket extends EventTarget {
+			static readonly CONNECTING = 0;
+			static readonly OPEN = 1;
+			static readonly CLOSING = 2;
+			static readonly CLOSED = 3;
+
+			readonly url: string;
+			readyState = DelayedCloseFakeSocket.CONNECTING;
+			closeCalls: Array<{ code?: number; reason?: string }> = [];
+
+			constructor(url: string) {
+				super();
+				this.url = url;
+			}
+
+			open(): void {
+				this.readyState = DelayedCloseFakeSocket.OPEN;
+				this.dispatchEvent(new Event("open"));
+			}
+
+			close(code?: number, reason?: string): void {
+				this.closeCalls.push({ code, reason });
+				this.readyState = DelayedCloseFakeSocket.CLOSING;
+			}
+
+			emitClose(code = 1000, reason = ""): void {
+				this.readyState = DelayedCloseFakeSocket.CLOSED;
+				this.dispatchEvent(Object.assign(new Event("close"), { code, reason }));
+			}
+		}
+
+		const origWebSocket = globalThis.WebSocket;
+		(globalThis as unknown as { WebSocket: unknown }).WebSocket = DelayedCloseFakeSocket;
+		vi.useFakeTimers();
+
+		try {
+			const sockets: DelayedCloseFakeSocket[] = [];
+			const states: string[] = [];
+			const transport = new WssRelayTransport({
+				relayUrl: "wss://api.naia.land/relay",
+				bridgeId: "br_timeout_autoreconnect",
+				autoReconnect: true,
+				heartbeatIntervalMs: 0,
+				reconnectBaseDelayMs: 50,
+				reconnectMaxDelayMs: 500,
+				onStateChange: (s) => states.push(s),
+				webSocketFactory: (url) => {
+					const s = new DelayedCloseFakeSocket(url);
+					sockets.push(s);
+					return s as unknown as WebSocket;
+				},
+			});
+			cleanups.push(() => transport.close());
+
+			const connectPromise = transport.connect(50);
+			const settledExpectation = expect(connectPromise).rejects.toMatchObject({
+				name: "WssRelayTransportError",
+				code: "timeout",
+			});
+			expect(sockets).toHaveLength(1);
+			expect(transport.getState()).toBe("connecting");
+
+			// 1st socket times out -> rejects with timeout, transitions to reconnecting
+			await vi.advanceTimersByTimeAsync(50);
+			await settledExpectation;
+			expect(sockets[0].closeCalls).toEqual([{ code: 4000, reason: "connect_timeout" }]);
+			expect(transport.getState()).toBe("reconnecting");
+			expect(states).toEqual(["connecting", "reconnecting"]);
+
+			// After reconnectBaseDelayMs (50ms), 2nd socket is automatically created
+			await vi.advanceTimersByTimeAsync(50);
+			expect(sockets).toHaveLength(2);
+			expect(transport.getState()).toBe("reconnecting");
+
+			// 2nd socket also times out (default connect timeout 10_000ms) -> schedules 3rd socket
+			await vi.advanceTimersByTimeAsync(10_000);
+			expect(sockets[1].closeCalls).toEqual([{ code: 4000, reason: "connect_timeout" }]);
+			expect(transport.getState()).toBe("reconnecting");
+
+			// Exponential backoff delay = 50 * 2^1 = 100ms -> 3rd socket created
+			await vi.advanceTimersByTimeAsync(100);
+			expect(sockets).toHaveLength(3);
+
+			// 3rd socket opens -> transitions to connected
+			sockets[2].open();
+			expect(transport.getState()).toBe("connected");
+
+			// Late close events from timed-out sockets #1 and #2 must NOT disconnect active socket #3
+			sockets[0].emitClose(4000, "connect_timeout");
+			sockets[1].emitClose(4000, "connect_timeout");
+			expect(transport.getState()).toBe("connected");
+			await vi.advanceTimersByTimeAsync(500);
+			expect(sockets).toHaveLength(3);
+			expect(transport.getState()).toBe("connected");
+		} finally {
+			vi.useRealTimers();
+			(globalThis as unknown as { WebSocket: unknown }).WebSocket = origWebSocket;
+		}
+	});
+
+	it("transitions immediately to disconnected on connect timeout when autoReconnect is false and allows clean manual retry", async () => {
+		class DelayedCloseFakeSocket extends EventTarget {
+			static readonly CONNECTING = 0;
+			static readonly OPEN = 1;
+			static readonly CLOSING = 2;
+			static readonly CLOSED = 3;
+
+			readonly url: string;
+			readyState = DelayedCloseFakeSocket.CONNECTING;
+			closeCalls: Array<{ code?: number; reason?: string }> = [];
+
+			constructor(url: string) {
+				super();
+				this.url = url;
+			}
+
+			open(): void {
+				this.readyState = DelayedCloseFakeSocket.OPEN;
+				this.dispatchEvent(new Event("open"));
+			}
+
+			close(code?: number, reason?: string): void {
+				this.closeCalls.push({ code, reason });
+				this.readyState = DelayedCloseFakeSocket.CLOSING;
+			}
+
+			emitClose(code = 1000, reason = ""): void {
+				this.readyState = DelayedCloseFakeSocket.CLOSED;
+				this.dispatchEvent(Object.assign(new Event("close"), { code, reason }));
+			}
+		}
+
+		const origWebSocket = globalThis.WebSocket;
+		(globalThis as unknown as { WebSocket: unknown }).WebSocket = DelayedCloseFakeSocket;
+		vi.useFakeTimers();
+
+		try {
+			const sockets: DelayedCloseFakeSocket[] = [];
+			const states: string[] = [];
+			const transport = new WssRelayTransport({
+				relayUrl: "wss://api.naia.land/relay",
+				bridgeId: "br_timeout_no_autoreconnect",
+				autoReconnect: false,
+				heartbeatIntervalMs: 0,
+				reconnectBaseDelayMs: 50,
+				onStateChange: (s) => states.push(s),
+				webSocketFactory: (url) => {
+					const s = new DelayedCloseFakeSocket(url);
+					sockets.push(s);
+					return s as unknown as WebSocket;
+				},
+			});
+			cleanups.push(() => transport.close());
+
+			const connectPromise = transport.connect(50);
+			const settledExpectation = expect(connectPromise).rejects.toMatchObject({
+				name: "WssRelayTransportError",
+				code: "timeout",
+			});
+			expect(sockets).toHaveLength(1);
+			expect(transport.getState()).toBe("connecting");
+
+			// Timeout fires -> rejects with timeout and transitions immediately to disconnected
+			await vi.advanceTimersByTimeAsync(50);
+			await settledExpectation;
+			expect(sockets[0].closeCalls).toEqual([{ code: 4000, reason: "connect_timeout" }]);
+			expect(transport.getState()).toBe("disconnected");
+			expect(states).toEqual(["connecting", "disconnected"]);
+
+			// No automatic retry socket is scheduled
+			await vi.advanceTimersByTimeAsync(10_000);
+			expect(sockets).toHaveLength(1);
+			expect(transport.getState()).toBe("disconnected");
+
+			// Subsequent manual connect() opens a fresh socket cleanly
+			const manualConnect = transport.connect(50);
+			expect(sockets).toHaveLength(2);
+			expect(transport.getState()).toBe("connecting");
+			sockets[1].open();
+			await manualConnect;
+			expect(transport.getState()).toBe("connected");
+
+			// Late close from timed-out socket #1 must NOT affect active socket #2
+			sockets[0].emitClose(4000, "connect_timeout");
+			expect(transport.getState()).toBe("connected");
+		} finally {
+			vi.useRealTimers();
 			(globalThis as unknown as { WebSocket: unknown }).WebSocket = origWebSocket;
 		}
 	});

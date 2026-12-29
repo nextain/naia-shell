@@ -363,13 +363,22 @@ export class WssRelayTransport {
 			const openTimer = setTimeout(() => {
 				if (settled) return;
 				settled = true;
-				if (this.ws === socket) {
+				const isCurrent = this.ws === socket;
+				if (isCurrent) {
 					this.ws = null;
+					this.stopHeartbeat();
 				}
 				try {
 					socket.close(4000, "connect_timeout");
 				} catch {
 					// ignore
+				}
+				if (isCurrent && !this.closed) {
+					if (this.autoReconnect) {
+						this.scheduleReconnect();
+					} else {
+						this.setState("disconnected");
+					}
 				}
 				reject(new WssRelayTransportError("timeout", "WebSocket connect timed out"));
 			}, timeoutMs);
