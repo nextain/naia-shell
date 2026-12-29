@@ -359,6 +359,32 @@ export function createLocalBridgeWebFs(
 	}
 
 	return {
+		async readTextWithSha(
+			path: string,
+		): Promise<{ text: string | null; sha256: string | null }> {
+			const norm = normBridgeFilePath(path);
+			const res = await callBridge<{
+				found: boolean;
+				dataBase64?: string;
+				sha256?: string;
+			}>(`/v1/fs/read?path=${encodeURIComponent(norm)}`);
+			if (!res.found) {
+				if (isCanonicalAxJsonRelPath(norm)) {
+					knownShaByPath.set(norm, null);
+				}
+				return { text: null, sha256: null };
+			}
+			const sha = extractSha256Token(res.sha256);
+			if (isCanonicalAxJsonRelPath(norm) && sha) {
+				knownShaByPath.set(norm, sha);
+			}
+			const text =
+				typeof res.dataBase64 === "string"
+					? new TextDecoder().decode(base64ToBytes(res.dataBase64))
+					: null;
+			return { text, sha256: sha };
+		},
+
 		async readText(path: string): Promise<string | null> {
 			const norm = normBridgeFilePath(path);
 			const res = await callBridge<{
@@ -442,11 +468,24 @@ export function createLocalBridgeWebFs(
 						token,
 						fetchImpl: effectiveFetch,
 					});
-				if (!knownShaByPath.has(norm)) {
-					await probeCanonicalSha(norm);
+				const hasExplicitExpectedSha = Boolean(
+					options &&
+						Object.prototype.hasOwnProperty.call(options, "expectedSha256") &&
+						options.expectedSha256 !== undefined,
+				);
+				let expectedSha: string | null;
+				if (hasExplicitExpectedSha) {
+					const explicit = options?.expectedSha256;
+					expectedSha =
+						explicit === null
+							? null
+							: (extractSha256Token(explicit) ?? explicit ?? null);
+				} else {
+					if (!knownShaByPath.has(norm)) {
+						await probeCanonicalSha(norm);
+					}
+					expectedSha = knownShaByPath.get(norm) ?? null;
 				}
-
-				const expectedSha = knownShaByPath.get(norm) ?? null;
 				const useRaw = bytes.byteLength > RAW_THRESHOLD_BYTES;
 				const headers: Record<string, string> = {
 					Authorization: `Bearer ${token}`,

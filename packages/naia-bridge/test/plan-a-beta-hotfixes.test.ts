@@ -126,6 +126,43 @@ describe("Plan A live beta hotfixes — naia-bridge", () => {
 			expect(deltas.join("")).toBe(fullReply);
 		});
 
+		it("preserves consecutive identical active streaming chunks >= 16 chars while still suppressing trailing finish_reason stop replay", async () => {
+			const repeatedLine = "repeated-active-line-1234\n";
+			const expectedFull = `${repeatedLine}${repeatedLine}`;
+			const runner = new ExecutionManager({
+				fetchImpl: async () =>
+					makeSseResponse([
+						`data: ${JSON.stringify({ choices: [{ delta: { content: repeatedLine }, finish_reason: null }] })}\n\n`,
+						`data: ${JSON.stringify({ choices: [{ delta: { content: repeatedLine }, finish_reason: null }] })}\n\n`,
+						`data: ${JSON.stringify({ choices: [{ delta: { content: expectedFull }, finish_reason: "stop" }] })}\n\n`,
+						"data: [DONE]\n\n",
+					]),
+			});
+			const deltas: string[] = [];
+			let done = false;
+			await runner.runChatTurn(
+				{
+					requestId: "req-plan-a-identical-active",
+					adapter: "local-openai",
+					endpoint: "http://127.0.0.1:11434",
+					model: "alpha-test",
+					messages: [{ role: "user", content: "반복 줄 출력" }],
+				},
+				{
+					onDelta: (t) => deltas.push(t),
+					onDone: () => {
+						done = true;
+					},
+					onError: (_c, m) => {
+						throw new Error(m);
+					},
+				},
+			);
+			expect(done).toBe(true);
+			expect(deltas).toEqual([repeatedLine, repeatedLine]);
+			expect(deltas.join("")).toBe(expectedFull);
+		});
+
 		it("suppresses verbatim duplicate replay across tool-calling rounds and inserts clean boundary for distinct replies", async () => {
 			let callCount = 0;
 			const runner1 = new ExecutionManager({

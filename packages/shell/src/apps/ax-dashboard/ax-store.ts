@@ -796,22 +796,43 @@ async function readTextWithLegacyFallback(
 	return fs.readText(webAdkOpfsPath(legacyRelPath));
 }
 
-export async function readScheduleStore(
+async function readTextWithShaAndLegacyFallback(
+	fs: WebFs,
+	primaryRelPath: string,
+	legacyRelPath: string,
+): Promise<{ text: string | null; baseSha: string | null | undefined }> {
+	if (typeof fs.readTextWithSha === "function") {
+		const primary = await fs.readTextWithSha(webAdkOpfsPath(primaryRelPath));
+		if (primary.text !== null) {
+			return { text: primary.text, baseSha: primary.sha256 };
+		}
+		const legacy = await fs.readText(webAdkOpfsPath(legacyRelPath));
+		return { text: legacy, baseSha: null };
+	}
+	const text = await readTextWithLegacyFallback(
+		fs,
+		primaryRelPath,
+		legacyRelPath,
+	);
+	return { text, baseSha: undefined };
+}
+
+async function readScheduleStoreWithSha(
 	fs: WebFs = getWebFs(),
 	options?: { strict?: boolean },
-): Promise<AxScheduleStore> {
-	const raw = await readTextWithLegacyFallback(
+): Promise<{ store: AxScheduleStore; baseSha: string | null | undefined }> {
+	const { text: raw, baseSha } = await readTextWithShaAndLegacyFallback(
 		fs,
 		AX_SCHEDULE_REL_PATH,
 		LEGACY_AX_SCHEDULE_REL_PATH,
 	);
 	if (options?.strict && raw === "") throw new Error("invalid_schedule");
-	if (!raw) return createEmptyScheduleStore();
+	if (!raw) return { store: createEmptyScheduleStore(), baseSha };
 	try {
 		const parsed = JSON.parse(raw) as Record<string, unknown>;
 		if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.items)) {
 			if (options?.strict) throw new Error("invalid_schedule");
-			return createEmptyScheduleStore();
+			return { store: createEmptyScheduleStore(), baseSha };
 		}
 		const items: AxScheduleItem[] = [];
 		for (const entry of parsed.items) {
@@ -820,28 +841,41 @@ export async function readScheduleStore(
 			if (norm) items.push(norm);
 		}
 		return {
-			version: 1,
-			agentId: "naia",
-			updatedAt:
-				typeof parsed.updatedAt === "string"
-					? parsed.updatedAt
-					: new Date().toISOString(),
-			items,
+			store: {
+				version: 1,
+				agentId: "naia",
+				updatedAt:
+					typeof parsed.updatedAt === "string"
+						? parsed.updatedAt
+						: new Date().toISOString(),
+				items,
+			},
+			baseSha,
 		};
 	} catch (error) {
 		if (options?.strict) throw error;
-		return createEmptyScheduleStore();
+		return { store: createEmptyScheduleStore(), baseSha };
 	}
+}
+
+export async function readScheduleStore(
+	fs: WebFs = getWebFs(),
+	options?: { strict?: boolean },
+): Promise<AxScheduleStore> {
+	const { store } = await readScheduleStoreWithSha(fs, options);
+	return store;
 }
 
 async function writeScheduleStoreUnlocked(
 	store: AxScheduleStore,
 	fs: WebFs,
+	baseSha?: string | null,
 ): Promise<void> {
 	await fs.ensureDir(webAdkOpfsPath(AX_HIDDEN_DIR));
 	await fs.writeBytes(
 		webAdkOpfsPath(AX_SCHEDULE_REL_PATH),
 		`${JSON.stringify(store, null, 2)}\n`,
+		baseSha !== undefined ? { expectedSha256: baseSha } : undefined,
 	);
 }
 
@@ -856,7 +890,11 @@ export async function ensureAxSeedData(fs: WebFs = getWebFs()): Promise<void> {
 			(await fs.exists(webAdkOpfsPath(AX_SCHEDULE_REL_PATH))) ||
 			(await fs.exists(webAdkOpfsPath(LEGACY_AX_SCHEDULE_REL_PATH)));
 		if (!scheduleExists) {
-			await writeScheduleStoreUnlocked(createEmptyScheduleStore(), fs);
+			try {
+				await writeScheduleStoreUnlocked(createEmptyScheduleStore(), fs, null);
+			} catch (err) {
+				if (!isAxCasConflictError(err)) throw err;
+			}
 		}
 
 		const workIndexExists = await fs.exists(
@@ -925,7 +963,7 @@ export async function upsertScheduleItem(
 
 	const saved = await withAxWriteLock(() =>
 		runWithAxCasRetry(async () => {
-			const store = await readScheduleStore(fs);
+			const { store, baseSha } = await readScheduleStoreWithSha(fs);
 			const nowIso = now.toISOString();
 			const existingIdx = input.id
 				? store.items.findIndex((i) => i.id === input.id)
@@ -1005,7 +1043,7 @@ export async function upsertScheduleItem(
 				store.items.push(nextItem);
 			}
 			store.updatedAt = nowIso;
-			await writeScheduleStoreUnlocked(store, fs);
+			await writeScheduleStoreUnlocked(store, fs, baseSha);
 			return nextItem;
 		}),
 	);
@@ -1026,7 +1064,7 @@ export async function completeScheduleItem(
 ): Promise<AxScheduleItem> {
 	const updated = await withAxWriteLock(() =>
 		runWithAxCasRetry(async () => {
-			const store = await readScheduleStore(fs);
+			const { store, baseSha } = await readScheduleStoreWithSha(fs);
 			const target = store.items.find((i) => i.id === id);
 			if (!target) {
 				throw new Error(`ax_schedule_not_found: ${id}`);
@@ -1034,7 +1072,7 @@ export async function completeScheduleItem(
 			target.status = status;
 			target.updatedAt = now.toISOString();
 			store.updatedAt = target.updatedAt;
-			await writeScheduleStoreUnlocked(store, fs);
+			await writeScheduleStoreUnlocked(store, fs, baseSha);
 			return { ...target };
 		}),
 	);
@@ -1055,7 +1093,7 @@ export async function acknowledgeReminder(
 ): Promise<AxScheduleItem> {
 	const updated = await withAxWriteLock(() =>
 		runWithAxCasRetry(async () => {
-			const store = await readScheduleStore(fs);
+			const { store, baseSha } = await readScheduleStoreWithSha(fs);
 			const target = store.items.find((i) => i.id === id);
 			if (!target) {
 				throw new Error(`ax_schedule_not_found: ${id}`);
@@ -1063,7 +1101,7 @@ export async function acknowledgeReminder(
 			target.remindedAt = occurrenceKey;
 			target.updatedAt = now.toISOString();
 			store.updatedAt = target.updatedAt;
-			await writeScheduleStoreUnlocked(store, fs);
+			await writeScheduleStoreUnlocked(store, fs, baseSha);
 			return { ...target };
 		}),
 	);
@@ -1083,12 +1121,12 @@ export async function deleteScheduleItem(
 ): Promise<boolean> {
 	const removed = await withAxWriteLock(() =>
 		runWithAxCasRetry(async () => {
-			const store = await readScheduleStore(fs);
+			const { store, baseSha } = await readScheduleStoreWithSha(fs);
 			const before = store.items.length;
 			store.items = store.items.filter((i) => i.id !== id);
 			if (store.items.length === before) return false;
 			store.updatedAt = now.toISOString();
-			await writeScheduleStoreUnlocked(store, fs);
+			await writeScheduleStoreUnlocked(store, fs, baseSha);
 			return true;
 		}),
 	);

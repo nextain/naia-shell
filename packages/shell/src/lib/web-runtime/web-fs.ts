@@ -55,6 +55,14 @@ export interface WebFsWriteOptions {
 	 * NEVER set from AI agent tool execution paths.
 	 */
 	userInitiated?: boolean;
+	/**
+	 * Optional explicit CAS precondition for canonical `.ax/*.json` writes on
+	 * `naia-bridge` (`/v1/fs/write`).
+	 * - `undefined`: use default behavior (bridge cache / probe)
+	 * - `null`: explicit create-only (`If-None-Match: "*"`)
+	 * - `string`: explicit SHA-256 hex (`If-Match` / `expectedSha256`)
+	 */
+	expectedSha256?: string | null;
 }
 
 export interface WebFsActionOptions {
@@ -133,6 +141,13 @@ export function runWithScopedWriteCommitGuard<T>(
 
 export interface WebFs {
 	readText(path: string): Promise<string | null>; // null when absent
+	/**
+	 * Read UTF-8 text together with its CAS SHA-256 snapshot token when
+	 * supported (e.g. `local-bridge-fs.ts`). `sha256` is `null` when absent.
+	 */
+	readTextWithSha?(
+		path: string,
+	): Promise<{ text: string | null; sha256: string | null }>;
 	/** 바이너리 안전 읽기. 없으면 null. */
 	readBytes?(path: string): Promise<Uint8Array | null>;
 	writeBytes(

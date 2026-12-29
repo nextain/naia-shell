@@ -355,6 +355,138 @@ describe("Plan A live beta hotfixes — naia-shell", () => {
 			}
 		});
 
+		it("preserves per-read CAS snapshot token when an unlocked concurrent fs.readText() runs between read and writeBytes against real createBridgeServer", async () => {
+			const bridgeServerPath = path.resolve(
+				__dirname,
+				"../../../../../naia-bridge/dist/server.js",
+			);
+			const bridgeMod = (await import(
+				pathToFileURL(bridgeServerPath).href
+			)) as {
+				createBridgeServer: (opts: {
+					host: string;
+					port: number;
+					stateDir: string;
+					workspaceDir: string;
+					workspaceSource?: "explicit" | "default";
+					requireApproval?: boolean;
+				}) => Promise<{
+					port: number;
+					pairingCode: string;
+					close: () => Promise<void>;
+				}>;
+			};
+
+			const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "naia-plan-a-cas-token-"));
+			const stateDir = path.join(tmpRoot, "state");
+			const workspaceDir = path.join(tmpRoot, "workspace");
+			fs.mkdirSync(stateDir, { recursive: true });
+			fs.mkdirSync(workspaceDir, { recursive: true });
+
+			const srv = await bridgeMod.createBridgeServer({
+				host: "127.0.0.1",
+				port: 0,
+				stateDir,
+				workspaceDir,
+				workspaceSource: "explicit",
+				requireApproval: false,
+			});
+
+			try {
+				const baseUrl = `http://127.0.0.1:${srv.port}`;
+				const pairRes = await fetch(`${baseUrl}/v1/pair/exchange`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ code: srv.pairingCode }),
+				});
+				expect(pairRes.status).toBe(200);
+				const { token } = (await pairRes.json()) as { token: string };
+
+				const writeStatuses: number[] = [];
+				const scheduleDiskPath = path.join(workspaceDir, ".ax", "schedule.json");
+
+				const interceptFetch: typeof fetch = async (input, init) => {
+					const url = new URL(String(input));
+					const res = await fetch(input, init);
+					if (url.pathname === "/v1/fs/write") {
+						writeStatuses.push(res.status);
+					}
+					return res;
+				};
+
+				const baseBridgeFs = createLocalBridgeWebFs({
+					baseUrl: () => baseUrl,
+					getToken: () => token,
+					fetchImpl: interceptFetch,
+				});
+
+				// 1st upsert creates .ax/schedule.json (201)
+				await upsertScheduleItem(
+					{ title: "초기 일정", start: "2026-12-30T09:00" },
+					baseBridgeFs,
+				);
+				expect(writeStatuses).toEqual([201]);
+
+				// Wrap ensureDir so that between ax-store's readTextWithSha and writeBytes:
+				// (a) an external writer updates .ax/schedule.json on disk, AND
+				// (b) an unlocked concurrent reader (e.g. work-board.ts) calls fs.readText()
+				//     which refreshes the shared knownShaByPath cache to the newer SHA.
+				// Because ax-store threads its per-read expectedSha256 token into writeBytes,
+				// the first write MUST still receive HTTP 409 (NOT silent 200), retry by
+				// re-reading, and preserve BOTH the external item and the newly upserted item.
+				let injectedRace = false;
+				const racingFs = {
+					...baseBridgeFs,
+					async ensureDir(dirPath: string, options?: { userInitiated?: boolean }) {
+						await baseBridgeFs.ensureDir(dirPath, options);
+						if (!injectedRace) {
+							injectedRace = true;
+							const current = JSON.parse(fs.readFileSync(scheduleDiskPath, "utf8")) as {
+								version: 1;
+								agentId: "naia";
+								updatedAt: string;
+								items: Array<Record<string, unknown>>;
+							};
+							current.items.push({
+								id: "ext-interleaved-1",
+								title: "외부 동시 편집 일정",
+								kind: "schedule",
+								status: "todo",
+								start: "2026-12-30T11:30",
+								repeat: "none",
+								updatedAt: "2026-12-29T12:00:00.000Z",
+							});
+							fs.writeFileSync(
+								scheduleDiskPath,
+								`${JSON.stringify(current, null, 2)}\n`,
+								"utf8",
+							);
+							// Unlocked concurrent reader refreshes shared knownShaByPath cache
+							const refreshedText = await baseBridgeFs.readText("opfs://naia-adk/.ax/schedule.json");
+							expect(refreshedText).toContain("외부 동시 편집 일정");
+						}
+					},
+				};
+
+				await upsertScheduleItem(
+					{ title: "동시 읽기 후 안전 병합 일정", start: "2026-12-30T16:00" },
+					racingFs,
+				);
+				expect(writeStatuses).toEqual([201, 409, 200]);
+
+				const persisted = JSON.parse(fs.readFileSync(scheduleDiskPath, "utf8")) as {
+					items: Array<{ title: string }>;
+				};
+				const titles = persisted.items.map((item) => item.title);
+				expect(titles).toContain("초기 일정");
+				expect(titles).toContain("외부 동시 편집 일정");
+				expect(titles).toContain("동시 읽기 후 안전 병합 일정");
+			} finally {
+				await srv.close();
+				fs.rmSync(tmpRoot, { recursive: true, force: true });
+			}
+		});
+
 		it("builds shell tools catalog with riskTier none for 6 non-destructive AX tools and keeps gated tools protected", () => {
 			const catalog = buildLocalBridgeShellToolsCatalog({
 				clientSessionId: "sess-plan-a",
@@ -451,7 +583,7 @@ describe("Plan A live beta hotfixes — naia-shell", () => {
 	});
 
 	describe("BUG-3: local-bridge-client reset forwarding & duplicate suppression + chat-service reset preservation", () => {
-		it("forwards reset: true and suppresses exact full-reply duplicate delta chunks", async () => {
+		it("forwards reset: true and suppresses terminal final: true duplicate full-reply delta chunks", async () => {
 			saveLocalBridgeConfig({
 				baseUrl: "http://127.0.0.1:3940",
 				adapter: "local-openai",
@@ -465,7 +597,7 @@ describe("Plan A live beta hotfixes — naia-shell", () => {
 			const sse = [
 				`event: delta\ndata: ${JSON.stringify({ text: "초기 초안 텍스트" })}\n\n`,
 				`event: delta\ndata: ${JSON.stringify({ text: reply, reset: true })}\n\n`,
-				`event: delta\ndata: ${JSON.stringify({ text: reply })}\n\n`,
+				`event: delta\ndata: ${JSON.stringify({ text: reply, final: true })}\n\n`,
 				`event: done\ndata: ${JSON.stringify({ ok: true })}\n\n`,
 			].join("");
 
@@ -503,6 +635,57 @@ describe("Plan A live beta hotfixes — naia-shell", () => {
 			expect(textChunks[0]).toMatchObject({ text: "초기 초안 텍스트" });
 			expect(textChunks[0].reset).toBeUndefined();
 			expect(textChunks[1]).toMatchObject({ text: reply, reset: true });
+		});
+
+		it("preserves two consecutive identical active streaming delta chunks >= 16 chars while suppressing terminal final: true duplicate", async () => {
+			saveLocalBridgeConfig({
+				baseUrl: "http://127.0.0.1:3940",
+				adapter: "agy",
+				persistToken: true,
+			});
+			setLocalBridgeToken("tok-plan-a-active", true);
+
+			const repeatedLine = "repeated-active-line-1234\n";
+			const fullReply = `${repeatedLine}${repeatedLine}`;
+			const sse = [
+				`event: delta\ndata: ${JSON.stringify({ text: repeatedLine })}\n\n`,
+				`event: delta\ndata: ${JSON.stringify({ text: repeatedLine })}\n\n`,
+				`event: delta\ndata: ${JSON.stringify({ text: fullReply, final: true })}\n\n`,
+				`event: done\ndata: ${JSON.stringify({ ok: true })}\n\n`,
+			].join("");
+
+			const fetchMock = vi.fn(async () =>
+				new Response(sse, {
+					status: 200,
+					headers: { "Content-Type": "text/event-stream" },
+				}),
+			);
+
+			const emitted: Array<Record<string, unknown>> = [];
+			const agent = createLocalBridgeAgent({
+				fetchImpl: fetchMock as unknown as typeof fetch,
+				emit: (_event: string, payload: unknown) => {
+					const parsed =
+						typeof payload === "string" ? JSON.parse(payload) : payload;
+					emitted.push(parsed as Record<string, unknown>);
+				},
+			});
+
+			agent.sendLine(
+				JSON.stringify({
+					type: "chat_request",
+					requestId: "req-plan-a-active-dup-1",
+					messages: [{ role: "user", content: "반복 줄 출력" }],
+				}),
+			);
+
+			await vi.waitFor(() => {
+				expect(emitted.some((e) => e.type === "finish")).toBe(true);
+			});
+
+			const textChunks = emitted.filter((e) => e.type === "text");
+			expect(textChunks).toHaveLength(2);
+			expect(textChunks.map((c) => c.text)).toEqual([repeatedLine, repeatedLine]);
 		});
 
 		it("preserves reset: true on text chunks through coreChat() in chat-service.ts", async () => {

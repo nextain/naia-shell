@@ -2862,10 +2862,11 @@ export function createLocalBridgeAgent(
 					}
 					const text = typeof data.text === "string" ? data.text : "";
 					if (text.length > 0) {
+						const isTerminal = data.final === true || data.isFinal === true;
 						const isDuplicateFullReply =
+							isTerminal &&
 							!isReset &&
-							text.trim().length >= 16 &&
-							assistantReply.trim().length >= 16 &&
+							text.trim().length > 0 &&
 							text.trim() === assistantReply.trim();
 						if (!isDuplicateFullReply) {
 							if (firstDeltaAt === null) {

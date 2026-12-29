@@ -2481,19 +2481,27 @@ export class ExecutionManager {
 				}
 			>();
 
-			const emitRoundDelta = (content: string): void => {
+			const emitRoundDelta = (
+				content: string,
+				opts?: { isTerminal?: boolean },
+			): void => {
 				if (content.length === 0) return;
+				const isTerminal = opts?.isTerminal === true;
 				const trimmed = content.trim();
 				if (
-					roundAssistantText.trim().length >= 16 &&
+					isTerminal &&
+					trimmed.length > 0 &&
+					roundAssistantText.trim().length > 0 &&
 					trimmed === roundAssistantText.trim()
 				) {
 					return;
 				}
 				if (
+					isTerminal &&
 					round > 0 &&
 					!emittedInRound &&
-					previousRoundsText.trim().length >= 16 &&
+					trimmed.length > 0 &&
+					previousRoundsText.trim().length > 0 &&
 					trimmed === previousRoundsText.trim()
 				) {
 					return;
@@ -2530,6 +2538,7 @@ export class ExecutionManager {
 				try {
 					const parsed = JSON.parse(dataStr) as {
 						choices?: Array<{
+							finish_reason?: unknown;
 							delta?: {
 								content?: unknown;
 								tool_calls?: Array<{
@@ -2541,6 +2550,7 @@ export class ExecutionManager {
 							};
 						}>;
 					};
+					const isTerminal = Boolean(parsed.choices?.[0]?.finish_reason);
 					const rawDelta = parsed.choices?.[0]?.delta;
 					if (Array.isArray(rawDelta?.tool_calls)) {
 						for (const tc of rawDelta.tool_calls) {
@@ -2576,7 +2586,7 @@ export class ExecutionManager {
 					};
 					const content = cleaned.choices?.[0]?.delta?.content;
 					if (typeof content === "string" && content.length > 0) {
-						emitRoundDelta(content);
+						emitRoundDelta(content, { isTerminal });
 					}
 				} catch {
 					// fail closed: ignore non-JSON / malformed SSE lines
