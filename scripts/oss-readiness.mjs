@@ -111,43 +111,123 @@ function isSyntheticTestSecret(name, val, line) {
   }
   return false;
 }
+const RUST_CHAR_LITERAL = /^'(?:[^'\\]|\\(?:['"\\nrt0]|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,6}\}))'/;
+const RUST_RAW_STR_START = /^r(#*)"/;
+
 function rustTestLineMask(lines) {
   const mask = new Array(lines.length).fill(false);
   let pendingCfgTest = false;
   let inTest = false;
   let depth = 0;
+  let blockCommentDepth = 0;
+  let attrBracketDepth = 0;
+
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (!inTest && /^\s*#\[cfg\(test\)\]/.test(line)) {
+    if (!inTest && blockCommentDepth === 0 && attrBracketDepth === 0 && /^\s*#\[cfg\(test\)\]/.test(line)) {
       pendingCfgTest = true;
     }
     if (inTest) mask[i] = true;
+
     let inStr = false;
     let esc = false;
+    let rawHashes = -1;
+
     for (let j = 0; j < line.length; j++) {
       const ch = line[j];
-      if (!inStr && ch === "/" && line[j + 1] === "/") break;
+
+      if (blockCommentDepth > 0) {
+        if (ch === "/" && line[j + 1] === "*") {
+          blockCommentDepth++;
+          j++;
+        } else if (ch === "*" && line[j + 1] === "/") {
+          blockCommentDepth--;
+          j++;
+        }
+        continue;
+      }
+
+      if (rawHashes >= 0) {
+        if (ch === '"') {
+          let k = 0;
+          while (k < rawHashes && line[j + 1 + k] === "#") k++;
+          if (k === rawHashes) {
+            rawHashes = -1;
+            j += k;
+          }
+        }
+        continue;
+      }
+
       if (inStr) {
         if (esc) { esc = false; continue; }
         if (ch === "\\") { esc = true; continue; }
         if (ch === '"') inStr = false;
         continue;
       }
-      if (ch === '"') { inStr = true; continue; }
-      if (ch === "{") {
-        if (pendingCfgTest && !inTest) {
+
+      if (ch === "/" && line[j + 1] === "/") break;
+      if (ch === "/" && line[j + 1] === "*") {
+        blockCommentDepth++;
+        j++;
+        continue;
+      }
+
+      if (ch === "r") {
+        const rawMatch = RUST_RAW_STR_START.exec(line.slice(j));
+        if (rawMatch) {
+          rawHashes = rawMatch[1].length;
+          j += rawMatch[0].length - 1;
+          continue;
+        }
+      }
+
+      if (ch === '"') {
+        inStr = true;
+        continue;
+      }
+
+      if (ch === "'") {
+        const charMatch = RUST_CHAR_LITERAL.exec(line.slice(j));
+        if (charMatch) {
+          j += charMatch[0].length - 1;
+          continue;
+        }
+      }
+
+      if (attrBracketDepth > 0) {
+        if (ch === "[") attrBracketDepth++;
+        else if (ch === "]") attrBracketDepth--;
+        continue;
+      }
+
+      if (pendingCfgTest && !inTest && ch === "#" && line[j + 1] === "[") {
+        attrBracketDepth = 1;
+        j++;
+        continue;
+      }
+
+      if (pendingCfgTest && !inTest) {
+        if (ch === "{") {
           inTest = true;
           pendingCfgTest = false;
           depth = 1;
           mask[i] = true;
-        } else if (inTest) {
-          depth++;
+        } else if (ch === ";") {
+          mask[i] = true;
+          pendingCfgTest = false;
+        } else if (!/\s/.test(ch)) {
+          mask[i] = true;
         }
-      } else if (ch === "}" && inTest) {
-        depth--;
-        if (depth <= 0) {
-          inTest = false;
-          depth = 0;
+      } else if (inTest) {
+        if (ch === "{") {
+          depth++;
+        } else if (ch === "}") {
+          depth--;
+          if (depth <= 0) {
+            inTest = false;
+            depth = 0;
+          }
         }
       }
     }

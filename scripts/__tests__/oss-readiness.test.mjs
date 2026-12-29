@@ -49,7 +49,7 @@ describe("scripts/oss-readiness.mjs", () => {
         name: "real maintainer unix home path inside sample.test.ts",
         file: "src/__tests__/sample.test.ts",
         content: `const p = "${["/home", "nextain", "work", "secret"].join("/")}";\n`,
-        expectPattern: /personal-path.*1건/,
+        expectPattern: /\[unix-home\]/,
       },
       {
         name: "Google API key inside sample.test.ts",
@@ -67,25 +67,25 @@ describe("scripts/oss-readiness.mjs", () => {
         name: "Cloud Run URL (*.run.app) inside sample.test.ts",
         file: "src/__tests__/sample.test.ts",
         content: `const u = "${["https://svc.a", "run.app"].join(".")}";\n`,
-        expectPattern: /internal-leak.*1건/,
+        expectPattern: /\[cloud-run-url\]/,
       },
       {
         name: "GCP cloud IP (34.x) inside sample.test.ts",
         file: "src/__tests__/sample.test.ts",
         content: `const ip = "${["34", "120", "55", "12"].join(".")}";\n`,
-        expectPattern: /internal-leak.*1건/,
+        expectPattern: /\[private\/cloud-ip\]/,
       },
       {
         name: "internal project slug inside sample.test.ts",
         file: "src/__tests__/sample.test.ts",
         content: `const proj = "${["cafe", "lua-prod"].join("")}";\n`,
-        expectPattern: /internal-leak.*1건/,
+        expectPattern: /\[internal-project-slug\]/,
       },
       {
         name: "real Tailscale hostname inside sample.test.ts",
         file: "src/__tests__/sample.test.ts",
         content: `const host = "${["box", "tail9f8a7b", "ts", "net"].join(".")}";\n`,
-        expectPattern: /internal-leak.*1건/,
+        expectPattern: /\[tailscale-host\]/,
       },
       {
         name: "high-entropy non-fixture sk-proj key inside sample.test.ts",
@@ -94,22 +94,10 @@ describe("scripts/oss-readiness.mjs", () => {
         expectPattern: /\[openai\/anthropic key\]/,
       },
       {
-        name: "real multi-line PEM private key block inside sample.test.ts",
-        file: "src/__tests__/sample.test.ts",
-        content: [
-          `const pem = \``,
-          ["-----BEGIN ", "RSA PRIVATE KEY-----"].join(""),
-          ["MIIEpAIBAAKCAQEA7x9mK2pQ4vR8wZ", "1nB5tY3cF6hJ0kL9pS2dG4uV7aE2qW"].join(""),
-          ["-----END ", "RSA PRIVATE KEY-----"].join(""),
-          "`;\n",
-        ].join("\n"),
-        expectPattern: /secret\(키\/토큰\):/,
-      },
-      {
         name: "synthetic alice path still blocked in production source",
         file: "src/app.ts",
         content: `export const dir = "${["/home", "alice", "work"].join("/")}";\n`,
-        expectPattern: /personal-path.*1건/,
+        expectPattern: /\[unix-home\]/,
       },
     ];
 
@@ -122,6 +110,115 @@ describe("scripts/oss-readiness.mjs", () => {
         });
       });
     }
+
+    it("fails specifically on [private-key-block] for multiline PEM with low-entropy body (and passes without PEM header)", () => {
+      const lowEntropyBody = [
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+      ];
+      const withHeader = [
+        "const pem = `",
+        ["-----BEGIN ", "RSA PRIVATE KEY-----"].join(""),
+        ...lowEntropyBody,
+        ["-----END ", "RSA PRIVATE KEY-----"].join(""),
+        "`;\n",
+      ].join("\n");
+      const withoutHeader = [
+        "const pem = `",
+        ...lowEntropyBody,
+        "`;\n",
+      ].join("\n");
+
+      withTempGitRepo({ "src/__tests__/sample.test.ts": withHeader }, (dir) => {
+        const res = runScanner(dir);
+        assert.equal(res.status, 1, `expected exit 1 for multiline PEM, got ${res.status}:\n${res.stdout}`);
+        assert.ok(
+          res.stdout.includes("[private-key-block]"),
+          `expected [private-key-block] in output:\n${res.stdout}`,
+        );
+      });
+
+      withTempGitRepo({ "src/__tests__/sample.test.ts": withoutHeader }, (dir) => {
+        const res = runScanner(dir);
+        assert.equal(
+          res.status,
+          0,
+          `expected exit 0 when PEM header is removed (body must not trigger high-entropy), got ${res.status}:\n${res.stdout}`,
+        );
+      });
+    });
+  });
+
+  describe("Rust #[cfg(test)] item boundary regressions", () => {
+    it("fails on production leak after single-line #[cfg(test)] use item", () => {
+      const rs = [
+        "#[cfg(test)] use crate::fixture;",
+        `fn prod() { let ip = "${["192", "168", "1", "99"].join(".")}"; }`,
+        "",
+      ].join("\n");
+      withTempGitRepo({ "src/lib.rs": rs }, (dir) => {
+        const res = runScanner(dir);
+        assert.equal(res.status, 1, `expected exit 1 for prod leak after #[cfg(test)] use, got ${res.status}:\n${res.stdout}`);
+        assert.ok(
+          res.stdout.includes("[private/cloud-ip]"),
+          `expected [private/cloud-ip] in output:\n${res.stdout}`,
+        );
+      });
+    });
+
+    it("fails on production leak after multi-line #[cfg(test)] use group", () => {
+      const rs = [
+        "#[cfg(test)]",
+        "use crate::{",
+        "    a,",
+        "    b,",
+        "};",
+        `fn prod() { let ip = "${["192", "168", "1", "99"].join(".")}"; }`,
+        "",
+      ].join("\n");
+      withTempGitRepo({ "src/lib.rs": rs }, (dir) => {
+        const res = runScanner(dir);
+        assert.equal(res.status, 1, `expected exit 1 for prod leak after multi-line #[cfg(test)] use, got ${res.status}:\n${res.stdout}`);
+        assert.ok(
+          res.stdout.includes("[private/cloud-ip]"),
+          `expected [private/cloud-ip] in output:\n${res.stdout}`,
+        );
+      });
+    });
+
+    it("allows private IP inside #[cfg(test)] mod tests alone, but fails on prod_after following it", () => {
+      const testOnlyRs = [
+        "#[cfg(test)]",
+        "mod tests {",
+        `  fn helper() { let ip = "${["192", "168", "1", "99"].join(".")}"; }`,
+        "}",
+        "",
+      ].join("\n");
+      const withProdAfterRs = [
+        testOnlyRs.trimEnd(),
+        `fn prod_after() { let ip = "${["192", "168", "1", "88"].join(".")}"; }`,
+        "",
+      ].join("\n");
+
+      withTempGitRepo({ "src/lib.rs": testOnlyRs }, (dir) => {
+        const res = runScanner(dir);
+        assert.equal(res.status, 0, `expected exit 0 for #[cfg(test)] mod tests alone, got ${res.status}:\n${res.stdout}`);
+      });
+
+      withTempGitRepo({ "src/lib.rs": withProdAfterRs }, (dir) => {
+        const res = runScanner(dir);
+        assert.equal(res.status, 1, `expected exit 1 for prod_after leak, got ${res.status}:\n${res.stdout}`);
+        assert.ok(
+          res.stdout.includes("[private/cloud-ip]"),
+          `expected [private/cloud-ip] in output:\n${res.stdout}`,
+        );
+        assert.ok(
+          res.stdout.includes("src/lib.rs:5"),
+          `expected finding on line 5 (prod_after):\n${res.stdout}`,
+        );
+      });
+    });
   });
 
   describe("false-positive regressions (must PASS with exit 0)", () => {
