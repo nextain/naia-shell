@@ -1156,9 +1156,6 @@ export function SettingsTab() {
 	useEffect(() => {
 		usage.record("settings.tab.open", activeSettingsTab);
 	}, [activeSettingsTab]);
-	useEffect(() => () => {
-		stopVoicePreview();
-	}, []);
 	// 통합 "AI 모델" 탭의 backend 축(main/small/embedding 공통): naia 계정 / 외부 API / 로컬(embedding=임베드).
 	// 기존 provider·memoryLlm·memoryEmbedding state 에서 파생 표시 + 변경 시 해당 state 갱신(재사용, 중복 state 없음).
 	const [agentHealthStatus, setAgentHealthStatus] = useState<
@@ -2639,6 +2636,13 @@ export function SettingsTab() {
 	const [isPreviewing, setIsPreviewing] = useState(false);
 	const previewAudioRef = useRef<HTMLAudioElement | null>(null);
 	const previewRunIdRef = useRef(0);
+	const previewActiveRef = useRef(false);
+	const previewSpeechSynthesisActiveRef = useRef(false);
+	useEffect(() => () => {
+		if (previewActiveRef.current) {
+			stopVoicePreview();
+		}
+	}, []);
 	const [dynamicTtsVoices, setDynamicTtsVoices] = useState<
 		{ id: string; label: string; gender?: string }[]
 	>([]);
@@ -5688,6 +5692,8 @@ export function SettingsTab() {
 		speakerIdx: number,
 		emotionOverride?: CustomBrowserVoiceEmotionPresetId,
 	): Promise<void> {
+		const runId = ++previewRunIdRef.current;
+		previewActiveRef.current = true;
 		setCustomVoiceError("");
 		setCustomVoicePreviewingId(model.id);
 		const selector = formatCustomBrowserVoiceId(model.id, speakerIdx);
@@ -5707,12 +5713,17 @@ export function SettingsTab() {
 				...(emotion ? { emotion } : {}),
 			});
 		} catch (err) {
-			Logger.warn("SettingsTab", "Custom browser voice preview failed", {
-				modelId: model.id,
-				error: err instanceof Error ? err.message : String(err),
-			});
-			setCustomVoiceError(t("settings.customVoiceErrorInvalidModel"));
+			if (previewRunIdRef.current === runId) {
+				Logger.warn("SettingsTab", "Custom browser voice preview failed", {
+					modelId: model.id,
+					error: err instanceof Error ? err.message : String(err),
+				});
+				setCustomVoiceError(t("settings.customVoiceErrorInvalidModel"));
+			}
 		} finally {
+			if (previewRunIdRef.current === runId) {
+				previewActiveRef.current = false;
+			}
 			setCustomVoicePreviewingId((prev) => (prev === model.id ? null : prev));
 		}
 	}
@@ -5754,14 +5765,22 @@ export function SettingsTab() {
 	}
 
 	function stopVoicePreview(): void {
+		const wasPreviewActive = previewActiveRef.current;
+		const wasSpeechSynthesisActive = previewSpeechSynthesisActiveRef.current;
+		previewActiveRef.current = false;
+		previewSpeechSynthesisActiveRef.current = false;
 		previewRunIdRef.current += 1;
-		cancelPulipPreviewLipSync();
-		try {
-			if (typeof window !== "undefined" && "speechSynthesis" in window) {
-				window.speechSynthesis.cancel();
+		if (wasPreviewActive) {
+			cancelPulipPreviewLipSync();
+		}
+		if (wasSpeechSynthesisActive) {
+			try {
+				if (typeof window !== "undefined" && "speechSynthesis" in window) {
+					window.speechSynthesis.cancel();
+				}
+			} catch {
+				// best-effort cancel
 			}
-		} catch {
-			// best-effort cancel
 		}
 		const audio = previewAudioRef.current;
 		if (audio) {
@@ -5838,7 +5857,10 @@ export function SettingsTab() {
 		if (runId !== undefined && previewRunIdRef.current !== runId) {
 			return Promise.resolve();
 		}
-		window.speechSynthesis.cancel();
+		if (previewSpeechSynthesisActiveRef.current) {
+			window.speechSynthesis.cancel();
+			previewSpeechSynthesisActiveRef.current = false;
+		}
 		const utter = new SpeechSynthesisUtterance(previewText);
 		if (voiceId && typeof window.speechSynthesis.getVoices === "function") {
 			const matched = window.speechSynthesis
@@ -5854,11 +5876,20 @@ export function SettingsTab() {
 			const finish = () => {
 				if (settled) return;
 				settled = true;
+				if (runId === undefined || previewRunIdRef.current === runId) {
+					previewSpeechSynthesisActiveRef.current = false;
+				}
 				resolve();
 			};
 			utter.onend = finish;
 			utter.onerror = finish;
-			window.speechSynthesis.speak(utter);
+			previewSpeechSynthesisActiveRef.current = true;
+			try {
+				window.speechSynthesis.speak(utter);
+			} catch (err) {
+				previewSpeechSynthesisActiveRef.current = false;
+				throw err;
+			}
 		});
 	}
 
@@ -5932,6 +5963,7 @@ export function SettingsTab() {
 			return;
 		}
 		const runId = ++previewRunIdRef.current;
+		previewActiveRef.current = true;
 		setError("");
 		setIsPreviewing(true);
 		try {
@@ -6067,6 +6099,7 @@ export function SettingsTab() {
 			}
 		} finally {
 			if (previewRunIdRef.current === runId) {
+				previewActiveRef.current = false;
 				setIsPreviewing(false);
 			}
 		}
@@ -10541,6 +10574,7 @@ export function SettingsTab() {
 								<button
 									type="button"
 									className="voice-preview-btn"
+									data-track-id="web.settings-tab.omni-voice-preview"
 									data-preview-state={isPreviewing ? "playing" : "idle"}
 									data-usage-event="settings-tab.handle-voice-preview-65.click"
 									onClick={isPreviewing ? stopVoicePreview : handleVoicePreview}
@@ -11712,6 +11746,7 @@ export function SettingsTab() {
 										<button
 											type="button"
 											className="voice-preview-btn"
+											data-track-id="web.settings-tab.edge-tts-preview"
 											data-preview-state={isPreviewing ? "playing" : "idle"}
 											data-usage-event="settings-tab.handle-voice-preview-80.click"
 											onClick={
@@ -11790,6 +11825,7 @@ export function SettingsTab() {
 										<button
 											type="button"
 											className="voice-preview-btn"
+											data-track-id="web.settings-tab.tts-voice-preview"
 											data-preview-state={isPreviewing ? "playing" : "idle"}
 											data-usage-event="settings-tab.handle-voice-preview-82.click"
 											onClick={

@@ -391,6 +391,194 @@ describe("SettingsTab custom browser voice pack metadata UX", () => {
 		resolvePreview({ played: false });
 	});
 
+	it("does not cancel window.speechSynthesis or Pulip preview when unmounting SettingsTab with no active preview", async () => {
+		const fs = createMemoryWebFs();
+		setWebFsForTests(fs);
+		const speechCancelSpy = vi.fn();
+		const speechSpeakSpy = vi.fn();
+		const prevSpeechSynthesis = Object.getOwnPropertyDescriptor(
+			window,
+			"speechSynthesis",
+		);
+		Object.defineProperty(window, "speechSynthesis", {
+			configurable: true,
+			value: {
+				cancel: speechCancelSpy,
+				speak: speechSpeakSpy,
+				getVoices: vi.fn(() => []),
+				addEventListener: vi.fn(),
+				removeEventListener: vi.fn(),
+			},
+		});
+		const cancelPulipSpy = vi
+			.spyOn(pulipPreviewLipSync, "cancelPulipPreviewLipSync")
+			.mockImplementation(() => {});
+
+		try {
+			const rendered = render(<SettingsTab />);
+			fireEvent.click(
+				document.querySelector<HTMLButtonElement>('[data-settings-tab="voice"]')!,
+			);
+			await screen.findByTestId("browser-tts-preview-btn");
+
+			rendered.unmount();
+
+			expect(speechCancelSpy).not.toHaveBeenCalled();
+			expect(cancelPulipSpy).not.toHaveBeenCalled();
+		} finally {
+			if (prevSpeechSynthesis) {
+				Object.defineProperty(window, "speechSynthesis", prevSpeechSynthesis);
+			} else {
+				delete (window as unknown as Record<string, unknown>).speechSynthesis;
+			}
+		}
+	});
+
+	it("only cancels window.speechSynthesis when browser speechSynthesis preview was actually used, never during Pulip preview Stop or unmount", async () => {
+		const fs = createMemoryWebFs();
+		setWebFsForTests(fs);
+		const speechCancelSpy = vi.fn();
+		const spokenUtterances: Array<{ onend?: (() => void) | null; onerror?: (() => void) | null }> = [];
+		const speechSpeakSpy = vi.fn((utter: { onend?: (() => void) | null; onerror?: (() => void) | null }) => {
+			spokenUtterances.push(utter);
+		});
+		const prevSpeechSynthesis = Object.getOwnPropertyDescriptor(
+			window,
+			"speechSynthesis",
+		);
+		const prevUtterance = Object.getOwnPropertyDescriptor(
+			globalThis,
+			"SpeechSynthesisUtterance",
+		);
+		class MockSpeechSynthesisUtterance {
+			text: string;
+			voice: unknown = null;
+			lang = "";
+			onend: (() => void) | null = null;
+			onerror: (() => void) | null = null;
+			constructor(text: string) {
+				this.text = text;
+			}
+		}
+		Object.defineProperty(window, "speechSynthesis", {
+			configurable: true,
+			value: {
+				cancel: speechCancelSpy,
+				speak: speechSpeakSpy,
+				getVoices: vi.fn(() => []),
+				addEventListener: vi.fn(),
+				removeEventListener: vi.fn(),
+			},
+		});
+		Object.defineProperty(globalThis, "SpeechSynthesisUtterance", {
+			configurable: true,
+			value: MockSpeechSynthesisUtterance,
+		});
+
+		try {
+			// Part 1: Active Pulip preview -> Stop & unmount cancel Pulip lip-sync ONLY, never window.speechSynthesis
+			vi.spyOn(pulipTts, "isPulipRuntimeSupported").mockReturnValue(true);
+			vi.spyOn(pulipTts, "getPulipStatus").mockReturnValue({
+				phase: "ready",
+				progress: 1,
+			});
+			vi.spyOn(pulipTts, "subscribePulipStatus").mockReturnValue(() => {});
+
+			let resolvePulipPreview!: (res: { played: boolean }) => void;
+			vi.spyOn(pulipPreviewLipSync, "speakPulipPreviewWithLipSync").mockImplementation(
+				() =>
+					new Promise<{ played: boolean }>((resolve) => {
+						resolvePulipPreview = resolve;
+					}),
+			);
+			const cancelPulipSpy = vi
+				.spyOn(pulipPreviewLipSync, "cancelPulipPreviewLipSync")
+				.mockImplementation(() => {});
+
+			const pulipRender = render(<SettingsTab />);
+			fireEvent.click(
+				document.querySelector<HTMLButtonElement>('[data-settings-tab="voice"]')!,
+			);
+			const pulipPreviewBtn = (await screen.findByTestId(
+				"browser-tts-preview-btn",
+			)) as HTMLButtonElement;
+
+			fireEvent.click(pulipPreviewBtn);
+			await waitFor(() => {
+				expect(pulipPreviewBtn.getAttribute("data-preview-state")).toBe("playing");
+			});
+			fireEvent.click(pulipPreviewBtn);
+			expect(cancelPulipSpy).toHaveBeenCalledTimes(1);
+			expect(speechCancelSpy).not.toHaveBeenCalled();
+			resolvePulipPreview({ played: false });
+
+			// Unmount while Pulip preview is active -> still must not call speechSynthesis.cancel()
+			cancelPulipSpy.mockClear();
+			fireEvent.click(pulipPreviewBtn);
+			await waitFor(() => {
+				expect(pulipPreviewBtn.getAttribute("data-preview-state")).toBe("playing");
+			});
+			pulipRender.unmount();
+			expect(cancelPulipSpy).toHaveBeenCalledTimes(1);
+			expect(speechCancelSpy).not.toHaveBeenCalled();
+			resolvePulipPreview({ played: false });
+
+			// Part 2: Active browser speechSynthesis preview -> Stop & unmount DO call speechSynthesis.cancel()
+			vi.spyOn(pulipTts, "isPulipRuntimeSupported").mockReturnValue(false);
+			cancelPulipSpy.mockClear();
+			speechCancelSpy.mockClear();
+			speechSpeakSpy.mockClear();
+			spokenUtterances.length = 0;
+
+			const browserRender = render(<SettingsTab />);
+			fireEvent.click(
+				document.querySelector<HTMLButtonElement>('[data-settings-tab="voice"]')!,
+			);
+			const browserPreviewBtn = (await screen.findByTestId(
+				"browser-tts-preview-btn",
+			)) as HTMLButtonElement;
+
+			fireEvent.click(browserPreviewBtn);
+			await waitFor(() => {
+				expect(speechSpeakSpy).toHaveBeenCalledTimes(1);
+				expect(browserPreviewBtn.getAttribute("data-preview-state")).toBe("playing");
+			});
+			// Starting a fresh preview when none was active must not cancel unrelated speech
+			expect(speechCancelSpy).not.toHaveBeenCalled();
+
+			// Clicking Stop during active browser speechSynthesis preview cancels it
+			fireEvent.click(browserPreviewBtn);
+			expect(speechCancelSpy).toHaveBeenCalledTimes(1);
+			await waitFor(() => {
+				expect(browserPreviewBtn.getAttribute("data-preview-state")).toBe("idle");
+			});
+
+			// Natural completion resets state so subsequent unmount does NOT call speechSynthesis.cancel()
+			speechCancelSpy.mockClear();
+			fireEvent.click(browserPreviewBtn);
+			await waitFor(() => {
+				expect(speechSpeakSpy).toHaveBeenCalledTimes(2);
+			});
+			spokenUtterances[1]?.onend?.();
+			await waitFor(() => {
+				expect(browserPreviewBtn.getAttribute("data-preview-state")).toBe("idle");
+			});
+			browserRender.unmount();
+			expect(speechCancelSpy).not.toHaveBeenCalled();
+		} finally {
+			if (prevSpeechSynthesis) {
+				Object.defineProperty(window, "speechSynthesis", prevSpeechSynthesis);
+			} else {
+				delete (window as unknown as Record<string, unknown>).speechSynthesis;
+			}
+			if (prevUtterance) {
+				Object.defineProperty(globalThis, "SpeechSynthesisUtterance", prevUtterance);
+			} else {
+				delete (globalThis as unknown as Record<string, unknown>).SpeechSynthesisUtterance;
+			}
+		}
+	});
+
 	it('defines a non-empty "settings.voicePreviewStop" label across all 14 locale tables', async () => {
 		const locales = [
 			"ko",
