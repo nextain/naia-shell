@@ -85,6 +85,21 @@ export interface MasterBridgeSyncPanelProps {
 	 */
 	onDiscoverySuccess?: (snapshot: AccountMasterSnapshot) => void;
 	/**
+	 * Optional controlled discovery refresh handler. When supplied, clicking the panel's
+	 * Refresh/Retry button delegates to the parent owner instead of issuing a second request.
+	 */
+	onRequestRefresh?: () => Promise<void> | void;
+	/** Optional controlled discovery loading indicator from parent discovery owner. */
+	discoveryBusy?: boolean;
+	/** Optional controlled discovery hint message from parent discovery owner. */
+	discoveryHint?: string | null;
+	/** Optional controlled discovery hint ARIA role ("alert" | "status"). */
+	discoveryHintKind?: "alert" | "status";
+	/**
+	 * Called in standalone mode when discovery returns 404 `not_found` and clears the snapshot.
+	 */
+	onDiscoveryCleared?: () => void;
+	/**
 	 * Optional 1-click promotion handler ("Set this PC as Master").
 	 * If it returns an updated `AccountMasterSnapshot`, the panel reflects it immediately;
 	 * if it resolves to `void`, the panel optimistically updates the Master badge and epoch.
@@ -297,6 +312,11 @@ export function MasterBridgeSyncPanel({
 	autoDiscoverMaster,
 	onMasterResolved,
 	onDiscoverySuccess,
+	onRequestRefresh,
+	discoveryBusy: discoveryBusyProp,
+	discoveryHint: discoveryHintProp,
+	discoveryHintKind: discoveryHintKindProp,
+	onDiscoveryCleared,
 	onPromoteThisPc,
 	initialLanDirectUrl = "",
 	onApplyLanDirectUrl,
@@ -401,6 +421,7 @@ export function MasterBridgeSyncPanel({
 	const lastResolvedMasterKeyRef = useRef<string | null>(null);
 	const discoverySeqRef = useRef(0);
 	const activeDiscoveryAbortRef = useRef<AbortController | null>(null);
+	const accountEpochRef = useRef(0);
 	const prevAccountContextRef = useRef<{
 		client: AccountMasterDiscoveryClient | undefined;
 		token: string | null | undefined;
@@ -410,10 +431,25 @@ export function MasterBridgeSyncPanel({
 		token: accountToken,
 		baseUrl: accountApiBaseUrl,
 	});
+	if (
+		prevAccountContextRef.current.client !== discoveryClient ||
+		prevAccountContextRef.current.token !== accountToken ||
+		prevAccountContextRef.current.baseUrl !== accountApiBaseUrl
+	) {
+		prevAccountContextRef.current = {
+			client: discoveryClient,
+			token: accountToken,
+			baseUrl: accountApiBaseUrl,
+		};
+		accountEpochRef.current += 1;
+	}
+	const lastResetEpochRef = useRef(accountEpochRef.current);
 	const onMasterResolvedRef = useRef(onMasterResolved);
 	onMasterResolvedRef.current = onMasterResolved;
 	const onDiscoverySuccessRef = useRef(onDiscoverySuccess);
 	onDiscoverySuccessRef.current = onDiscoverySuccess;
+	const onDiscoveryClearedRef = useRef(onDiscoveryCleared);
+	onDiscoveryClearedRef.current = onDiscoveryCleared;
 
 	const notifyMasterResolved = useCallback((snapshot: AccountMasterSnapshot) => {
 		const bridgeId = snapshot.masterBridgeId?.trim();
@@ -445,26 +481,19 @@ export function MasterBridgeSyncPanel({
 	} | null>(null);
 
 	useEffect(() => {
-		const prev = prevAccountContextRef.current;
-		if (
-			prev.client === discoveryClient &&
-			prev.token === accountToken &&
-			prev.baseUrl === accountApiBaseUrl
-		) {
+		if (lastResetEpochRef.current === accountEpochRef.current) {
 			return;
 		}
-		prevAccountContextRef.current = {
-			client: discoveryClient,
-			token: accountToken,
-			baseUrl: accountApiBaseUrl,
-		};
+		lastResetEpochRef.current = accountEpochRef.current;
 		activeDiscoveryAbortRef.current?.abort();
 		activeDiscoveryAbortRef.current = null;
 		discoverySeqRef.current += 1;
 		lastAutoDiscoverRef.current = null;
 		lastResolvedMasterKeyRef.current = null;
 		setDiscoveryHint(null);
+		setDiscoveryHintKind("status");
 		setPromoteError(null);
+		setPromotingBridgeId(null);
 		setDiscoveryBusy(false);
 		setActiveSnapshot(null);
 	}, [accountToken, accountApiBaseUrl, discoveryClient]);
@@ -494,14 +523,21 @@ export function MasterBridgeSyncPanel({
 	}, []);
 
 	const canDiscoverAccount = Boolean(
-		discoveryClient && accountToken && accountApiBaseUrl,
+		onRequestRefresh || (discoveryClient && accountToken && accountApiBaseUrl),
 	);
 	const shouldAutoDiscoverMaster =
-		autoDiscoverMaster ?? Boolean(canDiscoverAccount && !accountSnapshot);
+		autoDiscoverMaster ??
+		Boolean(!onRequestRefresh && canDiscoverAccount && !accountSnapshot);
+	const effectiveDiscoveryBusy = discoveryBusyProp ?? discoveryBusy;
+	const effectiveDiscoveryHint =
+		discoveryHintProp !== undefined ? discoveryHintProp : discoveryHint;
+	const effectiveDiscoveryHintKind =
+		discoveryHintKindProp ?? discoveryHintKind;
 
 	const discoverAccountMaster = useCallback(
 		async (externalSignal?: AbortSignal) => {
 			if (!discoveryClient || !accountToken || !accountApiBaseUrl) return;
+			const startEpoch = accountEpochRef.current;
 			activeDiscoveryAbortRef.current?.abort();
 			const controller = new AbortController();
 			activeDiscoveryAbortRef.current = controller;
@@ -530,6 +566,7 @@ export function MasterBridgeSyncPanel({
 				if (
 					!mountedRef.current ||
 					controller.signal.aborted ||
+					accountEpochRef.current !== startEpoch ||
 					reqSeq !== discoverySeqRef.current
 				) {
 					return;
@@ -542,6 +579,7 @@ export function MasterBridgeSyncPanel({
 				if (
 					!mountedRef.current ||
 					controller.signal.aborted ||
+					accountEpochRef.current !== startEpoch ||
 					reqSeq !== discoverySeqRef.current
 				) {
 					return;
@@ -555,6 +593,7 @@ export function MasterBridgeSyncPanel({
 				});
 				if (isNotFound) {
 					setActiveSnapshot(null);
+					onDiscoveryClearedRef.current?.();
 				}
 				setDiscoveryHintKind(isNotFound ? "status" : "alert");
 				setDiscoveryHint(
@@ -570,6 +609,7 @@ export function MasterBridgeSyncPanel({
 				if (
 					mountedRef.current &&
 					!controller.signal.aborted &&
+					accountEpochRef.current === startEpoch &&
 					reqSeq === discoverySeqRef.current
 				) {
 					setDiscoveryBusy(false);
@@ -578,6 +618,14 @@ export function MasterBridgeSyncPanel({
 		},
 		[discoveryClient, accountToken, accountApiBaseUrl, notifyMasterResolved],
 	);
+
+	const handleAccountRefresh = useCallback(() => {
+		if (onRequestRefresh) {
+			void onRequestRefresh();
+			return;
+		}
+		void discoverAccountMaster();
+	}, [onRequestRefresh, discoverAccountMaster]);
 
 	useEffect(() => {
 		if (
@@ -689,6 +737,7 @@ export function MasterBridgeSyncPanel({
 			if (!canPromote || promotingBridgeId) return;
 			const trimmedId = targetBridgeId.trim();
 			if (!trimmedId) return;
+			const startEpoch = accountEpochRef.current;
 			setPromotingBridgeId(trimmedId);
 			setPromoteError(null);
 			Logger.debug("MasterBridgeSyncPanel", "promotePcAsMaster start", {
@@ -705,7 +754,12 @@ export function MasterBridgeSyncPanel({
 						bridgeId: trimmedId,
 					});
 				}
-				if (!mountedRef.current) return;
+				if (
+					!mountedRef.current ||
+					accountEpochRef.current !== startEpoch
+				) {
+					return;
+				}
 				if (updated && typeof updated === "object") {
 					activeDiscoveryAbortRef.current?.abort();
 					activeDiscoveryAbortRef.current = null;
@@ -721,11 +775,21 @@ export function MasterBridgeSyncPanel({
 					);
 				}
 			} catch {
-				if (!mountedRef.current) return;
+				if (
+					!mountedRef.current ||
+					accountEpochRef.current !== startEpoch
+				) {
+					return;
+				}
 				Logger.warn("MasterBridgeSyncPanel", "promotePcAsMaster failed");
 				setPromoteError(t("masterBridgeSync.promoteFailed"));
 			} finally {
-				if (mountedRef.current) setPromotingBridgeId(null);
+				if (
+					mountedRef.current &&
+					accountEpochRef.current === startEpoch
+				) {
+					setPromotingBridgeId(null);
+				}
 			}
 		},
 		[
@@ -1012,22 +1076,22 @@ export function MasterBridgeSyncPanel({
 										className="naia-b3-btn"
 										data-testid="master-account-refresh-btn"
 										data-track-id="web.master-bridge-sync.refresh-account-master"
-										disabled={discoveryBusy}
-										onClick={() => void discoverAccountMaster()}
+										aria-busy={effectiveDiscoveryBusy}
+										onClick={handleAccountRefresh}
 									>
-										{discoveryBusy
+										{effectiveDiscoveryBusy
 											? t("masterBridgeSync.syncing")
 											: t("masterBridgeSync.refreshDevices")}
 									</button>
 								</div>
 							</div>
-							{discoveryHint && (
+							{effectiveDiscoveryHint && (
 								<p
 									className="naia-b3-helper"
 									data-testid="master-account-discovery-hint"
-									role={discoveryHintKind}
+									role={effectiveDiscoveryHintKind}
 								>
-									{discoveryHint}
+									{effectiveDiscoveryHint}
 								</p>
 							)}
 						</>
@@ -1072,10 +1136,10 @@ export function MasterBridgeSyncPanel({
 											className="naia-b3-btn"
 											data-testid="master-account-refresh-btn"
 											data-track-id="web.master-bridge-sync.refresh-account-master"
-											disabled={discoveryBusy}
-											onClick={() => void discoverAccountMaster()}
+											aria-busy={effectiveDiscoveryBusy}
+											onClick={handleAccountRefresh}
 										>
-											{discoveryBusy
+											{effectiveDiscoveryBusy
 												? t("masterBridgeSync.syncing")
 												: t("masterBridgeSync.refreshDevices")}
 										</button>
@@ -1083,13 +1147,13 @@ export function MasterBridgeSyncPanel({
 								</div>
 							</div>
 
-							{discoveryHint && (
+							{effectiveDiscoveryHint && (
 								<p
 									className="naia-b3-helper"
 									data-testid="master-account-discovery-hint"
-									role={discoveryHintKind}
+									role={effectiveDiscoveryHintKind}
 								>
-									{discoveryHint}
+									{effectiveDiscoveryHint}
 								</p>
 							)}
 

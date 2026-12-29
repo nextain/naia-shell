@@ -4792,11 +4792,9 @@ describe("LocalBridgeSettingsSection", () => {
 			});
 		});
 
-		it("preserves recovered Master retry devices when an older pending Quick Connect fetch later rejects with 503 (B5 direction 1)", async () => {
+		it("enforces cross-component monotonic ordering in BOTH directions when overlapping Refresh clicks settle out of order (B5 / r1 Blocker #3)", async () => {
 			await setLocale("en");
-			const pendingQuick: { resolve: ((res: Response) => void) | null } = {
-				resolve: null,
-			};
+			const deferreds: Array<(res: Response) => void> = [];
 			let callCount = 0;
 
 			const fetchMock = vi.fn(
@@ -4805,29 +4803,66 @@ describe("LocalBridgeSettingsSection", () => {
 					if (url.includes("/v1/account/master-bridge")) {
 						callCount += 1;
 						if (callCount === 1) {
-							// Child MasterBridgeSyncPanel mount effect runs first: fail with 503 so user sees Retry button
-							return new Response(JSON.stringify({ error: "unavailable" }), {
-								status: 503,
-								headers: { "content-type": "application/json" },
+							// Initial single-owner mount discovery
+							return jsonResponse({
+								accountId: "acct_race_1",
+								masterBridgeId: "br_init",
+								masterEpoch: 1,
+								relayUrl: "wss://api.naia.land/relay",
+								bridges: [
+									{
+										bridgeId: "br_init",
+										deviceName: "Initial PC",
+										platform: "win32",
+										role: "master",
+										online: true,
+										relayUrl: "wss://api.naia.land/relay",
+									},
+								],
 							});
 						}
 						if (callCount === 2) {
-							// Parent Quick Connect mount effect runs second: stay pending until Master retry succeeds
+							// Direction 1, Request #1 (triggered from Quick Connect Refresh): deferred
 							return await new Promise<Response>((resolve) => {
-								pendingQuick.resolve = resolve;
+								deferreds.push(resolve);
 							});
 						}
-						// Manual Master retry succeeds
+						if (callCount === 3) {
+							// Direction 1, Request #2 (triggered from Master panel Refresh): wins
+							return jsonResponse({
+								accountId: "acct_race_1",
+								masterBridgeId: "br_master_won",
+								masterEpoch: 7,
+								relayUrl: "wss://api.naia.land/relay",
+								bridges: [
+									{
+										bridgeId: "br_master_won",
+										deviceName: "Master Refresh Winner",
+										platform: "win32",
+										role: "master",
+										online: true,
+										relayUrl: "wss://api.naia.land/relay",
+									},
+								],
+							});
+						}
+						if (callCount === 4) {
+							// Direction 2, Request #1 (triggered from Master panel Refresh): deferred
+							return await new Promise<Response>((resolve) => {
+								deferreds.push(resolve);
+							});
+						}
+						// Direction 2, Request #2 (triggered from Quick Connect Refresh): wins
 						return jsonResponse({
 							accountId: "acct_race_1",
-							masterBridgeId: "br_race_ok",
-							masterEpoch: 7,
+							masterBridgeId: "br_quick_won",
+							masterEpoch: 8,
 							relayUrl: "wss://api.naia.land/relay",
 							bridges: [
 								{
-									bridgeId: "br_race_ok",
-									deviceName: "Recovered Studio PC",
-									platform: "win32",
+									bridgeId: "br_quick_won",
+									deviceName: "Quick Connect Winner",
+									platform: "darwin",
 									role: "master",
 									online: true,
 									relayUrl: "wss://api.naia.land/relay",
@@ -4847,30 +4882,32 @@ describe("LocalBridgeSettingsSection", () => {
 				/>,
 			);
 
-			const alertHint = await screen.findByTestId(
-				"master-account-discovery-hint",
-			);
-			expect(alertHint.getAttribute("role")).toBe("alert");
-			expect(pendingQuick.resolve).not.toBeNull();
+			// Single authoritative discovery on mount (callCount === 1)
+			expect(
+				(await screen.findByTestId("account-bridge-item-br_init")).textContent,
+			).toContain("Initial PC");
+			expect(
+				(await screen.findByTestId("master-account-bridge-br_init")).textContent,
+			).toContain("Initial PC");
+			expect(callCount).toBe(1);
 
-			// Master retry succeeds while initial Quick Connect fetch is still pending
-			const refreshBtn = await screen.findByTestId(
-				"master-account-refresh-btn",
-			);
-			fireEvent.click(refreshBtn);
+			// Direction 1: Quick Connect Refresh (deferred #1) -> Master Refresh (#2 succeeds) -> #1 rejects late with 503
+			fireEvent.click(screen.getByTestId("account-bridge-refresh-btn"));
+			await waitFor(() => {
+				expect(deferreds.length).toBe(1);
+			});
+			fireEvent.click(screen.getByTestId("master-account-refresh-btn"));
 
 			expect(
-				(await screen.findByTestId("master-account-bridge-br_race_ok"))
+				(await screen.findByTestId("master-account-bridge-br_master_won"))
 					.textContent,
-			).toContain("Recovered Studio PC");
+			).toContain("Master Refresh Winner");
 			expect(
-				(await screen.findByTestId("account-bridge-item-br_race_ok"))
+				(await screen.findByTestId("account-bridge-item-br_master_won"))
 					.textContent,
-			).toContain("Recovered Studio PC");
-			expect(screen.getByTestId("account-bridge-connect-btn")).toBeTruthy();
+			).toContain("Master Refresh Winner");
 
-			// Now the stale initial Quick Connect fetch resolves with 503
-			pendingQuick.resolve?.(
+			deferreds[0]?.(
 				new Response(JSON.stringify({ error: "stale_503" }), {
 					status: 503,
 					headers: { "content-type": "application/json" },
@@ -4878,14 +4915,350 @@ describe("LocalBridgeSettingsSection", () => {
 			);
 			await new Promise((r) => setTimeout(r, 30));
 
-			// BOTH Quick Connect radios/Connect button AND Master panel stay intact
 			expect(
-				screen.getByTestId("account-bridge-item-br_race_ok").textContent,
-			).toContain("Recovered Studio PC");
+				screen.getByTestId("account-bridge-item-br_master_won").textContent,
+			).toContain("Master Refresh Winner");
 			expect(screen.getByTestId("account-bridge-connect-btn")).toBeTruthy();
 			expect(
-				screen.getByTestId("master-account-bridge-br_race_ok").textContent,
-			).toContain("Recovered Studio PC");
+				screen.getByTestId("master-account-bridge-br_master_won").textContent,
+			).toContain("Master Refresh Winner");
+
+			// Direction 2: Master Refresh (deferred #1) -> Quick Connect Refresh (#2 succeeds) -> #1 resolves late with stale device
+			fireEvent.click(screen.getByTestId("master-account-refresh-btn"));
+			await waitFor(() => {
+				expect(deferreds.length).toBe(2);
+			});
+			fireEvent.click(screen.getByTestId("account-bridge-refresh-btn"));
+
+			expect(
+				(await screen.findByTestId("account-bridge-item-br_quick_won"))
+					.textContent,
+			).toContain("Quick Connect Winner");
+			expect(
+				(await screen.findByTestId("master-account-bridge-br_quick_won"))
+					.textContent,
+			).toContain("Quick Connect Winner");
+
+			deferreds[1]?.(
+				jsonResponse({
+					accountId: "acct_race_1",
+					masterBridgeId: "br_stale_overwrite",
+					masterEpoch: 2,
+					relayUrl: "wss://api.naia.land/relay",
+					bridges: [
+						{
+							bridgeId: "br_stale_overwrite",
+							deviceName: "Stale Overwrite PC",
+							platform: "linux",
+							role: "master",
+							online: true,
+							relayUrl: "wss://api.naia.land/relay",
+						},
+					],
+				}),
+			);
+			await new Promise((r) => setTimeout(r, 30));
+
+			expect(
+				screen.getByTestId("account-bridge-item-br_quick_won").textContent,
+			).toContain("Quick Connect Winner");
+			expect(
+				screen.getByTestId("master-account-bridge-br_quick_won").textContent,
+			).toContain("Quick Connect Winner");
+			expect(screen.queryByTestId("account-bridge-item-br_stale_overwrite")).toBeNull();
+			expect(screen.queryByTestId("master-account-bridge-br_stale_overwrite")).toBeNull();
+		});
+
+		it("clears BOTH Quick Connect and Master panel with role=status notice when Master refresh returns 404 not_found (r1 Blocker #2)", async () => {
+			await setLocale("en");
+			let returnNotFound = false;
+			const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.includes("/v1/account/master-bridge")) {
+					if (returnNotFound) {
+						return new Response(JSON.stringify({ error: "not_found" }), {
+							status: 404,
+							headers: { "content-type": "application/json" },
+						});
+					}
+					return jsonResponse({
+						accountId: "acct_clear_404",
+						masterBridgeId: "br_stale_1",
+						masterEpoch: 3,
+						relayUrl: "wss://api.naia.land/relay",
+						bridges: [
+							{
+								bridgeId: "br_stale_1",
+								deviceName: "Removed Desktop PC",
+								platform: "win32",
+								role: "master",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+						],
+					});
+				}
+				return jsonResponse({ ok: true, adapters: [], models: [] });
+			}) as unknown as typeof fetch;
+
+			render(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchMock}
+					accountTokenOverride="gw_live_clear_404_1229"
+					accountApiBaseUrlOverride="https://api.example.test"
+				/>,
+			);
+
+			expect(
+				(await screen.findByTestId("account-bridge-item-br_stale_1"))
+					.textContent,
+			).toContain("Removed Desktop PC");
+			expect(
+				(await screen.findByTestId("master-account-bridge-br_stale_1"))
+					.textContent,
+			).toContain("Removed Desktop PC");
+
+			returnNotFound = true;
+			fireEvent.click(screen.getByTestId("master-account-refresh-btn"));
+
+			const hint = await screen.findByTestId("master-account-discovery-hint");
+			expect(hint.getAttribute("role")).toBe("status");
+			expect(screen.queryByTestId("account-bridge-quick-connect")).toBeNull();
+			expect(screen.queryByTestId("account-bridge-item-br_stale_1")).toBeNull();
+			expect(screen.queryByTestId("master-account-bridge-br_stale_1")).toBeNull();
+		});
+
+		it("invokes onDiscoveryCleared in standalone MasterBridgeSyncPanel when refresh returns 404 not_found (r1 Blocker #2 standalone)", async () => {
+			await setLocale("en");
+			let returnNotFound = false;
+			const onDiscoveryCleared = vi.fn();
+			const client = {
+				fetchAccountMaster: vi.fn(async () => {
+					if (returnNotFound) {
+						throw new AccountMasterDiscoveryError("not_found", "no bridges", {
+							status: 404,
+						});
+					}
+					return {
+						accountId: "acct_standalone_404",
+						masterBridgeId: "br_standalone_1",
+						masterEpoch: 2,
+						leaseUntil: 0,
+						relayUrl: "wss://api.naia.land/relay",
+						bridges: [
+							{
+								bridgeId: "br_standalone_1",
+								deviceName: "Standalone PC",
+								platform: "linux",
+								role: "master" as const,
+								online: true,
+							},
+						],
+					};
+				}),
+			} as unknown as AccountMasterDiscoveryClient;
+
+			render(
+				<MasterBridgeSyncPanel
+					paired={false}
+					bridgeConfig={{
+						baseUrl: "http://127.0.0.1:3940",
+						adapter: "agy",
+						persistToken: true,
+						transportMode: "http",
+					}}
+					discoveryClient={client}
+					accountToken="acct_tok_standalone_404"
+					accountApiBaseUrl="https://api.example.test"
+					onDiscoveryCleared={onDiscoveryCleared}
+				/>,
+			);
+
+			await screen.findByTestId("master-account-bridge-br_standalone_1");
+			returnNotFound = true;
+			fireEvent.click(screen.getByTestId("master-account-refresh-btn"));
+
+			const hint = await screen.findByTestId("master-account-discovery-hint");
+			expect(hint.getAttribute("role")).toBe("status");
+			expect(onDiscoveryCleared).toHaveBeenCalledTimes(1);
+			expect(
+				screen.queryByTestId("master-account-bridge-br_standalone_1"),
+			).toBeNull();
+		});
+
+		it("cancels in-flight Master panel promotion AND Quick Connect promotion/connect on logout or Account A -> Account B switch (r1 Blocker #1)", async () => {
+			await setLocale("en");
+			const pendingPromotions: Array<(res: Response) => void> = [];
+			const connectCalls: Array<{ url: string; auth: string }> = [];
+
+			const accountASnapshot = {
+				accountId: "acct_a",
+				masterBridgeId: "br_a_1",
+				masterEpoch: 2,
+				relayUrl: "wss://api.naia.land/relay",
+				bridges: [
+					{
+						bridgeId: "br_a_1",
+						deviceName: "Account A Primary",
+						platform: "win32",
+						role: "master",
+						online: true,
+						relayUrl: "wss://api.naia.land/relay",
+					},
+					{
+						bridgeId: "br_a_2",
+						deviceName: "Account A Secondary",
+						platform: "darwin",
+						role: "standby",
+						online: true,
+						relayUrl: "wss://api.naia.land/relay",
+					},
+				],
+			};
+
+			const accountBSnapshot = {
+				accountId: "acct_b",
+				masterBridgeId: "br_b_1",
+				masterEpoch: 5,
+				relayUrl: "wss://api.naia.land/relay",
+				bridges: [
+					{
+						bridgeId: "br_b_1",
+						deviceName: "Account B Studio",
+						platform: "linux",
+						role: "master",
+						online: true,
+						relayUrl: "wss://api.naia.land/relay",
+					},
+				],
+			};
+
+			const fetchMock = vi.fn(
+				async (input: RequestInfo | URL, init?: RequestInit) => {
+					const url = String(input);
+					const headers = new Headers(init?.headers);
+					const auth = headers.get("Authorization") ?? "";
+					if (url.includes("/v1/account/master-bridge/promote")) {
+						return await new Promise<Response>((resolve) => {
+							pendingPromotions.push(resolve);
+						});
+					}
+					if (url.includes("/v1/account/master-bridge")) {
+						if (auth === "Bearer tok_acct_a") {
+							return jsonResponse(accountASnapshot);
+						}
+						if (auth === "Bearer tok_acct_b") {
+							return jsonResponse(accountBSnapshot);
+						}
+						return new Response(JSON.stringify({ error: "not_found" }), {
+							status: 404,
+							headers: { "content-type": "application/json" },
+						});
+					}
+					if (url.includes("/relay/") || url.includes("/v1/pair")) {
+						connectCalls.push({ url, auth });
+						return jsonResponse({
+							token: "leaked-token",
+							tokenId: "tok-leaked",
+						});
+					}
+					return jsonResponse({ ok: true, adapters: [], models: [] });
+				},
+			) as unknown as typeof fetch;
+
+			// Part 1: Master panel promotion started under Account A -> logout before resolve
+			const { rerender } = render(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchMock}
+					accountTokenOverride="tok_acct_a"
+					accountApiBaseUrlOverride="https://api.example.test"
+				/>,
+			);
+
+			await screen.findByTestId("master-account-bridge-br_a_2");
+			fireEvent.click(screen.getByTestId("master-promote-bridge-br_a_2"));
+			await waitFor(() => {
+				expect(pendingPromotions.length).toBe(1);
+			});
+
+			// Logout BEFORE Account A's promotion resolves
+			rerender(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchMock}
+					accountTokenOverride={null}
+					accountApiBaseUrlOverride="https://api.example.test"
+				/>,
+			);
+			await waitFor(() => {
+				expect(screen.queryByTestId("account-bridge-quick-connect")).toBeNull();
+				expect(screen.queryByTestId("master-account-bridge-br_a_1")).toBeNull();
+			});
+
+			// Resolve Account A's stale Master panel promotion
+			pendingPromotions[0]?.(
+				jsonResponse({
+					...accountASnapshot,
+					masterBridgeId: "br_a_2",
+					masterEpoch: 3,
+				}),
+			);
+			await new Promise((r) => setTimeout(r, 30));
+
+			// Must NOT restore Account A in EITHER Quick Connect or Master panel
+			expect(screen.queryByTestId("account-bridge-quick-connect")).toBeNull();
+			expect(screen.queryByTestId("master-account-bridge-br_a_2")).toBeNull();
+			expect(screen.queryByTestId("account-bridge-item-br_a_2")).toBeNull();
+
+			// Part 2: Quick Connect promotion+connect started under Account A -> switch to Account B before resolve
+			rerender(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchMock}
+					accountTokenOverride="tok_acct_a"
+					accountApiBaseUrlOverride="https://api.example.test"
+				/>,
+			);
+			const radioA2 = await screen.findByTestId("account-bridge-item-br_a_2");
+			fireEvent.click(radioA2);
+			fireEvent.click(screen.getByTestId("account-bridge-connect-btn"));
+			await waitFor(() => {
+				expect(pendingPromotions.length).toBe(2);
+			});
+
+			// Switch to Account B BEFORE Account A's Quick Connect promotion resolves
+			rerender(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchMock}
+					accountTokenOverride="tok_acct_b"
+					accountApiBaseUrlOverride="https://api.example.test"
+				/>,
+			);
+			expect(
+				(await screen.findByTestId("account-bridge-item-br_b_1")).textContent,
+			).toContain("Account B Studio");
+			expect(
+				(await screen.findByTestId("master-account-bridge-br_b_1")).textContent,
+			).toContain("Account B Studio");
+
+			// Resolve Account A's stale Quick Connect promotion
+			pendingPromotions[1]?.(
+				jsonResponse({
+					...accountASnapshot,
+					masterBridgeId: "br_a_2",
+					masterEpoch: 4,
+				}),
+			);
+			await new Promise((r) => setTimeout(r, 30));
+
+			// Account B remains intact, Account A is NOT rendered, and Quick Connect NEVER connected with Account A's token
+			expect(
+				screen.getByTestId("account-bridge-item-br_b_1").textContent,
+			).toContain("Account B Studio");
+			expect(
+				screen.getByTestId("master-account-bridge-br_b_1").textContent,
+			).toContain("Account B Studio");
+			expect(screen.queryByTestId("account-bridge-item-br_a_2")).toBeNull();
+			expect(screen.queryByTestId("master-account-bridge-br_a_2")).toBeNull();
+			expect(connectCalls).toHaveLength(0);
 		});
 
 		it("immediately updates Master panel when Quick Connect Refresh returns an updated device list (B5 direction 2)", async () => {
