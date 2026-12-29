@@ -376,6 +376,28 @@ describe("AccountMasterRegistry sanitization & ordering", () => {
 		expect(spacedJsonPathToken).not.toContain("Smith");
 		expect(spacedJsonPathToken).not.toContain("demo-value");
 		expect(
+			sanitizeDeviceName('Office cookie=sid=1, accountToken="demo-value"', "br_fallback"),
+		).toBe("Office cookie=[REDACTED], accountToken=[REDACTED]");
+		expect(
+			sanitizeDeviceName('Office cookie=sid=1 accountToken="demo-value"', "br_fallback"),
+		).toBe("Office cookie=[REDACTED]");
+		expect(
+			sanitizeDeviceName(`Office "/home/O'Connor Smith/work"`, "br_fallback"),
+		).toBe("Office");
+		expect(
+			sanitizeDeviceName("Office /home/O'Connor Smith/work", "br_fallback"),
+		).toBe("Office");
+		const quotedWinDoubleQuotePath = `Office '${["C:", "Users", 'O"Connor', "work"].join("\\")}'`;
+		expect(sanitizeDeviceName(quotedWinDoubleQuotePath, "br_fallback")).toBe("Office");
+		const apostropheJsonPathToken = sanitizeDeviceName(
+			`Office {"path":"/home/O'Connor Smith/work","accountToken":"demo-value"}`,
+			"br_fallback",
+		);
+		expect(apostropheJsonPathToken).toBe('Office {"path": ,"accountToken":[REDACTED]}');
+		expect(apostropheJsonPathToken).not.toContain("O'Connor");
+		expect(apostropheJsonPathToken).not.toContain("Smith");
+		expect(apostropheJsonPathToken).not.toContain("demo-value");
+		expect(
 			sanitizeLocalUrls([
 				"http://192.168.1.10:31337/v1/health?token=secret",
 				"http://user:pass@192.168.1.10:31337",

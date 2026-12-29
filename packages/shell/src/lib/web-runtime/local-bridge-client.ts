@@ -4200,21 +4200,25 @@ function escapeDisplayRegExp(value: string): string {
 const MAX_SAFE_BRIDGE_DISPLAY_NAME_LEN = 128;
 
 const QUOTED_SENSITIVE_OS_PATH_RE =
-	/(["'])(?:[a-zA-Z]:[\\/][^"'\r\n]*|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/[^"'\r\n]*)(?:\1|$)/gi;
+	/"(?:[a-zA-Z]:[\\/][^"\r\n]*|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/[^"\r\n]*)(?:"|$)|'(?:[a-zA-Z]:[\\/][^'\r\n]*|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/[^'\r\n]*)(?:'|$)/gi;
 const UNQUOTED_SENSITIVE_OS_PATH_RE =
-	/(?:^|(?<=[\s([{"'=,]))(?:[a-zA-Z]:[\\/][^)\]"'{}<>,;|\r\n]*|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/[^)\]"'{}<>,;|\r\n]*)/gi;
+	/(?:^|(?<=[\s([{"'=,]))(?:[a-zA-Z]:[\\/][^)\]"{}<>,;|\r\n]*|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/[^)\]"{}<>,;|\r\n]*)/gi;
 
 const DISPLAY_SECRET_STRING_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
 	[
-		/(["']?)\b(set-cookie|cookie)\1(\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*$|'(?:\\.|[^'\\])*$|[^\r\n}"']+)/gi,
+		/(["']?)\b([A-Za-z0-9_-]*(?:api[_-]?key|secret|token|password|passwd|private[_-]?key|access[_-]?key|auth[_-]?(?:key|header)|authorization|set-cookie|cookie|credential|pairing[_-]?code|approval[_-]?code|bootstrap[_-]?code|session[_-]?id|jwt|naia_ctrl|x-naia-[\w-]+)[A-Za-z0-9_-]*)\1(\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*$|'(?:\\.|[^'\\])*$)/gi,
 		"$1$2$1$3[REDACTED]",
 	],
 	[
-		/(["']?)\b(authorization)\1(\s*[=:]\s*)(?!\s*["']?Bearer\s)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*$|'(?:\\.|[^'\\])*$|(?:\[REDACTED\]|[^\r\n,;'"}\])])+)/gi,
+		/(["']?)\b(set-cookie|cookie)\1(\s*[=:]\s*)(?!\s*\[REDACTED\])[^\r\n,}"']+/gi,
 		"$1$2$1$3[REDACTED]",
 	],
 	[
-		/(["']?)\b([A-Za-z0-9_-]*(?:api[_-]?key|secret|token|password|passwd|private[_-]?key|access[_-]?key|auth[_-]?(?:key|header)|authorization|set-cookie|cookie|credential|pairing[_-]?code|approval[_-]?code|bootstrap[_-]?code|session[_-]?id|jwt|naia_ctrl|x-naia-[\w-]+)[A-Za-z0-9_-]*)\1(\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*$|'(?:\\.|[^'\\])*$|(?:\[REDACTED\]|[^\s&,;)\]}"'])+)/gi,
+		/(["']?)\b(authorization)\1(\s*[=:]\s*)(?!\s*["']?Bearer\s)(?!\s*\[REDACTED\])[^\r\n,;'"}\])]+/gi,
+		"$1$2$1$3[REDACTED]",
+	],
+	[
+		/(["']?)\b([A-Za-z0-9_-]*(?:api[_-]?key|secret|token|password|passwd|private[_-]?key|access[_-]?key|auth[_-]?(?:key|header)|authorization|set-cookie|cookie|credential|pairing[_-]?code|approval[_-]?code|bootstrap[_-]?code|session[_-]?id|jwt|naia_ctrl|x-naia-[\w-]+)[A-Za-z0-9_-]*)\1(\s*[=:]\s*)(?!\s*\[REDACTED\])(?:\[REDACTED\]|[^\s&,;)\]}"'])+/gi,
 		"$1$2$1$3[REDACTED]",
 	],
 	[/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]"],

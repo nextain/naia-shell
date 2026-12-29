@@ -382,6 +382,18 @@ describe("PairingStore [H3]", () => {
 				'Office {"path":"/home/Alice Smith/work","accountToken":"demo-value"}',
 				'Office {"path": ,"accountToken":[REDACTED]}',
 			],
+			[
+				'Office cookie=sid=1, accountToken="demo-value"',
+				"Office cookie=[REDACTED], accountToken=[REDACTED]",
+			],
+			['Office cookie=sid=1 accountToken="demo-value"', "Office cookie=[REDACTED]"],
+			[`Office "/home/O'Connor Smith/work"`, "Office"],
+			["Office /home/O'Connor Smith/work", "Office"],
+			[`Office '${["C:", "Users", 'O"Connor', "work"].join("\\")}'`, "Office"],
+			[
+				`Office {"path":"/home/O'Connor Smith/work","accountToken":"demo-value"}`,
+				'Office {"path": ,"accountToken":[REDACTED]}',
+			],
 		];
 
 		for (let i = 0; i < vectors.length; i++) {
@@ -406,14 +418,19 @@ describe("PairingStore [H3]", () => {
 		expect(rawPersistedJson).not.toContain("dXNlcjpwYXNz");
 		expect(rawPersistedJson).not.toContain("Alice");
 		expect(rawPersistedJson).not.toContain("Smith");
+		expect(rawPersistedJson).not.toContain("O'Connor");
+		expect(rawPersistedJson).not.toContain("Connor");
 		const reloadedClean = await PairingStore.create({ stateDir, now: () => now });
 		const reloadedDevices = reloadedClean.listDevices();
 		expect(reloadedDevices.length).toBe(vectors.length);
 		for (const dev of reloadedDevices) {
 			if (!dev.deviceName) continue;
 			expect(dev.deviceName).not.toContain("demo-value");
+			expect(dev.deviceName).not.toContain("sid=1");
 			expect(dev.deviceName).not.toContain("Alice");
 			expect(dev.deviceName).not.toContain("Smith");
+			expect(dev.deviceName).not.toContain("O'Connor");
+			expect(dev.deviceName).not.toContain("Connor");
 		}
 
 		// Also verify persisted dirty names in pairings.json are sanitized on reload + listDevices()
@@ -466,6 +483,46 @@ describe("PairingStore [H3]", () => {
 						deviceName: `Office ${["C:", "Users", "Alice Smith", "work"].join("\\")}`,
 						platform: "pc",
 					},
+					{
+						tokenId: "tok_dirty_5",
+						tokenHashHex: dummyHash,
+						hashAlg: "sha512",
+						createdAt: now - 1000,
+						expiresAt: now + 60_000,
+						scopes: DEFAULT_LEGACY_PAIRING_SCOPES,
+						deviceName: 'Office cookie=sid=1, accountToken="demo-value"',
+						platform: "pc",
+					},
+					{
+						tokenId: "tok_dirty_6",
+						tokenHashHex: dummyHash,
+						hashAlg: "sha512",
+						createdAt: now - 1000,
+						expiresAt: now + 60_000,
+						scopes: DEFAULT_LEGACY_PAIRING_SCOPES,
+						deviceName: `Office "/home/O'Connor Smith/work"`,
+						platform: "pc",
+					},
+					{
+						tokenId: "tok_dirty_7",
+						tokenHashHex: dummyHash,
+						hashAlg: "sha512",
+						createdAt: now - 1000,
+						expiresAt: now + 60_000,
+						scopes: DEFAULT_LEGACY_PAIRING_SCOPES,
+						deviceName: "Office /home/O'Connor Smith/work",
+						platform: "pc",
+					},
+					{
+						tokenId: "tok_dirty_8",
+						tokenHashHex: dummyHash,
+						hashAlg: "sha512",
+						createdAt: now - 1000,
+						expiresAt: now + 60_000,
+						scopes: DEFAULT_LEGACY_PAIRING_SCOPES,
+						deviceName: `Office '${["C:", "Users", 'O"Connor', "work"].join("\\")}'`,
+						platform: "pc",
+					},
 				],
 			}),
 			{ encoding: "utf8", mode: 0o600 },
@@ -476,6 +533,10 @@ describe("PairingStore [H3]", () => {
 			["tok_dirty_2", "Office"],
 			["tok_dirty_3", 'Office {"path": ,"accountToken":[REDACTED]}'],
 			["tok_dirty_4", "Office"],
+			["tok_dirty_5", "Office cookie=[REDACTED], accountToken=[REDACTED]"],
+			["tok_dirty_6", "Office"],
+			["tok_dirty_7", "Office"],
+			["tok_dirty_8", "Office"],
 		]);
 	});
 });

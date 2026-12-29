@@ -2731,6 +2731,49 @@ describe("LocalBridgeSettingsSection", () => {
 			expect(spacedJsonPathToken).not.toContain("Alice");
 			expect(spacedJsonPathToken).not.toContain("Smith");
 			expect(spacedJsonPathToken).not.toContain("demo-value");
+			expect(
+				formatSafeBridgeDisplayName(
+					'Office cookie=sid=1, accountToken="demo-value"',
+					"br_123",
+					"Unnamed",
+				),
+			).toBe("Office cookie=[REDACTED], accountToken=[REDACTED]");
+			expect(
+				formatSafeBridgeDisplayName(
+					'Office cookie=sid=1 accountToken="demo-value"',
+					"br_123",
+					"Unnamed",
+				),
+			).toBe("Office cookie=[REDACTED]");
+			expect(
+				formatSafeBridgeDisplayName(
+					`Office "/home/O'Connor Smith/work"`,
+					"br_123",
+					"Unnamed",
+				),
+			).toBe("Office");
+			expect(
+				formatSafeBridgeDisplayName(
+					"Office /home/O'Connor Smith/work",
+					"br_123",
+					"Unnamed",
+				),
+			).toBe("Office");
+			const quotedWinDoubleQuotePath = `Office '${["C:", "Users", 'O"Connor', "work"].join("\\")}'`;
+			expect(
+				formatSafeBridgeDisplayName(quotedWinDoubleQuotePath, "br_123", "Unnamed"),
+			).toBe("Office");
+			const apostropheJsonPathToken = formatSafeBridgeDisplayName(
+				`Office {"path":"/home/O'Connor Smith/work","accountToken":"demo-value"}`,
+				"br_123",
+				"Unnamed",
+			);
+			expect(apostropheJsonPathToken).toBe(
+				'Office {"path": ,"accountToken":[REDACTED]}',
+			);
+			expect(apostropheJsonPathToken).not.toContain("O'Connor");
+			expect(apostropheJsonPathToken).not.toContain("Smith");
+			expect(apostropheJsonPathToken).not.toContain("demo-value");
 
 			await setLocale("en");
 			const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -3120,6 +3163,38 @@ describe("LocalBridgeSettingsSection", () => {
 								online: true,
 								relayUrl: "wss://api.naia.land/relay",
 							},
+							{
+								bridgeId: "br_r5f1_cookie_comma_tok",
+								deviceName: 'Office cookie=sid=1, accountToken="demo-value"',
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r5f1_unix_apostrophe_dq",
+								deviceName: `Office "/home/O'Connor Smith/work"`,
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r5f1_unix_apostrophe_uq",
+								deviceName: "Office /home/O'Connor Smith/work",
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r5f1_win_sq_dq",
+								deviceName: quotedWinDoubleQuotePath,
+								platform: "windows",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
 						],
 					});
 				}
@@ -3252,6 +3327,22 @@ describe("LocalBridgeSettingsSection", () => {
 					'Office {"path": ,"accountToken":[REDACTED]}',
 					"demo-value",
 				],
+				[
+					"br_r5f1_cookie_comma_tok",
+					"Office cookie=[REDACTED], accountToken=[REDACTED]",
+					"sid=1",
+				],
+				[
+					"br_r5f1_cookie_comma_tok",
+					"Office cookie=[REDACTED], accountToken=[REDACTED]",
+					"demo-value",
+				],
+				["br_r5f1_unix_apostrophe_dq", "Office", "O'Connor"],
+				["br_r5f1_unix_apostrophe_dq", "Office", "Smith"],
+				["br_r5f1_unix_apostrophe_uq", "Office", "O'Connor"],
+				["br_r5f1_unix_apostrophe_uq", "Office", "Smith"],
+				["br_r5f1_win_sq_dq", "Office", "Connor"],
+				["br_r5f1_win_sq_dq", "Office", "Users"],
 			] as const) {
 				const acctItem = await screen.findByTestId(`account-bridge-item-${id}`);
 				expect(acctItem.textContent, `acct:${id}`).toContain(expected);
@@ -3615,6 +3706,34 @@ describe("LocalBridgeSettingsSection", () => {
 										lastSeenAt: "2026-12-29T10:00:00.000Z",
 										revoked: false,
 									},
+									{
+										tokenId: "tok_r5f1_cookie_comma_tok",
+										deviceName: 'Office cookie=sid=1, accountToken="demo-value"',
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r5f1_unix_apostrophe_dq",
+										deviceName: `Office "/home/O'Connor Smith/work"`,
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r5f1_unix_apostrophe_uq",
+										deviceName: "Office /home/O'Connor Smith/work",
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r5f1_win_sq_dq",
+										deviceName: quotedWinDoubleQuotePath,
+										platform: "windows",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
 								],
 							},
 						};
@@ -3755,6 +3874,22 @@ describe("LocalBridgeSettingsSection", () => {
 					'Office {"path": ,"accountToken":[REDACTED]}',
 					"demo-value",
 				],
+				[
+					"tok_r5f1_cookie_comma_tok",
+					"Office cookie=[REDACTED], accountToken=[REDACTED]",
+					"sid=1",
+				],
+				[
+					"tok_r5f1_cookie_comma_tok",
+					"Office cookie=[REDACTED], accountToken=[REDACTED]",
+					"demo-value",
+				],
+				["tok_r5f1_unix_apostrophe_dq", "Office", "O'Connor"],
+				["tok_r5f1_unix_apostrophe_dq", "Office", "Smith"],
+				["tok_r5f1_unix_apostrophe_uq", "Office", "O'Connor"],
+				["tok_r5f1_unix_apostrophe_uq", "Office", "Smith"],
+				["tok_r5f1_win_sq_dq", "Office", "Connor"],
+				["tok_r5f1_win_sq_dq", "Office", "Users"],
 			] as const) {
 				const pairedRow = await screen.findByTestId(
 					`master-sync-device-${tokId}`,
