@@ -2592,7 +2592,7 @@ export default {
 	"localBridge.step1Title": "الخطوة 1 · بدء الجسر",
 	"localBridge.desktopStart": "بدء الجسر المدمج والإقران التلقائي",
 	"localBridge.desktopStop": "إيقاف الجسر المدمج",
-	"localBridge.desktopRunning": "الجسر المدمج يعمل ({host}:{port})",
+	"localBridge.desktopRunning": "الجسر المدمج يعمل",
 	"localBridge.desktopRecommendTitle": "موصى به: الجسر المدمج في تطبيق Naia المكتبي (إقران تلقائي)",
 	"localBridge.desktopRecommendBody": "يتضمن تطبيق Naia المكتبي جسرًا مدمجًا بالإقران التلقائي، فاتصل مباشرة دون طرفية.",
 	"localBridge.desktopDownload": "تنزيل تطبيق سطح المكتب",

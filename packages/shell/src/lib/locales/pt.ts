@@ -2592,7 +2592,7 @@ export default {
 	"localBridge.step1Title": "Etapa 1 · Iniciar a ponte",
 	"localBridge.desktopStart": "Iniciar ponte integrada e emparelhar",
 	"localBridge.desktopStop": "Interromper ponte integrada",
-	"localBridge.desktopRunning": "Ponte integrada em execução ({host}:{port})",
+	"localBridge.desktopRunning": "Ponte integrada em execução",
 	"localBridge.desktopRecommendTitle": "Recomendado: ponte integrada do app Naia de mesa (autoemparelhada)",
 	"localBridge.desktopRecommendBody": "O app Naia de mesa traz ponte integrada com autoemparelhamento: conecte-se sem terminal.",
 	"localBridge.desktopDownload": "Baixar o app de mesa",

@@ -251,6 +251,22 @@ function sanitizeDeviceDisplayText(
 	return text;
 }
 
+function formatBridgeDisplayName(
+	deviceName: string | undefined,
+	bridgeId: string,
+	unnamedLabel: string,
+): string {
+	const sanitized = sanitizeDeviceDisplayText(deviceName, "");
+	if (
+		!sanitized ||
+		sanitized === bridgeId ||
+		/^br_[A-Za-z0-9_-]+$/i.test(sanitized)
+	) {
+		return unnamedLabel;
+	}
+	return sanitized;
+}
+
 function applyOptimisticPromotion(
 	snapshot: AccountMasterSnapshot,
 	targetBridgeId: string,
@@ -394,7 +410,11 @@ export function MasterBridgeSyncPanel({
 		lastResolvedMasterKeyRef.current = key;
 		const masterBridge = snapshot.bridges.find((b) => b.bridgeId === bridgeId);
 		const deviceName = masterBridge
-			? sanitizeDeviceDisplayText(masterBridge.deviceName, bridgeId)
+			? formatBridgeDisplayName(
+					masterBridge.deviceName,
+					bridgeId,
+					t("localBridge.unnamedBridgeDevice"),
+				)
 			: undefined;
 		onMasterResolvedRef.current?.({
 			bridgeId,
@@ -1023,9 +1043,10 @@ export function MasterBridgeSyncPanel({
 										const isCurrentPc =
 											!effectiveIsMobileNative &&
 											effectiveLocalBridgeId === bridge.bridgeId;
-										const displayName = sanitizeDeviceDisplayText(
+										const displayName = formatBridgeDisplayName(
 											bridge.deviceName,
 											bridge.bridgeId,
+											t("localBridge.unnamedBridgeDevice"),
 										);
 										const platformLabel = sanitizeDeviceDisplayText(
 											bridge.platform,

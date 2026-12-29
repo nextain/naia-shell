@@ -2592,7 +2592,7 @@ export default {
 	"localBridge.step1Title": "चरण 1 · ब्रिज शुरू करें",
 	"localBridge.desktopStart": "बिल्ट-इन ब्रिज शुरू करें और ऑटो-पेयर करें",
 	"localBridge.desktopStop": "बिल्ट-इन ब्रिज बंद करें",
-	"localBridge.desktopRunning": "बिल्ट-इन ब्रिज चल रहा है ({host}:{port})",
+	"localBridge.desktopRunning": "बिल्ट-इन ब्रिज चल रहा है",
 	"localBridge.desktopRecommendTitle": "सुझाव: डेस्कटॉप Naia ऐप का बिल्ट-इन ब्रिज (ऑटो-पेयरिंग)",
 	"localBridge.desktopRecommendBody": "डेस्कटॉप Naia ऐप में ऑटो-पेयरिंग वाला ब्रिज है, टर्मिनल बिना सीधे जुड़ें।",
 	"localBridge.desktopDownload": "डेस्कटॉप ऐप डाउनलोड करें",

@@ -2592,7 +2592,7 @@ export default {
 	"localBridge.step1Title": "Шаг 1 · Запуск моста",
 	"localBridge.desktopStart": "Запустить встроенный мост и связать",
 	"localBridge.desktopStop": "Остановить встроенный мост",
-	"localBridge.desktopRunning": "Встроенный мост работает ({host}:{port})",
+	"localBridge.desktopRunning": "Встроенный мост работает",
 	"localBridge.desktopRecommendTitle": "Рекомендуется: встроенный мост десктопного Naia (автосвязь)",
 	"localBridge.desktopRecommendBody": "Десктопный Naia уже содержит мост с автосвязью: подключайтесь без терминала.",
 	"localBridge.desktopDownload": "Скачать десктопное приложение",

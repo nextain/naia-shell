@@ -2592,7 +2592,7 @@ export default {
 	"localBridge.step1Title": "Paso 1 · Iniciar el puente",
 	"localBridge.desktopStart": "Iniciar puente integrado y emparejar",
 	"localBridge.desktopStop": "Detener puente integrado",
-	"localBridge.desktopRunning": "Puente integrado en ejecución ({host}:{port})",
+	"localBridge.desktopRunning": "Puente integrado en ejecución",
 	"localBridge.desktopRecommendTitle": "Recomendado: puente integrado de la app de escritorio Naia (autoemparejado)",
 	"localBridge.desktopRecommendBody": "La app de escritorio Naia incluye un puente integrado con autoemparejado: conéctate sin usar la terminal.",
 	"localBridge.desktopDownload": "Descargar la app de escritorio",

@@ -2592,7 +2592,7 @@ export default {
 	"localBridge.step1Title": "第 1 步・启动桥接",
 	"localBridge.desktopStart": "启动内置桥接并自动配对",
 	"localBridge.desktopStop": "停止内置桥接",
-	"localBridge.desktopRunning": "内置桥接运行中（{host}:{port}）",
+	"localBridge.desktopRunning": "内置桥接运行中",
 	"localBridge.desktopRecommendTitle": "推荐：桌面版 Naia 应用内置桥接（自动配对）",
 	"localBridge.desktopRecommendBody": "桌面版 Naia 应用自带可自动配对的内置桥接，无需终端即可直接连接。",
 	"localBridge.desktopDownload": "下载桌面版应用",

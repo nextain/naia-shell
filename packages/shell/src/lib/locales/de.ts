@@ -2592,7 +2592,7 @@ export default {
 	"localBridge.step1Title": "Schritt 1 · Bridge starten",
 	"localBridge.desktopStart": "Integrierte Bridge starten & koppeln",
 	"localBridge.desktopStop": "Integrierte Bridge stoppen",
-	"localBridge.desktopRunning": "Integrierte Bridge läuft ({host}:{port})",
+	"localBridge.desktopRunning": "Integrierte Bridge läuft",
 	"localBridge.desktopRecommendTitle": "Empfohlen: integrierte Bridge der Naia-Desktop-App (Auto-Kopplung)",
 	"localBridge.desktopRecommendBody": "Die Naia-Desktop-App enthält eine Bridge mit Auto-Kopplung: ohne Terminal direkt verbinden.",
 	"localBridge.desktopDownload": "Desktop-App laden",

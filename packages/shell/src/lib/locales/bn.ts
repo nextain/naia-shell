@@ -2592,7 +2592,7 @@ export default {
 	"localBridge.step1Title": "ধাপ ১ · ব্রিজ চালু করুন",
 	"localBridge.desktopStart": "বিল্ট-ইন ব্রিজ চালু ও অটো-পেয়ার",
 	"localBridge.desktopStop": "বিল্ট-ইন ব্রিজ বন্ধ করুন",
-	"localBridge.desktopRunning": "বিল্ট-ইন ব্রিজ চলছে ({host}:{port})",
+	"localBridge.desktopRunning": "বিল্ট-ইন ব্রিজ চলছে",
 	"localBridge.desktopRecommendTitle": "সुझाव: ডেস্কটপ Naia অ্যাপের বিল্ট-ইন ব্রিজ (অটো-পেয়ারিং)",
 	"localBridge.desktopRecommendBody": "ডেস্কটপ Naia অ্যাপে অটো-পেয়ারিং ব্রিজ আছে, টার্মিনাল ছাড়াই সরাসরি যুক্ত হোন।",
 	"localBridge.desktopDownload": "ডেস্কটপ অ্যাপ ডাউনলোড",

@@ -2592,7 +2592,7 @@ export default {
 	"localBridge.step1Title": "ステップ1・ブリッジを起動",
 	"localBridge.desktopStart": "内蔵ブリッジを開始して自動ペアリング",
 	"localBridge.desktopStop": "内蔵ブリッジを停止",
-	"localBridge.desktopRunning": "内蔵ブリッジ実行中（{host}:{port}）",
+	"localBridge.desktopRunning": "内蔵ブリッジ実行中",
 	"localBridge.desktopRecommendTitle": "推奨：デスクトップNaiaアプリの内蔵ブリッジ（自動ペアリング）",
 	"localBridge.desktopRecommendBody": "デスクトップNaiaアプリには自動ペアリングの内蔵ブリッジが含まれ、ターミナルなしですぐ接続できます。",
 	"localBridge.desktopDownload": "デスクトップアプリをダウンロード",

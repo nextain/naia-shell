@@ -2592,7 +2592,7 @@ export default {
 	"localBridge.step1Title": "Langkah 1 · Jalankan bridge",
 	"localBridge.desktopStart": "Jalankan bridge bawaan & pasang otomatis",
 	"localBridge.desktopStop": "Hentikan bridge bawaan",
-	"localBridge.desktopRunning": "Bridge bawaan berjalan ({host}:{port})",
+	"localBridge.desktopRunning": "Bridge bawaan berjalan",
 	"localBridge.desktopRecommendTitle": "Disarankan: bridge bawaan app desktop Naia (pasang otomatis)",
 	"localBridge.desktopRecommendBody": "App desktop Naia membawa bridge bawaan yang terpasang otomatis: sambung tanpa terminal.",
 	"localBridge.desktopDownload": "Unduh app desktop",

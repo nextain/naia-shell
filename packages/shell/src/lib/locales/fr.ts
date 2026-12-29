@@ -2592,7 +2592,7 @@ export default {
 	"localBridge.step1Title": "Étape 1 · Démarrer le pont",
 	"localBridge.desktopStart": "Démarrer le pont intégré et appairer",
 	"localBridge.desktopStop": "Arrêter le pont intégré",
-	"localBridge.desktopRunning": "Pont intégré en cours ({host}:{port})",
+	"localBridge.desktopRunning": "Pont intégré en cours",
 	"localBridge.desktopRecommendTitle": "Recommandé : pont intégré de l'app de bureau Naia (appairage auto)",
 	"localBridge.desktopRecommendBody": "L'app de bureau Naia embarque un pont intégré à appairage auto : connecte-toi sans terminal.",
 	"localBridge.desktopDownload": "Télécharger l'app de bureau",

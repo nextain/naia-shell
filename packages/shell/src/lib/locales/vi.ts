@@ -2592,7 +2592,7 @@ export default {
 	"localBridge.step1Title": "Bước 1 · Chạy cầu",
 	"localBridge.desktopStart": "Chạy cầu tích hợp và tự ghép nối",
 	"localBridge.desktopStop": "Dừng cầu tích hợp",
-	"localBridge.desktopRunning": "Cầu tích hợp đang chạy ({host}:{port})",
+	"localBridge.desktopRunning": "Cầu tích hợp đang chạy",
 	"localBridge.desktopRecommendTitle": "Nên dùng: cầu tích hợp của app Naia desktop (tự ghép nối)",
 	"localBridge.desktopRecommendBody": "App Naia desktop có sẵn cầu tích hợp tự ghép nối: kết nối ngay không cần terminal.",
 	"localBridge.desktopDownload": "Tải app desktop",

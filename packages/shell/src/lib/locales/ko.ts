@@ -2724,7 +2724,7 @@ export default {
 	"localBridge.step1Title": "1단계 · 브리지 실행",
 	"localBridge.desktopStart": "내장 브리지 시작 및 자동 페어링",
 	"localBridge.desktopStop": "내장 브리지 중지",
-	"localBridge.desktopRunning": "내장 브리지 실행 중 ({host}:{port})",
+	"localBridge.desktopRunning": "내장 브리지 실행 중",
 	"localBridge.desktopRecommendTitle": "권장: 데스크톱 Naia 앱 내장 브리지 (자동 페어링)",
 	"localBridge.desktopRecommendBody": "데스크톱 Naia 앱에는 자동 페어링 내장 브리지가 포함되어 있어 별도 터미널 실행 없이 바로 연결할 수 있습니다.",
 	"localBridge.desktopDownload": "데스크톱 앱 다운로드",

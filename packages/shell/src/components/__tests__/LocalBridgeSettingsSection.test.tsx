@@ -1817,7 +1817,7 @@ describe("LocalBridgeSettingsSection", () => {
 			).toBe("사용자 지정 릴레이 서버 주소");
 		});
 
-		it("masks raw bridgeId with localized unnamedBridgeDevice when discovered account bridge has empty or scrubbed deviceName", async () => {
+		it("masks raw bridgeId with localized unnamedBridgeDevice across quick-connect and MasterBridgeSyncPanel when discovered account bridge has empty or scrubbed deviceName", async () => {
 			for (const [localeCode, expectedFallback] of [
 				["en", "My PC Bridge"],
 				["ko", "내 PC 브릿지"],
@@ -1853,7 +1853,7 @@ describe("LocalBridgeSettingsSection", () => {
 					return jsonResponse({ ok: true, adapters: [], models: [] });
 				}) as unknown as typeof fetch;
 
-				render(
+				const { container } = render(
 					<LocalBridgeSettingsSection
 						fetchImpl={fetchMock}
 						accountTokenOverride="gw_live_mask_tok_1229"
@@ -1873,6 +1873,25 @@ describe("LocalBridgeSettingsSection", () => {
 				expect(standbyItem.textContent).toContain(expectedFallback);
 				expect(standbyItem.textContent).not.toContain("br_hidden_888");
 
+				const panelMasterItem = await screen.findByTestId(
+					"master-account-bridge-br_hidden_999",
+				);
+				const panelStandbyItem = await screen.findByTestId(
+					"master-account-bridge-br_hidden_888",
+				);
+				expect(panelMasterItem.textContent).toContain(expectedFallback);
+				expect(panelMasterItem.textContent).not.toContain("br_hidden_999");
+				expect(panelStandbyItem.textContent).toContain(expectedFallback);
+				expect(panelStandbyItem.textContent).not.toContain("br_hidden_888");
+
+				const visibleClone = container.cloneNode(true) as HTMLElement;
+				for (const detailsEl of visibleClone.querySelectorAll("details")) {
+					detailsEl.remove();
+				}
+				const visibleOutsideDetails = visibleClone.textContent ?? "";
+				expect(visibleOutsideDetails).not.toContain("br_hidden_999");
+				expect(visibleOutsideDetails).not.toContain("br_hidden_888");
+
 				const details = screen.getByTestId(
 					"local-bridge-advanced-connection",
 				) as HTMLDetailsElement;
@@ -1880,7 +1899,59 @@ describe("LocalBridgeSettingsSection", () => {
 			}
 		});
 
-		it("defines all hidden-endpoint bridge UI keys across all 14 locales without 127.0.0.1 or WSS", () => {
+		it("renders concise desktopRunning status without host or port outside Advanced", async () => {
+			for (const [localeCode, expectedStatus] of [
+				["en", "Built-in bridge running"],
+				["ko", "내장 브리지 실행 중"],
+			] as const) {
+				cleanup();
+				await setLocale(localeCode);
+				const invokeFn = vi.fn(async (cmd: string) => {
+					if (cmd === "naia_bridge_sidecar_status") {
+						return {
+							running: true,
+							mode: "embedded",
+							host: "127.0.0.1",
+							port: 49999,
+							pairingCode: "123456",
+							bridgeId: "br_desktop_running_01",
+							error: null,
+						};
+					}
+					if (cmd === "get_adk_path") {
+						return "/tmp/test-adk-desktop-status";
+					}
+					if (cmd === "naia_bridge_get_config") {
+						return {
+							workspace_allow: [],
+							allow_exec: false,
+							allow_browser: false,
+						};
+					}
+					return null;
+				});
+
+				const fetchMock = vi.fn(async () =>
+					jsonResponse({ ok: true, adapters: [], models: [] }),
+				) as unknown as typeof fetch;
+
+				render(
+					<LocalBridgeSettingsSection
+						desktopIpc={{ invokeFn }}
+						fetchImpl={fetchMock}
+					/>,
+				);
+
+				const statusEl = await screen.findByTestId(
+					"local-bridge-desktop-status",
+				);
+				expect(statusEl.textContent).toBe(expectedStatus);
+				expect(statusEl.textContent).not.toContain("127.0.0.1");
+				expect(statusEl.textContent).not.toContain("49999");
+			}
+		});
+
+		it("defines all hidden-endpoint bridge UI keys across all 14 locales without 127.0.0.1, WSS, or host/port placeholders", () => {
 			const locales: Record<string, Record<string, string | undefined>> = {
 				ar: arLocale,
 				bn: bnLocale,
@@ -1902,6 +1973,7 @@ describe("LocalBridgeSettingsSection", () => {
 				"localBridge.relayUrlPlaceholder",
 				"localBridge.bridgeUrlPlaceholder",
 				"localBridge.unnamedBridgeDevice",
+				"localBridge.desktopRunning",
 				"localBridge.transportHttp",
 				"localBridge.transportRelay",
 				"localBridge.relayUrl",
@@ -1923,6 +1995,16 @@ describe("LocalBridgeSettingsSection", () => {
 						val,
 						`${localeName}.${key} must not contain WSS`,
 					).not.toMatch(/\bWSS\b/i);
+					if (key === "localBridge.desktopRunning") {
+						expect(
+							val,
+							`${localeName}.${key} must not contain {host}`,
+						).not.toContain("{host}");
+						expect(
+							val,
+							`${localeName}.${key} must not contain {port}`,
+						).not.toContain("{port}");
+					}
 				}
 			}
 		});

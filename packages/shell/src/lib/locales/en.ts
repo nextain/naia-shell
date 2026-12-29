@@ -2466,7 +2466,7 @@ const englishCore = {
 	"localBridge.step1Title": "Step 1 · Start the bridge",
 	"localBridge.desktopStart": "Start built-in bridge & auto-pair",
 	"localBridge.desktopStop": "Stop built-in bridge",
-	"localBridge.desktopRunning": "Built-in bridge running ({host}:{port})",
+	"localBridge.desktopRunning": "Built-in bridge running",
 	"localBridge.desktopRecommendTitle": "Recommended: built-in bridge in the desktop Naia app (auto-pairing)",
 	"localBridge.desktopRecommendBody": "The desktop Naia app ships a built-in bridge with auto-pairing, so you can connect right away without a terminal.",
 	"localBridge.desktopDownload": "Download the desktop app",

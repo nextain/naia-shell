@@ -1859,10 +1859,7 @@ export function LocalBridgeSettingsSection({
 								className="settings-hint"
 								data-testid="local-bridge-desktop-status"
 							>
-								{t("localBridge.desktopRunning", {
-									host: desktopSnapshot.host ?? "127.0.0.1",
-									port: String(desktopSnapshot.port),
-								})}
+								{t("localBridge.desktopRunning")}
 							</div>
 						)}
 					</div>
