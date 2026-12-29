@@ -244,6 +244,8 @@ describe("AccountMasterRegistry sanitization & ordering", () => {
 		expect(sanitizeDeviceName("http://127.0.0.1:3940", "br_fallback")).toBe("br_fallback");
 		expect(sanitizeDeviceName("Office Bearer [REDACTED]", "br_fallback")).toBe("br_fallback");
 		expect(sanitizeDeviceName("Office Bearer secret-tok-123", "br_fallback")).toBe("br_fallback");
+		expect(sanitizeDeviceName("Office Bearer\tsecret-tok-123", "br_fallback")).toBe("br_fallback");
+		expect(sanitizeDeviceName("Office Bearer\nsecret-tok-123", "br_fallback")).toBe("br_fallback");
 		expect(
 			sanitizeLocalUrls([
 				"http://192.168.1.10:31337/v1/health?token=secret",

@@ -114,11 +114,14 @@ export function normalizeBridgePlatform(raw: string | undefined): AccountBridgeP
 
 export function sanitizeDeviceName(raw: string | undefined, fallback: string): string {
 	if (typeof raw !== "string") return fallback;
-	// biome-ignore lint/suspicious/noControlCharactersInRegex: strip ASCII control characters
-	const stripped = raw.replace(/[\x00-\x1f\x7f]/g, "").trim();
+	const normalizedWhitespace = raw.replace(/[\t\r\n]+/g, " ");
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: strip remaining non-printable ASCII control characters
+	const stripped = normalizedWhitespace.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "").trim();
 	if (!stripped) return fallback;
 	if (
+		PRIVATE_KEY_MARKER_RE.test(raw) ||
 		PRIVATE_KEY_MARKER_RE.test(stripped) ||
+		BEARER_TOKEN_RE.test(raw) ||
 		BEARER_TOKEN_RE.test(stripped) ||
 		WINDOWS_ABS_PATH_RE.test(stripped) ||
 		UNIX_SENSITIVE_PATH_RE.test(stripped)

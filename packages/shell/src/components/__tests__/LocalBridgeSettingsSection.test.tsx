@@ -2475,6 +2475,12 @@ describe("LocalBridgeSettingsSection", () => {
 			expect(
 				formatSafeBridgeDisplayName("Office Bearer secret-tok-123", "br_123", "Unnamed"),
 			).toBe("Unnamed");
+			expect(
+				formatSafeBridgeDisplayName("Office Bearer\tsecret-tok-123", "br_123", "Unnamed"),
+			).toBe("Unnamed");
+			expect(
+				formatSafeBridgeDisplayName("Office Bearer\nsecret-tok-123", "br_123", "Unnamed"),
+			).toBe("Unnamed");
 
 			await setLocale("en");
 			const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
