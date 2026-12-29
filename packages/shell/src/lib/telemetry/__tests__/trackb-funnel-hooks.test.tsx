@@ -25,7 +25,8 @@ vi.mock("../funnel-telemetry", () => ({
 	classifyPublishErrorCode: funnelMocks.classify,
 }));
 
-vi.mock("../../web-runtime/web-assets", () => ({
+vi.mock("../../web-runtime/web-assets", async (orig) => ({
+	...(await orig<typeof import("../../web-runtime/web-assets")>()),
 	isWebMode: () => true,
 	getWebBasePath: () => "/app/",
 }));

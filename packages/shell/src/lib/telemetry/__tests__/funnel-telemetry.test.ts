@@ -218,6 +218,44 @@ describe("Track B — funnel telemetry", () => {
 		expect(lastFetchEvents()[0]?.is_authed).toBe(false);
 	});
 
+	it("respects declined usage telemetry consent without burning once-keys", () => {
+		const sendBeaconMock = vi.fn().mockReturnValue(true);
+		Object.defineProperty(navigator, "sendBeacon", {
+			value: sendBeaconMock,
+			configurable: true,
+			writable: true,
+		});
+		localStorage.setItem(
+			"naia-usage-consent-v1",
+			JSON.stringify({ enabled: false, epoch: "declined-test" }),
+		);
+
+		trackFunnelEvent(
+			"funnel_first_prompt_sent",
+			{ input_mode: "text" },
+			{ oncePerSessionKey: "s1", oncePerBrowserKey: "b1" },
+		);
+
+		expect(gtagMock).not.toHaveBeenCalled();
+		expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+		expect(sendBeaconMock).not.toHaveBeenCalled();
+		expect(sessionStorage.getItem("s1")).toBeNull();
+		expect(localStorage.getItem("b1")).toBeNull();
+
+		// Removing declined consent allows the same once-keys to fire
+		localStorage.removeItem("naia-usage-consent-v1");
+		trackFunnelEvent(
+			"funnel_first_prompt_sent",
+			{ input_mode: "text" },
+			{ oncePerSessionKey: "s1", oncePerBrowserKey: "b1" },
+		);
+
+		expect(gtagMock).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
+		expect(sessionStorage.getItem("s1")).toBe("1");
+		expect(localStorage.getItem("b1")).toBe("1");
+	});
+
 	it("never throws when storage, gtag, or fetch is broken", () => {
 		gtagMock.mockImplementation(() => {
 			throw new Error("gtag down");
