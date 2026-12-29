@@ -10,6 +10,23 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "../..");
 const SCRIPT_PATH = join(REPO_ROOT, "scripts/oss-readiness.mjs");
 
+function normalizeRepoSlug(url) {
+  if (typeof url !== "string") return "";
+  const trimmed = url.trim();
+  if (!trimmed) return "";
+  const scpMatch = trimmed.match(/^(?:[^@\s]+@)?([^:/\s]+):([^/\s].*)$/);
+  if (scpMatch && !trimmed.includes("://")) {
+    const host = scpMatch[1].toLowerCase();
+    const pathPart = scpMatch[2].replace(/\/+$/, "").replace(/\.git$/i, "").replace(/^\/+/, "");
+    return `${host}/${pathPart}`.toLowerCase();
+  }
+  return trimmed
+    .replace(/^(?:https?|ssh):\/\/(?:[^@/\s]+@)?/i, "")
+    .replace(/\/+$/, "")
+    .replace(/\.git$/i, "")
+    .toLowerCase();
+}
+
 function runScanner(targetDir) {
   return spawnSync(process.execPath, [SCRIPT_PATH, targetDir], {
     encoding: "utf8",
@@ -52,35 +69,58 @@ describe("scripts/oss-readiness.mjs", () => {
     } catch {
       originUrl = "";
     }
-    if (/nextain\/naia-shell(?:\.git)?$/i.test(originUrl)) {
+    if (normalizeRepoSlug(originUrl) === "github.com/nextain/naia-shell") {
       assert.equal(score, 7, `expected exact 7/7 on canonical nextain/naia-shell origin:\n${res.stdout}`);
     }
     assert.match(res.stdout, /판정:\s*공개 가능\(품질 양호\)/);
   });
 
-  it("achieves exact 7/7 onboarding score on an isolated fixture with canonical origin", () => {
-    withTempGitRepo(
-      {
-        LICENSE: "Apache-2.0\n",
-        "README.md": "# Fixture Repo\n",
-        "CONTRIBUTING.md": "Clone via:\n```sh\ngit clone https://github.com/nextain/naia-shell.git\n```\n",
-        "package.json": JSON.stringify({ name: "fixture", engines: { node: ">=22" } }, null, 2),
-        ".github/workflows/ci.yml": "name: CI\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pnpm test\n",
-        ".env.example": "NAIA_ENV=development\n",
-        "src/index.ts": "export const ready = true;\n",
-      },
-      (dir) => {
-        execFileSync("git", ["remote", "add", "origin", "https://github.com/nextain/naia-shell.git"], {
-          cwd: dir,
-        });
-        const res = runScanner(dir);
-        assert.equal(res.status, 0, `expected exit 0, got ${res.status}:\n${res.stdout}\n${res.stderr}`);
-        assert.match(res.stdout, /하드게이트:\s*PASS/);
-        assert.match(res.stdout, /품질:\s*7\/7/);
-        assert.match(res.stdout, /판정:\s*공개 가능\(품질 양호\)/);
-      },
-    );
-  });
+  for (const tc of [
+    {
+      name: "canonical HTTPS origin",
+      originUrl: "https://github.com/nextain/naia-shell.git",
+      expectedScore: 7,
+    },
+    {
+      name: "canonical SSH origin",
+      originUrl: "git@github.com:nextain/naia-shell.git",
+      expectedScore: 7,
+    },
+    {
+      name: "fork HTTPS origin",
+      originUrl: "https://github.com/example-fork/naia-shell.git",
+      expectedScore: 6,
+    },
+    {
+      name: "lookalike owner suffix fork HTTPS origin",
+      originUrl: "https://github.com/example-nextain/naia-shell.git",
+      expectedScore: 6,
+    },
+  ]) {
+    it(`scores ${tc.expectedScore}/7 on an isolated fixture with ${tc.name} (${tc.originUrl})`, () => {
+      withTempGitRepo(
+        {
+          LICENSE: "Apache-2.0\n",
+          "README.md": "# Fixture Repo\n",
+          "CONTRIBUTING.md": "Clone via:\n```sh\ngit clone https://github.com/nextain/naia-shell.git\n```\n",
+          "package.json": JSON.stringify({ name: "fixture", engines: { node: ">=22" } }, null, 2),
+          ".github/workflows/ci.yml": "name: CI\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pnpm test\n",
+          ".env.example": "NAIA_ENV=development\n",
+          "src/index.ts": "export const ready = true;\n",
+        },
+        (dir) => {
+          execFileSync("git", ["remote", "add", "origin", tc.originUrl], {
+            cwd: dir,
+          });
+          const res = runScanner(dir);
+          assert.equal(res.status, 0, `expected exit 0, got ${res.status}:\n${res.stdout}\n${res.stderr}`);
+          assert.match(res.stdout, /하드게이트:\s*PASS/);
+          assert.match(res.stdout, new RegExp(`품질:\\s*${tc.expectedScore}\\/7`));
+          assert.match(res.stdout, /판정:\s*공개 가능\(품질 양호\)/);
+        },
+      );
+    });
+  }
 
   describe("adversarial negative leak cases (must FAIL with exit 1 even inside test files)", () => {
     const leakCases = [

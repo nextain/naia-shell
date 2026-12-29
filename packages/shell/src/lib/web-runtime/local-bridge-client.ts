@@ -4197,11 +4197,40 @@ function escapeDisplayRegExp(value: string): string {
 	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+const MAX_SAFE_BRIDGE_DISPLAY_NAME_LEN = 128;
+
+const DISPLAY_SECRET_STRING_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+	[/\b(cookie|set-cookie)\s*:\s*[^\r\n]*/gi, "$1: [REDACTED]"],
+	[/\b(x-naia-[\w-]+)\s*:\s*[^\s,'";]+/gi, "$1: [REDACTED]"],
+	[/\b(authorization)\s*:(?!\s*Bearer\s)\s*[^\r\n,;'"]+/gi, "$1: [REDACTED]"],
+	[/\bnaia_ctrl=[^\s;,"']+/gi, "naia_ctrl=[REDACTED]"],
+	[
+		/\b(bootstrapCode|bootstrap_code|naia_ctrl|controlToken|token|secret|password|passwd|api[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?id|credential|x-naia-[\w-]+)(\s*[=:]\s*)(?:\[REDACTED\]|[^\s&,;)\]])+/gi,
+		"$1$2[REDACTED]",
+	],
+	[/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]"],
+	[/\b(?:sk|pk|rk)-(?:live|test|ant|proj)?[-_A-Za-z0-9]{10,}/g, "[REDACTED_KEY]"],
+	[
+		/\b(?:AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|naia_[A-Za-z0-9_-]{12,}|nat_[A-Za-z0-9_-]{12,})\b/g,
+		"[REDACTED_KEY]",
+	],
+];
+
+function redactDisplaySecretString(input: string): string {
+	let result = input;
+	for (const [pattern, replacement] of DISPLAY_SECRET_STRING_PATTERNS) {
+		result = result.replace(pattern, replacement);
+	}
+	return result;
+}
+
 /**
  * Centralized display-name sanitizer for Bridge device labels across UI lists.
- * Strips credential-like tokens, raw endpoint URLs, IPv6/IPv4/loopback/host:port
- * literals, standalone or label-attached ports, embedded `br_...` tokens, and
- * exact bridge/token identifiers.
+ * Mirrors packages/naia-bridge/src/display-name-sanitizer.ts identically:
+ * strips credential-like tokens, raw endpoint URLs (including bracketed IPv6
+ * and ssh://), IPv6/IPv4/loopback/host:port literals, standalone or attached
+ * ports, mid-string OS paths, embedded/concatenated `br_...` tokens, and exact
+ * bridge/token identifiers, and redacts secret assignments & token prefixes.
  */
 export function formatSafeBridgeDisplayName(
 	deviceName: string | null | undefined,
@@ -4235,7 +4264,10 @@ export function formatSafeBridgeDisplayName(
 	}
 	const escapedId = trimmedId ? escapeDisplayRegExp(trimmedId) : "";
 	let cleaned = stripped
-		.replace(/\b(?:https?|wss?):\/\/[^\s)\]]+/gi, " ")
+		.replace(
+			/\b[a-z][a-z0-9+.-]{1,15}:\/\/(?:\[[0-9a-fA-F:]+\](?::\d{1,5})?[^\s)\]]*|[^\s)\]]+)/gi,
+			" ",
+		)
 		.replace(/\[[0-9a-fA-F]*:[0-9a-fA-F:]+\](?::\d{1,5})?/g, " ")
 		.replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b/g, " ")
 		.replace(/\blocalhost(?::\d{1,5})?\b/gi, " ")
@@ -4243,24 +4275,30 @@ export function formatSafeBridgeDisplayName(
 			/\b[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+:\d{1,5}\b/gi,
 			" ",
 		)
-		.replace(/(?<!\d):\d{2,5}\b/g, " ")
+		.replace(/(?<!:):\d{1,5}\b/g, "")
+		.replace(
+			/(?:^|(?<=[\s([{"'=,]))(?:[a-zA-Z]:[\\/][^\s)\]"']+|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/[^\s)\]"']+)/gi,
+			" ",
+		);
+	cleaned = redactDisplaySecretString(cleaned);
+	cleaned = cleaned
 		.replace(/\(\s*br_[A-Za-z0-9_-]+\s*\)/gi, " ")
 		.replace(/\[\s*br_[A-Za-z0-9_-]+\s*\]/gi, " ");
 	if (escapedId) {
 		cleaned = cleaned
 			.replace(new RegExp(`\\(\\s*${escapedId}\\s*\\)`, "gi"), " ")
 			.replace(new RegExp(`\\[\\s*${escapedId}\\s*\\]`, "gi"), " ");
+		cleaned =
+			trimmedId.length >= 4
+				? cleaned.replace(new RegExp(escapedId, "gi"), " ")
+				: cleaned.replace(
+						new RegExp(`(?<![A-Za-z0-9])${escapedId}(?![A-Za-z0-9])`, "gi"),
+						" ",
+					);
 	}
-	cleaned = cleaned.replace(
-		/(?<![A-Za-z0-9])br_[A-Za-z0-9_-]+(?![A-Za-z0-9_-])/gi,
-		" ",
-	);
-	if (escapedId) {
-		cleaned = cleaned.replace(
-			new RegExp(`(?<![A-Za-z0-9])${escapedId}(?![A-Za-z0-9])`, "gi"),
-			" ",
-		);
-	}
+	cleaned = cleaned
+		.replace(/br_[A-Za-z0-9_-]{6,}/gi, " ")
+		.replace(/(?<![A-Za-z0-9])br_[A-Za-z0-9_-]+(?![A-Za-z0-9_-])/gi, " ");
 	cleaned = cleaned
 		.replace(/\(\s*[\s\-–—:|/·,_.;!?]*\)/g, " ")
 		.replace(/\[\s*[\s\-–—:|/·,_.;!?]*\]/g, " ")
@@ -4273,7 +4311,7 @@ export function formatSafeBridgeDisplayName(
 	) {
 		return unnamedLabel;
 	}
-	return cleaned;
+	return cleaned.slice(0, MAX_SAFE_BRIDGE_DISPLAY_NAME_LEN);
 }
 
 export type { LocalBridgeHashDiscovery } from "./local-bridge-hash";

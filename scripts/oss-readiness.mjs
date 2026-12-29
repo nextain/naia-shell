@@ -341,7 +341,24 @@ const remote = sh("git remote get-url origin").trim();
 const contribPath = has("CONTRIBUTING.md") ? "CONTRIBUTING.md" : has(".github/CONTRIBUTING.md") ? ".github/CONTRIBUTING.md" : null;
 const contrib = contribPath ? readFileSync(join(repo, contribPath), "utf8") : "";
 const cloneUrl = (contrib.match(/git clone\s+(\S+)/) || [])[1];
-const remoteSlug = remote.replace(/\.git$/, "").replace(/^https?:\/\//, "");
+function normalizeRepoSlug(url) {
+  if (typeof url !== "string") return "";
+  const trimmed = url.trim();
+  if (!trimmed) return "";
+  const scpMatch = trimmed.match(/^(?:[^@\s]+@)?([^:/\s]+):([^/\s].*)$/);
+  if (scpMatch && !trimmed.includes("://")) {
+    const host = scpMatch[1].toLowerCase();
+    const pathPart = scpMatch[2].replace(/\/+$/, "").replace(/\.git$/i, "").replace(/^\/+/, "");
+    return `${host}/${pathPart}`.toLowerCase();
+  }
+  return trimmed
+    .replace(/^(?:https?|ssh):\/\/(?:[^@/\s]+@)?/i, "")
+    .replace(/\/+$/, "")
+    .replace(/\.git$/i, "")
+    .toLowerCase();
+}
+const remoteSlug = normalizeRepoSlug(remote);
+const cloneSlug = normalizeRepoSlug(cloneUrl);
 const checklist = [
   ["LICENSE 존재", has("LICENSE") || has("LICENSE.md")],
   ["README 존재", has("README.md")],
@@ -349,7 +366,7 @@ const checklist = [
   ["전제조건 고정(engines/.nvmrc/toolchain)", !!(pkg?.engines || has(".nvmrc") || has(".node-version") || has("rust-toolchain.toml"))],
   ["CI가 테스트 실행", /(pnpm (run )?test|vitest|npm test|cargo test|playwright test)\b/.test(wfBody)],
   [".env.example 존재", has(".env.example") || has(".env.sample")],
-  ["clone URL = remote 일치", !cloneUrl || (remoteSlug && cloneUrl.replace(/\.git$/, "").includes(remoteSlug))],
+  ["clone URL = remote 일치", !cloneUrl || (Boolean(remoteSlug) && remoteSlug === cloneSlug)],
 ];
 
 const hard = {

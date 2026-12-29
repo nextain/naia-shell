@@ -315,4 +315,85 @@ describe("PairingStore [H3]", () => {
 		expect(perRecordStore.pairedCount()).toBe(0);
 		expect(perRecordStore.verifyToken(token).valid).toBe(false);
 	});
+
+	it("sanitizes paired deviceName identically to display-name sanitizer in exchangeCode, load, and listDevices()", async () => {
+		const now = 1_700_000_000_000;
+		const store = await PairingStore.create({
+			stateDir,
+			now: () => now,
+			rateLimitMaxPerIp: 100,
+		});
+
+		const vectors: ReadonlyArray<readonly [string, string | undefined]> = [
+			["Office token=demo-value", "Office token=[REDACTED]"],
+			["Office password=s3cr3t", "Office password=[REDACTED]"],
+			["Office api_key=abc12345", "Office api_key=[REDACTED]"],
+			["Office cookie: sid=1", "Office cookie: [REDACTED]"],
+			["Office x-naia-sig: deadbeef", "Office x-naia-sig: [REDACTED]"],
+			["Office AIzaSyA12345678901234567890", "Office [REDACTED_KEY]"],
+			["Office2:3940", "Office2"],
+			["Office :9", "Office"],
+			["Studio ssh://relay.example.test", "Studio"],
+			["Office https://[::1]:3940/v1", "Office"],
+			["Office (https://[::1]:3940/v1)", "Office"],
+			["Office [https://[::1]:3940/v1]", "Office"],
+			["Officebr_abcdefghijklmnop", "Office"],
+			["Office /home/alice/work", "Office"],
+			["Office C:\\Users\\alice\\work", "Office"],
+			["Office Bearer secret-tok-123", undefined],
+		];
+
+		for (let i = 0; i < vectors.length; i++) {
+			const [rawName, expected] = vectors[i];
+			const { code } = store.generateCode();
+			const res = await store.exchangeCode(code, `127.0.0.${i + 1}`, DEFAULT_LEGACY_PAIRING_SCOPES, {
+				deviceName: rawName,
+				platform: "pc",
+			});
+			expect(res.ok).toBe(true);
+			if (!res.ok) continue;
+			const listed = store.listDevices().find((d) => d.tokenId === res.tokenId);
+			expect(listed?.deviceName, `raw=${rawName}`).toBe(expected);
+		}
+
+		// Also verify persisted dirty names in pairings.json are sanitized on reload + listDevices()
+		const persistedDir = path.join(stateDir, "persisted-dirty");
+		await fs.mkdir(persistedDir, { recursive: true });
+		const dummyHash = crypto.createHash("sha512").update("persisted-tok-1", "utf8").digest("hex");
+		await fs.writeFile(
+			path.join(persistedDir, "pairings.json"),
+			JSON.stringify({
+				version: 3,
+				hashAlg: "sha512",
+				tokens: [
+					{
+						tokenId: "tok_dirty_1",
+						tokenHashHex: dummyHash,
+						hashAlg: "sha512",
+						createdAt: now - 1000,
+						expiresAt: now + 60_000,
+						scopes: DEFAULT_LEGACY_PAIRING_SCOPES,
+						deviceName: "Office token=demo-value",
+						platform: "pc",
+					},
+					{
+						tokenId: "tok_dirty_2",
+						tokenHashHex: dummyHash,
+						hashAlg: "sha512",
+						createdAt: now - 1000,
+						expiresAt: now + 60_000,
+						scopes: DEFAULT_LEGACY_PAIRING_SCOPES,
+						deviceName: "Officebr_abcdefghijklmnop",
+						platform: "pc",
+					},
+				],
+			}),
+			{ encoding: "utf8", mode: 0o600 },
+		);
+		const reloaded = await PairingStore.create({ stateDir: persistedDir, now: () => now });
+		expect(reloaded.listDevices().map((d) => [d.tokenId, d.deviceName])).toEqual([
+			["tok_dirty_1", "Office token=[REDACTED]"],
+			["tok_dirty_2", "Office"],
+		]);
+	});
 });

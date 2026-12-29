@@ -1,4 +1,4 @@
-import { redactSecretString } from "./audit-log.js";
+import { sanitizeDisplayName } from "./display-name-sanitizer.js";
 import type {
 	AccountMasterLeaseManager,
 	MasterChangedFrame,
@@ -84,19 +84,8 @@ export interface AccountMasterRegistryOptions {
 	now?: () => number;
 }
 
-const MAX_DEVICE_NAME_LEN = 128;
 const MAX_LOCAL_URLS = 8;
 const MAX_LOCAL_URL_LEN = 256;
-const PRIVATE_KEY_MARKER_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/i;
-const BEARER_TOKEN_RE = /\bBearer\s+\S+/i;
-const API_KEY_TOKEN_RE = /\bsk-[A-Za-z0-9_-]{8,}/;
-const JWT_TOKEN_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/;
-const WINDOWS_ABS_PATH_RE = /^[a-zA-Z]:[\\/]/;
-const UNIX_SENSITIVE_PATH_RE = /^\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\//i;
-
-function escapeRegExp(value: string): string {
-	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
 
 export function normalizeBridgePlatform(raw: string | undefined): AccountBridgePlatform {
 	if (typeof raw !== "string") return "unknown";
@@ -123,65 +112,7 @@ export function sanitizeDeviceName(
 	fallback: string,
 	identifier?: string,
 ): string {
-	if (typeof raw !== "string") return fallback;
-	const normalizedWhitespace = raw.replace(/[\t\r\n]+/g, " ");
-	// biome-ignore lint/suspicious/noControlCharactersInRegex: strip remaining non-printable ASCII control characters
-	const stripped = normalizedWhitespace.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "").trim();
-	if (!stripped) return fallback;
-	if (
-		PRIVATE_KEY_MARKER_RE.test(raw) ||
-		PRIVATE_KEY_MARKER_RE.test(stripped) ||
-		BEARER_TOKEN_RE.test(raw) ||
-		BEARER_TOKEN_RE.test(stripped) ||
-		API_KEY_TOKEN_RE.test(raw) ||
-		API_KEY_TOKEN_RE.test(stripped) ||
-		JWT_TOKEN_RE.test(raw) ||
-		JWT_TOKEN_RE.test(stripped) ||
-		WINDOWS_ABS_PATH_RE.test(stripped) ||
-		UNIX_SENSITIVE_PATH_RE.test(stripped)
-	) {
-		return fallback;
-	}
-	const trimmedId = (identifier ?? "").trim();
-	if (trimmedId && stripped.toLowerCase() === trimmedId.toLowerCase()) {
-		return fallback;
-	}
-	const escapedId = trimmedId ? escapeRegExp(trimmedId) : "";
-	let redacted = redactSecretString(stripped);
-	redacted = redacted
-		.replace(/\b(?:https?|wss?):\/\/[^\s)\]]+/gi, " ")
-		.replace(/\[[0-9a-fA-F]*:[0-9a-fA-F:]+\](?::\d{1,5})?/g, " ")
-		.replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b/g, " ")
-		.replace(/\blocalhost(?::\d{1,5})?\b/gi, " ")
-		.replace(
-			/\b[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+:\d{1,5}\b/gi,
-			" ",
-		)
-		.replace(/(?<!\d):\d{2,5}\b/g, " ")
-		.replace(/\(\s*br_[A-Za-z0-9_-]+\s*\)/gi, " ")
-		.replace(/\[\s*br_[A-Za-z0-9_-]+\s*\]/gi, " ");
-	if (escapedId) {
-		redacted = redacted
-			.replace(new RegExp(`\\(\\s*${escapedId}\\s*\\)`, "gi"), " ")
-			.replace(new RegExp(`\\[\\s*${escapedId}\\s*\\]`, "gi"), " ");
-	}
-	redacted = redacted.replace(/(?<![A-Za-z0-9])br_[A-Za-z0-9_-]+(?![A-Za-z0-9_-])/gi, " ");
-	if (escapedId) {
-		redacted = redacted.replace(
-			new RegExp(`(?<![A-Za-z0-9])${escapedId}(?![A-Za-z0-9])`, "gi"),
-			" ",
-		);
-	}
-	redacted = redacted
-		.replace(/\(\s*[\s\-–—:|/·,_.;!?]*\)/g, " ")
-		.replace(/\[\s*[\s\-–—:|/·,_.;!?]*\]/g, " ")
-		.replace(/\s{2,}/g, " ")
-		.replace(/^[\s\-–—:|/·,_.;!?]+|[\s\-–—:|/·,_.;!?]+$/g, "")
-		.trim();
-	if (!redacted || (trimmedId && redacted.toLowerCase() === trimmedId.toLowerCase())) {
-		return fallback;
-	}
-	return redacted.slice(0, MAX_DEVICE_NAME_LEN);
+	return sanitizeDisplayName(raw, fallback, identifier);
 }
 
 export function sanitizeLocalUrls(raw: unknown): string[] | undefined {

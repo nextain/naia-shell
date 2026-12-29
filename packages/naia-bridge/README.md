@@ -53,7 +53,7 @@ is separated across three boundaries:
   bound to a Naia account for multi-PC auto-discovery, the daemon persists the
   account binding credential in `account-binding.json` under its state directory
   with restrictive file permissions (`0600` on POSIX). Remove it at any time via
-  POST /v1/account/unbind or by deleting `account-binding.json` and restarting the
+  `POST /v1/account/unbind` or by deleting `account-binding.json` and restarting the
   daemon.
 
 For multi-PC setups on the same Naia account, additional PCs join in `standby`
@@ -66,8 +66,8 @@ Useful flags:
 - `--workspace-allow <dir>` (repeatable): workspace roots the bridge may serve.
 - `--allow-exec`: opt in to `POST /v1/exec` (local terminal, off by default).
 - `--allow-browser`: opt in to `/v1/browser/*` (local CDP control, off by default).
-- `--state-dir <dir>`: daemon state (default: platform app-data dir).
-- `--relay-url <url>`: custom outbound encrypted `wss://` relay endpoint (outbound encrypted relay is enabled by default).
+- `--state-dir <dir>`: daemon state directory (default: `$XDG_STATE_HOME/naia-bridge` or `~/.local/state/naia-bridge`; uses `naia-bridge-dev` when `--dev` is passed).
+- `--relay-url <url>`: custom outbound encrypted `wss://` relay endpoint (non-interactive CLI startup enables the outbound encrypted relay by default — disable with `--no-relay` — whereas the first-run interactive setup wizard prompts `Enable relay? [y/N]`, off by default until confirmed).
 - `--no-relay`: disable the outbound encrypted relay and serve over local-only loopback HTTP.
 
 See `naia-bridge --help` for the full flag list.

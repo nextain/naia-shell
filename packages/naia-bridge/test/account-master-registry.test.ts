@@ -252,6 +252,36 @@ describe("AccountMasterRegistry sanitization & ordering", () => {
 		expect(sanitizeDeviceName("Office Bearer secret-tok-123", "br_fallback")).toBe("br_fallback");
 		expect(sanitizeDeviceName("Office Bearer\tsecret-tok-123", "br_fallback")).toBe("br_fallback");
 		expect(sanitizeDeviceName("Office Bearer\nsecret-tok-123", "br_fallback")).toBe("br_fallback");
+		expect(sanitizeDeviceName("Office token=demo-value", "br_fallback")).toBe(
+			"Office token=[REDACTED]",
+		);
+		expect(sanitizeDeviceName("Office password=s3cr3t", "br_fallback")).toBe(
+			"Office password=[REDACTED]",
+		);
+		expect(sanitizeDeviceName("Office api_key=abc12345", "br_fallback")).toBe(
+			"Office api_key=[REDACTED]",
+		);
+		expect(sanitizeDeviceName("Office cookie: sid=1", "br_fallback")).toBe(
+			"Office cookie: [REDACTED]",
+		);
+		expect(sanitizeDeviceName("Office x-naia-sig: deadbeef", "br_fallback")).toBe(
+			"Office x-naia-sig: [REDACTED]",
+		);
+		expect(sanitizeDeviceName("Office AIzaSyA12345678901234567890", "br_fallback")).toBe(
+			"Office [REDACTED_KEY]",
+		);
+		expect(sanitizeDeviceName("Office2:3940", "br_fallback")).toBe("Office2");
+		expect(sanitizeDeviceName("Office :9", "br_fallback")).toBe("Office");
+		expect(sanitizeDeviceName("Studio ssh://relay.example.test", "br_fallback")).toBe("Studio");
+		expect(sanitizeDeviceName("Office https://[::1]:3940/v1", "br_fallback")).toBe("Office");
+		expect(sanitizeDeviceName("Office (https://[::1]:3940/v1)", "br_fallback")).toBe("Office");
+		expect(sanitizeDeviceName("Office [https://[::1]:3940/v1]", "br_fallback")).toBe("Office");
+		expect(
+			sanitizeDeviceName("Officebr_abcdefghijklmnop", "br_fallback", "br_abcdefghijklmnop"),
+		).toBe("Office");
+		expect(sanitizeDeviceName("Officebr_abcdefghijklmnop", "br_fallback")).toBe("Office");
+		expect(sanitizeDeviceName("Office /home/alice/work", "br_fallback")).toBe("Office");
+		expect(sanitizeDeviceName("Office C:\\Users\\alice\\work", "br_fallback")).toBe("Office");
 		expect(
 			sanitizeLocalUrls([
 				"http://192.168.1.10:31337/v1/health?token=secret",

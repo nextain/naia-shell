@@ -2534,6 +2534,54 @@ describe("LocalBridgeSettingsSection", () => {
 			expect(
 				formatSafeBridgeDisplayName("/etc/passwd", "br_123", "Unnamed"),
 			).toBe("Unnamed");
+			expect(
+				formatSafeBridgeDisplayName("Office token=demo-value", "br_123", "Unnamed"),
+			).toBe("Office token=[REDACTED]");
+			expect(
+				formatSafeBridgeDisplayName("Office password=s3cr3t", "br_123", "Unnamed"),
+			).toBe("Office password=[REDACTED]");
+			expect(
+				formatSafeBridgeDisplayName("Office api_key=abc12345", "br_123", "Unnamed"),
+			).toBe("Office api_key=[REDACTED]");
+			expect(
+				formatSafeBridgeDisplayName("Office cookie: sid=1", "br_123", "Unnamed"),
+			).toBe("Office cookie: [REDACTED]");
+			expect(
+				formatSafeBridgeDisplayName("Office x-naia-sig: deadbeef", "br_123", "Unnamed"),
+			).toBe("Office x-naia-sig: [REDACTED]");
+			expect(
+				formatSafeBridgeDisplayName("Office AIzaSyA12345678901234567890", "br_123", "Unnamed"),
+			).toBe("Office [REDACTED_KEY]");
+			expect(
+				formatSafeBridgeDisplayName("Office2:3940", "br_123", "Unnamed"),
+			).toBe("Office2");
+			expect(
+				formatSafeBridgeDisplayName("Office :9", "br_123", "Unnamed"),
+			).toBe("Office");
+			expect(
+				formatSafeBridgeDisplayName("Studio ssh://relay.example.test", "br_123", "Unnamed"),
+			).toBe("Studio");
+			expect(
+				formatSafeBridgeDisplayName("Office https://[::1]:3940/v1", "br_123", "Unnamed"),
+			).toBe("Office");
+			expect(
+				formatSafeBridgeDisplayName("Office (https://[::1]:3940/v1)", "br_123", "Unnamed"),
+			).toBe("Office");
+			expect(
+				formatSafeBridgeDisplayName("Office [https://[::1]:3940/v1]", "br_123", "Unnamed"),
+			).toBe("Office");
+			expect(
+				formatSafeBridgeDisplayName("Officebr_abcdefghijklmnop", "br_abcdefghijklmnop", "Unnamed"),
+			).toBe("Office");
+			expect(
+				formatSafeBridgeDisplayName("Officebr_abcdefghijklmnop", "br_other", "Unnamed"),
+			).toBe("Office");
+			expect(
+				formatSafeBridgeDisplayName("Office /home/alice/work", "br_123", "Unnamed"),
+			).toBe("Office");
+			expect(
+				formatSafeBridgeDisplayName("Office C:\\Users\\alice\\work", "br_123", "Unnamed"),
+			).toBe("Office");
 
 			await setLocale("en");
 			const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -2625,6 +2673,118 @@ describe("LocalBridgeSettingsSection", () => {
 								online: true,
 								relayUrl: "wss://api.naia.land/relay",
 							},
+							{
+								bridgeId: "br_r4_token",
+								deviceName: "Office token=demo-value",
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r4_password",
+								deviceName: "Office password=s3cr3t",
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r4_apikey",
+								deviceName: "Office api_key=abc12345",
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r4_cookie",
+								deviceName: "Office cookie: sid=1",
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r4_xnaia",
+								deviceName: "Office x-naia-sig: deadbeef",
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r4_aiza",
+								deviceName: "Office AIzaSyA12345678901234567890",
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r4_numport",
+								deviceName: "Office2:3940",
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r4_oneport",
+								deviceName: "Office :9",
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r4_ssh",
+								deviceName: "Studio ssh://relay.example.test",
+								platform: "macos",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r4_ipv6url",
+								deviceName: "Office https://[::1]:3940/v1",
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r4_ipv6url_paren",
+								deviceName: "Office (https://[::1]:3940/v1)",
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_abcdefghijklmnop",
+								deviceName: "Officebr_abcdefghijklmnop",
+								platform: "windows",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r4_unixpath",
+								deviceName: "Office /home/alice/work",
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r4_winpath",
+								deviceName: "Office C:\\Users\\alice\\work",
+								platform: "windows",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
 						],
 					});
 				}
@@ -2688,6 +2848,33 @@ describe("LocalBridgeSettingsSection", () => {
 			);
 			expect(panelBearerItem.textContent).not.toContain("Bearer");
 			expect(panelBearerItem.textContent).not.toContain("[REDACTED]");
+
+			for (const [id, expected, forbidden] of [
+				["br_r4_token", "Office token=[REDACTED]", "demo-value"],
+				["br_r4_password", "Office password=[REDACTED]", "s3cr3t"],
+				["br_r4_apikey", "Office api_key=[REDACTED]", "abc12345"],
+				["br_r4_cookie", "Office cookie: [REDACTED]", "sid=1"],
+				["br_r4_xnaia", "Office x-naia-sig: [REDACTED]", "deadbeef"],
+				["br_r4_aiza", "Office [REDACTED_KEY]", "AIzaSyA"],
+				["br_r4_numport", "Office2", ":3940"],
+				["br_r4_oneport", "Office", ":9"],
+				["br_r4_ssh", "Studio", "ssh://"],
+				["br_r4_ipv6url", "Office", "[::1]"],
+				["br_r4_ipv6url_paren", "Office", "https://"],
+				["br_abcdefghijklmnop", "Office", "br_abcdefghijklmnop"],
+				["br_r4_unixpath", "Office", "/home/alice"],
+				["br_r4_winpath", "Office", "Users\\alice"],
+			] as const) {
+				const acctItem = await screen.findByTestId(`account-bridge-item-${id}`);
+				expect(acctItem.textContent, `acct:${id}`).toContain(expected);
+				expect(acctItem.textContent, `acct:${id}`).not.toContain(forbidden);
+
+				const panelItem = await screen.findByTestId(
+					`master-account-bridge-${id}`,
+				);
+				expect(panelItem.textContent, `panel:${id}`).toContain(expected);
+				expect(panelItem.textContent, `panel:${id}`).not.toContain(forbidden);
+			}
 
 			// Also verify paired-devices list in MasterBridgeSyncPanel
 			const store = new Map<string, string>();
@@ -2779,6 +2966,104 @@ describe("LocalBridgeSettingsSection", () => {
 										lastSeenAt: "2026-12-29T10:00:00.000Z",
 										revoked: false,
 									},
+									{
+										tokenId: "tok_r4_token",
+										deviceName: "Office token=demo-value",
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r4_password",
+										deviceName: "Office password=s3cr3t",
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r4_apikey",
+										deviceName: "Office api_key=abc12345",
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r4_cookie",
+										deviceName: "Office cookie: sid=1",
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r4_xnaia",
+										deviceName: "Office x-naia-sig: deadbeef",
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r4_aiza",
+										deviceName: "Office AIzaSyA12345678901234567890",
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r4_numport",
+										deviceName: "Office2:3940",
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r4_oneport",
+										deviceName: "Office :9",
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r4_ssh",
+										deviceName: "Studio ssh://relay.example.test",
+										platform: "macos",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r4_ipv6url",
+										deviceName: "Office https://[::1]:3940/v1",
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r4_ipv6url_paren",
+										deviceName: "Office (https://[::1]:3940/v1)",
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r4_attached_br",
+										deviceName: "Officebr_abcdefghijklmnop",
+										platform: "windows",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r4_unixpath",
+										deviceName: "Office /home/alice/work",
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r4_winpath",
+										deviceName: "Office C:\\Users\\alice\\work",
+										platform: "windows",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
 								],
 							},
 						};
@@ -2850,6 +3135,31 @@ describe("LocalBridgeSettingsSection", () => {
 			);
 			expect(pairedBearer.textContent).not.toContain("Bearer");
 			expect(pairedBearer.textContent).not.toContain("[REDACTED]");
+
+			for (const [tokId, expected, forbidden] of [
+				["tok_r4_token", "Office token=[REDACTED]", "demo-value"],
+				["tok_r4_password", "Office password=[REDACTED]", "s3cr3t"],
+				["tok_r4_apikey", "Office api_key=[REDACTED]", "abc12345"],
+				["tok_r4_cookie", "Office cookie: [REDACTED]", "sid=1"],
+				["tok_r4_xnaia", "Office x-naia-sig: [REDACTED]", "deadbeef"],
+				["tok_r4_aiza", "Office [REDACTED_KEY]", "AIzaSyA"],
+				["tok_r4_numport", "Office2", ":3940"],
+				["tok_r4_oneport", "Office", ":9"],
+				["tok_r4_ssh", "Studio", "ssh://"],
+				["tok_r4_ipv6url", "Office", "[::1]"],
+				["tok_r4_ipv6url_paren", "Office", "https://"],
+				["tok_r4_attached_br", "Office", "br_abcdefghijklmnop"],
+				["tok_r4_unixpath", "Office", "/home/alice"],
+				["tok_r4_winpath", "Office", "Users\\alice"],
+			] as const) {
+				const pairedRow = await screen.findByTestId(
+					`master-sync-device-${tokId}`,
+				);
+				expect(pairedRow.textContent, `paired:${tokId}`).toContain(expected);
+				expect(pairedRow.textContent, `paired:${tokId}`).not.toContain(
+					forbidden,
+				);
+			}
 		});
 
 		it("omits raw {url} placeholder from localBridge.networkErrorDetail across all 14 locales", async () => {

@@ -14,6 +14,12 @@ export {
 	validateAccountToken,
 } from "./account-binding.js";
 export {
+	MAX_DISPLAY_NAME_LEN,
+	redactDisplaySecretString,
+	sanitizeDisplayName,
+	sanitizeOptionalDisplayName,
+} from "./display-name-sanitizer.js";
+export {
 	AccountMasterRegistry,
 	type AccountBridgePlatform,
 	type AccountBridgeRecord,

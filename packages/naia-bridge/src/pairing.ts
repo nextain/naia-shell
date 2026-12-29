@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { sanitizeOptionalDisplayName } from "./display-name-sanitizer.js";
 import { ALL_PAIRING_SCOPES, DEFAULT_LEGACY_PAIRING_SCOPES, type PairingTokenScope } from "./shell-tools-contract.js";
 
 export function hasPairingScope(scopes: readonly PairingTokenScope[] | undefined, requiredScope: PairingTokenScope): boolean {
@@ -67,11 +68,8 @@ export interface PairedDeviceInfo {
 
 const PAIRING_DEVICE_PLATFORMS = new Set<PairingDevicePlatform>(["pc", "mobile", "web"]);
 
-function sanitizeDeviceName(value: unknown): string | undefined {
-	if (typeof value !== "string") return undefined;
-	const trimmed = value.trim();
-	if (trimmed.length === 0) return undefined;
-	return trimmed.length > 128 ? trimmed.slice(0, 128) : trimmed;
+function sanitizeDeviceName(value: unknown, identifier?: string): string | undefined {
+	return sanitizeOptionalDisplayName(value, identifier);
 }
 
 function sanitizeDevicePlatform(value: unknown): PairingDevicePlatform | undefined {
@@ -205,7 +203,7 @@ export class PairingStore {
 						typeof item.expiresAt === "number" &&
 						item.expiresAt > now
 					) {
-						const deviceName = sanitizeDeviceName(item.deviceName);
+						const deviceName = sanitizeDeviceName(item.deviceName, item.tokenId);
 						const platform = sanitizeDevicePlatform(item.platform);
 						const lastSeenAt =
 							typeof item.lastSeenAt === "number" && Number.isFinite(item.lastSeenAt)
@@ -350,7 +348,7 @@ export class PairingStore {
 		const tokenHashHex = hashBuffer(token, DEFAULT_PAIRING_HASH_ALG).toString("hex");
 		const expiresAt = now + this.tokenTtlMs;
 
-		const deviceName = sanitizeDeviceName(metadata?.deviceName);
+		const deviceName = sanitizeDeviceName(metadata?.deviceName, tokenId);
 		const platform = sanitizeDevicePlatform(metadata?.platform);
 
 		this.pruneExpiredTokens();
@@ -388,7 +386,7 @@ export class PairingStore {
 		const tokenHashHex = hashBuffer(token, DEFAULT_PAIRING_HASH_ALG).toString("hex");
 		const expiresAt = now + this.tokenTtlMs;
 
-		const deviceName = sanitizeDeviceName(metadata?.deviceName) ?? "Account Device";
+		const deviceName = sanitizeDeviceName(metadata?.deviceName, tokenId) ?? "Account Device";
 		const platform = sanitizeDevicePlatform(metadata?.platform);
 
 		this.pruneExpiredTokens();
@@ -504,15 +502,18 @@ export class PairingStore {
 
 	listDevices(): PairedDeviceInfo[] {
 		this.pruneExpiredTokens();
-		return this.tokens.map(({ tokenId, createdAt, expiresAt, scopes, deviceName, platform, lastSeenAt }) => ({
-			tokenId,
-			createdAt,
-			expiresAt,
-			...(scopes ? { scopes: [...scopes] } : {}),
-			...(deviceName ? { deviceName } : {}),
-			...(platform ? { platform } : {}),
-			...(lastSeenAt !== undefined ? { lastSeenAt } : {}),
-		}));
+		return this.tokens.map(({ tokenId, createdAt, expiresAt, scopes, deviceName, platform, lastSeenAt }) => {
+			const safeDeviceName = sanitizeDeviceName(deviceName, tokenId);
+			return {
+				tokenId,
+				createdAt,
+				expiresAt,
+				...(scopes ? { scopes: [...scopes] } : {}),
+				...(safeDeviceName ? { deviceName: safeDeviceName } : {}),
+				...(platform ? { platform } : {}),
+				...(lastSeenAt !== undefined ? { lastSeenAt } : {}),
+			};
+		});
 	}
 
 	private async persist(): Promise<void> {
