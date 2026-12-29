@@ -3792,7 +3792,7 @@ describe("SettingsTab — memory tab (#298)", () => {
 	});
 
 	it("never renders retired local-voice-toggle or invokes install_voxcpm2_runtime / start_voxcpm2", async () => {
-		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
+		localStorage.setItem("naia-adk-path", "D:\\naia-workspace");
 		localStorage.setItem(
 			"naia-config",
 			JSON.stringify({
@@ -4002,7 +4002,7 @@ describe("SettingsTab — memory tab (#298)", () => {
 	});
 
 	it("migrates persisted naia-local-voice config to pulip on Voice tab without invoking retired VoxCPM2 IPC", async () => {
-		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
+		localStorage.setItem("naia-adk-path", "D:\\naia-workspace");
 		localStorage.setItem(
 			"naia-config",
 			JSON.stringify({
@@ -4041,7 +4041,7 @@ describe("SettingsTab — memory tab (#298)", () => {
 	});
 
 	it("does not auto-restore a local provider when voice is disabled", async () => {
-		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
+		localStorage.setItem("naia-adk-path", "D:\\naia-workspace");
 		localStorage.setItem(
 			"naia-config",
 			JSON.stringify({
@@ -4080,7 +4080,7 @@ describe("SettingsTab — memory tab (#298)", () => {
 	});
 
 	it("clears retired localVoiceEnabled and keeps naia-local-bridge migrated to pulip without starting VoxCPM2", async () => {
-		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
+		localStorage.setItem("naia-adk-path", "D:\\naia-workspace");
 		localStorage.setItem(
 			"naia-config",
 			JSON.stringify({
@@ -4273,7 +4273,7 @@ describe("SettingsTab — memory tab (#298)", () => {
 	});
 
 	it("apply Naia defaults fills unset slots non-destructively (FR-SLOT.3)", async () => {
-		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
+		localStorage.setItem("naia-adk-path", "D:\\naia-workspace");
 		localStorage.setItem(
 			"naia-config",
 			JSON.stringify({
@@ -4302,7 +4302,7 @@ describe("SettingsTab — memory tab (#298)", () => {
 		await vi.waitFor(() => {
 			expect(mockInvoke).toHaveBeenCalledWith(
 				"write_naia_config",
-				expect.objectContaining({ adkPath: "D:\\alpha-adk" }),
+				expect.objectContaining({ adkPath: "D:\\naia-workspace" }),
 			);
 		});
 	});

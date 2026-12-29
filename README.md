@@ -177,7 +177,7 @@ npx -y @nextain/naia-mcp
 - Claude Code: runs through Bridge approval cards (PreToolUse) for each action, with no extra OS sandbox. Host Bash actions run after user approval once `--allow-exec` is set.
 - Codex: runs inside the `-s workspace-write` OS sandbox by default. OS process control outside the workspace (for example closing the browser) stays blocked by default.
 - AGY: uses non-interactive `stream-json` execution. External permissions apply only when the user passes `--allow-auto-approve` explicitly.
-- Run mode: a bare `npx @nextain/naia-bridge` run starts in safe read-only mode. Add `--allow-exec` for CLI execution. The workspace defaults to `Documents/Naia`; pass `--workspace-allow <dir>` only for a custom folder.
+- Run mode: a bare `npx @nextain/naia-bridge` run keeps local command execution (`--allow-exec`) and browser CDP control (`--allow-browser`) disabled by default; paired workspace file operations (including writes) are governed by the active workspace scope (default `Documents/Naia`; pass `--workspace-allow <dir>` for custom folders) and approval policies.
 
 `naia-bridge` connects subscription CLIs, local OpenAI-compatible endpoints,
 and SSH relays; `naia-mcp` serves memory and knowledge-base tools to any

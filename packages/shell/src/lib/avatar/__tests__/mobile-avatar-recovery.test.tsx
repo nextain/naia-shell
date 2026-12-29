@@ -13,7 +13,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 	invoke: (...args: unknown[]) => mockInvoke(...args),
 }));
 vi.mock("../../adk-store", () => ({
-	getAdkPath: () => "D:\\alpha-adk",
+	getAdkPath: () => "D:\\naia-workspace",
 	toLocalBlobUrl: (...args: unknown[]) => mockToLocalBlobUrl(...args),
 	readLocalBlob: () => Promise.resolve(new Blob(["nva-bytes"])),
 }));

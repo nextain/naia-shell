@@ -253,7 +253,7 @@ describe("setAdkPath native binding", () => {
 	it("re-syncs a stale config.workspaceRoot to the selected adk path", async () => {
 		localStorage.setItem(
 			"naia-config",
-			JSON.stringify({ workspaceRoot: "D:\\alpha-adk", provider: "nextain" }),
+			JSON.stringify({ workspaceRoot: "D:\\naia-workspace", provider: "nextain" }),
 		);
 
 		await setAdkPath(WIN_ADK);

@@ -31,7 +31,7 @@ import { parseNvaManifest } from "../../lib/nva";
 import type { PrebakedAvatarRenderer } from "../../lib/avatar/prebaked-renderer";
 
 const mockInvoke = vi.hoisted(() => vi.fn());
-const mockGetAdkPath = vi.hoisted(() => vi.fn(() => "D:\\alpha-adk"));
+const mockGetAdkPath = vi.hoisted(() => vi.fn(() => "D:\\naia-workspace"));
 const mockToLocalBlobUrl = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({
 	invoke: (command: string, ...args: unknown[]) =>
@@ -113,7 +113,7 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 		activeManifest = manifest;
 		mockInvoke.mockReset();
 		mockGetAdkPath.mockReset();
-		mockGetAdkPath.mockReturnValue("D:\\alpha-adk");
+		mockGetAdkPath.mockReturnValue("D:\\naia-workspace");
 		mockInvoke.mockImplementation((command: string) =>
 			command === "read_local_binary"
 				? Promise.resolve(activeManifest)

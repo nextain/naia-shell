@@ -11,8 +11,11 @@ to macOS App Sandbox restrictions and connects to a separately user-launched
 `muse`, `gemini`), proxies local LLM runtimes (Ollama, vLLM, llama.cpp,
 LM Studio), supports account-based **one-Master PC auto-discovery** (`standby`
 + explicit Master promotion with `masterEpoch` fencing and outbound encrypted
-`wss://` relay), and exposes opt-in local workspace filesystem (`/v1/fs/*`),
-terminal (`/v1/exec`), and browser CDP (`/v1/browser/*`) APIs to a paired
+`wss://` relay), serves paired workspace filesystem (`/v1/fs/*`, including
+writes within the active workspace scope — default `Documents/Naia` or
+`--workspace-allow <dir>` — governed by approval policies), and exposes opt-in
+terminal (`/v1/exec`, `--allow-exec`, off by default) and browser CDP
+(`/v1/browser/*`, `--allow-browser`, off by default) APIs to a paired
 `naia-shell` over loopback HTTP or relay.
 
 ## Install (Standalone CLI)
@@ -38,9 +41,20 @@ naia-bridge --port 3940 --workspace-allow ~/Naia
 
 On first start the daemon prints a 6-digit pairing code. Connect via the
 built-in **`Naia Bridge`** app or standalone top-level **Settings > `Local Connection`**
-in `naia-shell` (Web App or Native Desktop App). The daemon persists pairing
-token hashes in `pairings.json` under its state directory, while `naia-shell`
-stores the paired browser token in `localStorage`/`sessionStorage`.
+in `naia-shell` (Web App or Native Desktop App). Credential and pairing storage
+is separated across three boundaries:
+
+- **Daemon paired-device hashes (`pairings.json`)**: the daemon persists hashed
+  pairing tokens in `pairings.json` under its state directory.
+- **Browser paired token (`localStorage` / `sessionStorage`)**: `naia-shell`
+  stores the paired client token in browser `localStorage` (or `sessionStorage`
+  when persistence is disabled).
+- **Signed-in account credential persistence (`account-binding.json`)**: when
+  bound to a Naia account for multi-PC auto-discovery, the daemon persists the
+  account binding credential in `account-binding.json` under its state directory
+  with restrictive file permissions (`0600` on POSIX). Remove it at any time via
+  the UI unbind action or by deleting `account-binding.json` and restarting the
+  daemon.
 
 For multi-PC setups on the same Naia account, additional PCs join in `standby`
 mode automatically and can be promoted explicitly (**"Set this PC as Master"**)

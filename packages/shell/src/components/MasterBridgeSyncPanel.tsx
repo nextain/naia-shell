@@ -378,6 +378,9 @@ export function MasterBridgeSyncPanel({
 		useState<AccountMasterSnapshot | null>(() => accountSnapshot ?? null);
 	const [discoveryBusy, setDiscoveryBusy] = useState(false);
 	const [discoveryHint, setDiscoveryHint] = useState<string | null>(null);
+	const [discoveryHintKind, setDiscoveryHintKind] = useState<"alert" | "status">(
+		"status",
+	);
 	const [promotingBridgeId, setPromotingBridgeId] = useState<string | null>(
 		null,
 	);
@@ -462,6 +465,7 @@ export function MasterBridgeSyncPanel({
 					code:
 						err instanceof AccountMasterDiscoveryError ? err.code : "unknown",
 				});
+				setDiscoveryHintKind(isNotFound ? "status" : "alert");
 				setDiscoveryHint(
 					isNotFound
 						? t("masterBridgeSync.accountBridgesEmpty")
@@ -922,6 +926,7 @@ export function MasterBridgeSyncPanel({
 								<p
 									className="naia-b3-helper"
 									data-testid="master-account-discovery-hint"
+									role={discoveryHintKind}
 								>
 									{discoveryHint}
 								</p>
@@ -983,6 +988,7 @@ export function MasterBridgeSyncPanel({
 								<p
 									className="naia-b3-helper"
 									data-testid="master-account-discovery-hint"
+									role={discoveryHintKind}
 								>
 									{discoveryHint}
 								</p>

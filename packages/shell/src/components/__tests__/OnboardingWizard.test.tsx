@@ -478,7 +478,7 @@ describe("OnboardingWizard", () => {
 		const { invoke } = await import("@tauri-apps/api/core");
 		const preview = vi.fn();
 		window.addEventListener("naia-avatar-preview", preview);
-		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
+		localStorage.setItem("naia-adk-path", "D:\\naia-workspace");
 		(invoke as ReturnType<typeof vi.fn>).mockImplementation(
 			(cmd: string, args?: { subdir?: string }) => {
 				if (cmd === "detect_gpu_vram") return Promise.resolve(8);
@@ -543,7 +543,7 @@ describe("OnboardingWizard", () => {
 
 	it("uses a video frame instead of a play glyph for video backgrounds", async () => {
 		const { invoke } = await import("@tauri-apps/api/core");
-		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
+		localStorage.setItem("naia-adk-path", "D:\\naia-workspace");
 		(invoke as ReturnType<typeof vi.fn>).mockImplementation(
 			(cmd: string, args?: { subdir?: string }) => {
 				if (cmd === "list_naia_assets") {
@@ -859,7 +859,7 @@ describe("OnboardingWizard", () => {
 				return Promise.resolve({ balance: 1_000_000 });
 			return defaultInvoke(cmd);
 		});
-		localStorage.setItem("naia-adk-path", "D:\\alpha-adk\\projects\\naia-adk");
+		localStorage.setItem("naia-adk-path", "D:\\naia-workspace\\projects\\naia-adk");
 		renderAtAgentName();
 		await act(async () => {
 			await Promise.resolve();
@@ -935,7 +935,7 @@ describe("OnboardingWizard", () => {
 		expect(config.naiaUserId).toBe("user-1");
 		expect(config.userName).toBe("Alex");
 		expect(config.agentName).toBe("Mochi");
-		expect(config.workspaceRoot).toBe("D:\\alpha-adk\\projects\\naia-adk");
+		expect(config.workspaceRoot).toBe("D:\\naia-workspace\\projects\\naia-adk");
 		expect(config.localGpuTier).toBeUndefined();
 		expect(invoke).toHaveBeenCalledWith(
 			"secure_store_set",
@@ -943,7 +943,7 @@ describe("OnboardingWizard", () => {
 				name: "naiaKey",
 				value: "gw-test-key",
 				expectedStorePath: expect.stringContaining(
-					"D:\\alpha-adk\\projects\\naia-adk",
+					"D:\\naia-workspace\\projects\\naia-adk",
 				),
 			}),
 		);
@@ -1061,7 +1061,7 @@ describe("OnboardingWizard", () => {
 			previewEvents.push((e as CustomEvent).detail);
 		};
 		window.addEventListener("naia-avatar-preview", onPreview);
-		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
+		localStorage.setItem("naia-adk-path", "D:\\naia-workspace");
 		(invoke as ReturnType<typeof vi.fn>).mockImplementation(
 			(cmd: string, args?: { subdir?: string }) => {
 				if (cmd === "detect_gpu_vram") return Promise.resolve(8);
@@ -1100,7 +1100,7 @@ describe("OnboardingWizard", () => {
 		expect(previewEvents.at(-1)).toEqual({
 			provider: "vrm",
 			model: "03-OL_Woman.vrm",
-			modelPath: "D:\\alpha-adk\\naia-settings\\vrm-files\\03-OL_Woman.vrm",
+			modelPath: "D:\\naia-workspace\\naia-settings\\vrm-files\\03-OL_Woman.vrm",
 		});
 
 		// Navigate forward to background, then back to character — VRM must remain selected and not emit NVA
@@ -1132,7 +1132,7 @@ describe("OnboardingWizard", () => {
 		const config = JSON.parse(localStorage.getItem("naia-config") || "{}");
 		expect(config.avatarProvider).toBe("vrm");
 		expect(config.vrmModel).toBe(
-			"D:\\alpha-adk\\naia-settings\\vrm-files\\03-OL_Woman.vrm",
+			"D:\\naia-workspace\\naia-settings\\vrm-files\\03-OL_Woman.vrm",
 		);
 		window.removeEventListener("naia-avatar-preview", onPreview);
 	});

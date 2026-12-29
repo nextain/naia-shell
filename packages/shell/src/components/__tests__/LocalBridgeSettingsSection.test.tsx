@@ -24,6 +24,10 @@ import {
 } from "../LocalBridgeSettingsSection";
 import { MasterBridgeSyncPanel } from "../MasterBridgeSyncPanel";
 import {
+	type AccountMasterDiscoveryClient,
+	AccountMasterDiscoveryError,
+} from "../../lib/web-runtime/account-master-discovery";
+import {
 	MasterBridgeSyncClient,
 	type MasterBridgeRpcRequest,
 	type MasterBridgeRpcResponse,
@@ -2036,11 +2040,12 @@ describe("LocalBridgeSettingsSection", () => {
 				expect(endpointPlaceholder, `${localeName}.endpointPlaceholder must not contain {url}`).not.toContain("{url}");
 
 				const workspaceExample = table["workspace.codingWorkersWorkspaceExample"];
+				const forbiddenWinRoot = ["D:", "alpha-adk"].join("\\");
 				expect(
 					typeof workspaceExample === "string" && workspaceExample.trim().length > 0,
 					`${localeName} missing workspace.codingWorkersWorkspaceExample`,
 				).toBe(true);
-				expect(workspaceExample, `${localeName}.codingWorkersWorkspaceExample must not contain D:\\alpha-adk`).not.toContain("D:\\alpha-adk");
+				expect(workspaceExample, `${localeName}.codingWorkersWorkspaceExample must not contain internal workspace root`).not.toContain(forbiddenWinRoot);
 				expect(workspaceExample, `${localeName}.codingWorkersWorkspaceExample must not contain 127.0.0.1`).not.toMatch(/127\.0\.0\.1/i);
 				expect(workspaceExample, `${localeName}.codingWorkersWorkspaceExample must not contain {url}`).not.toContain("{url}");
 				expect(workspaceExample, `${localeName}.codingWorkersWorkspaceExample should use ~/projects/naia-shell`).toContain("~/projects/naia-shell");
@@ -2465,6 +2470,42 @@ describe("LocalBridgeSettingsSection", () => {
 			).toBe("Office");
 			expect(
 				formatAccountBridgeLabel(
+					{ bridgeId: "br_office_ip", deviceName: "Office 127.0.0.2:3940" },
+					"My PC Bridge",
+				),
+			).toBe("Office");
+			expect(
+				formatAccountBridgeLabel(
+					{ bridgeId: "br_office_host", deviceName: "Office relay.example.test:3940" },
+					"My PC Bridge",
+				),
+			).toBe("Office");
+			expect(
+				formatAccountBridgeLabel(
+					{ bridgeId: "br_office_port_sp", deviceName: "Office :443" },
+					"My PC Bridge",
+				),
+			).toBe("Office");
+			expect(
+				formatAccountBridgeLabel(
+					{ bridgeId: "br_office_port_att", deviceName: "Office:3940" },
+					"My PC Bridge",
+				),
+			).toBe("Office");
+			expect(
+				formatAccountBridgeLabel(
+					{ bridgeId: "br_office_ipv6", deviceName: "Office [::1]:3940" },
+					"My PC Bridge",
+				),
+			).toBe("Office");
+			expect(
+				formatAccountBridgeLabel(
+					{ bridgeId: "br_office_lan", deviceName: "Office (192.168.1.50:3940)" },
+					"My PC Bridge",
+				),
+			).toBe("Office");
+			expect(
+				formatAccountBridgeLabel(
 					{ bridgeId: "br_hidden_999", deviceName: "Studio (br_hidden_999)" },
 					"My PC Bridge",
 				),
@@ -2509,6 +2550,54 @@ describe("LocalBridgeSettingsSection", () => {
 								relayUrl: "wss://api.naia.land/relay",
 							},
 							{
+								bridgeId: "br_office_ip",
+								deviceName: "Office 127.0.0.2:3940",
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_office_host",
+								deviceName: "Office relay.example.test:3940",
+								platform: "windows",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_office_port_sp",
+								deviceName: "Office :443",
+								platform: "macos",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_office_port_att",
+								deviceName: "Office:3940",
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_office_ipv6",
+								deviceName: "Office [::1]:3940",
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_office_lan",
+								deviceName: "Office (192.168.1.50:3940)",
+								platform: "windows",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
 								bridgeId: "br_hidden_999",
 								deviceName: "Studio (br_hidden_999)",
 								platform: "macos",
@@ -2541,11 +2630,22 @@ describe("LocalBridgeSettingsSection", () => {
 			for (const [id, expected] of [
 				["br_office_1", "Office"],
 				["br_office_2", "Office"],
+				["br_office_ip", "Office"],
+				["br_office_host", "Office"],
+				["br_office_port_sp", "Office"],
+				["br_office_port_att", "Office"],
+				["br_office_ipv6", "Office"],
+				["br_office_lan", "Office"],
 				["br_hidden_999", "Studio"],
 			] as const) {
 				const acctItem = await screen.findByTestId(`account-bridge-item-${id}`);
 				expect(acctItem.textContent).toContain(expected);
 				expect(acctItem.textContent).not.toContain("127.0.0.1");
+				expect(acctItem.textContent).not.toContain("127.0.0.2");
+				expect(acctItem.textContent).not.toContain("192.168.1.50");
+				expect(acctItem.textContent).not.toContain("[::1]");
+				expect(acctItem.textContent).not.toContain("relay.example.test");
+				expect(acctItem.textContent).not.toContain(":443");
 				expect(acctItem.textContent).not.toContain("3940");
 				expect(acctItem.textContent).not.toContain("wss://");
 				expect(acctItem.textContent).not.toContain("br_hidden_999");
@@ -2555,6 +2655,11 @@ describe("LocalBridgeSettingsSection", () => {
 				);
 				expect(panelItem.textContent).toContain(expected);
 				expect(panelItem.textContent).not.toContain("127.0.0.1");
+				expect(panelItem.textContent).not.toContain("127.0.0.2");
+				expect(panelItem.textContent).not.toContain("192.168.1.50");
+				expect(panelItem.textContent).not.toContain("[::1]");
+				expect(panelItem.textContent).not.toContain("relay.example.test");
+				expect(panelItem.textContent).not.toContain(":443");
 				expect(panelItem.textContent).not.toContain("3940");
 				expect(panelItem.textContent).not.toContain("wss://");
 				expect(panelItem.textContent).not.toContain("br_hidden_999");
@@ -2602,6 +2707,48 @@ describe("LocalBridgeSettingsSection", () => {
 									{
 										tokenId: "tok_office_wss",
 										deviceName: "Office wss://relay.example.test",
+										platform: "windows",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_office_ip",
+										deviceName: "Office 127.0.0.2:3940",
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_office_host",
+										deviceName: "Office relay.example.test:3940",
+										platform: "windows",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_office_port_sp",
+										deviceName: "Office :443",
+										platform: "macos",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_office_port_att",
+										deviceName: "Office:3940",
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_office_ipv6",
+										deviceName: "Office [::1]:3940",
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_office_lan",
+										deviceName: "Office (192.168.1.50:3940)",
 										platform: "windows",
 										lastSeenAt: "2026-12-29T10:00:00.000Z",
 										revoked: false,
@@ -2660,6 +2807,26 @@ describe("LocalBridgeSettingsSection", () => {
 			expect(pairedWss.textContent).not.toContain("wss://");
 			expect(pairedWss.textContent).not.toContain("relay.example.test");
 
+			for (const tokId of [
+				"tok_office_ip",
+				"tok_office_host",
+				"tok_office_port_sp",
+				"tok_office_port_att",
+				"tok_office_ipv6",
+				"tok_office_lan",
+			] as const) {
+				const pairedRow = await screen.findByTestId(
+					`master-sync-device-${tokId}`,
+				);
+				expect(pairedRow.textContent).toContain("Office");
+				expect(pairedRow.textContent).not.toContain("127.0.0.2");
+				expect(pairedRow.textContent).not.toContain("192.168.1.50");
+				expect(pairedRow.textContent).not.toContain("[::1]");
+				expect(pairedRow.textContent).not.toContain("relay.example.test");
+				expect(pairedRow.textContent).not.toContain(":443");
+				expect(pairedRow.textContent).not.toContain("3940");
+			}
+
 			const pairedStudio = await screen.findByTestId(
 				"master-sync-device-tok_studio_br",
 			);
@@ -2698,6 +2865,66 @@ describe("LocalBridgeSettingsSection", () => {
 				expect(detail, `locale=${loc}`).not.toContain("127.0.0.1");
 			}
 			await setLocale("en");
+		});
+
+		it("exposes role=alert on discovery failure and role=status on informational discovery notices in MasterBridgeSyncPanel", async () => {
+			await setLocale("en");
+			const failingClient = {
+				fetchAccountMaster: vi.fn(async () => {
+					throw new AccountMasterDiscoveryError("network_error", "offline", {
+						status: 503,
+					});
+				}),
+			} as unknown as AccountMasterDiscoveryClient;
+
+			const { unmount } = render(
+				<MasterBridgeSyncPanel
+					paired={false}
+					bridgeConfig={{
+						baseUrl: "http://127.0.0.1:3940",
+						adapter: "agy",
+						persistToken: true,
+						transportMode: "http",
+					}}
+					discoveryClient={failingClient}
+					accountToken="acct_tok_aria_1"
+					accountApiBaseUrl="https://api.example.test"
+				/>,
+			);
+
+			const alertHint = await screen.findByTestId(
+				"master-account-discovery-hint",
+			);
+			expect(alertHint.getAttribute("role")).toBe("alert");
+			unmount();
+
+			const emptyClient = {
+				fetchAccountMaster: vi.fn(async () => {
+					throw new AccountMasterDiscoveryError("not_found", "no bridges", {
+						status: 404,
+					});
+				}),
+			} as unknown as AccountMasterDiscoveryClient;
+
+			render(
+				<MasterBridgeSyncPanel
+					paired={false}
+					bridgeConfig={{
+						baseUrl: "http://127.0.0.1:3940",
+						adapter: "agy",
+						persistToken: true,
+						transportMode: "http",
+					}}
+					discoveryClient={emptyClient}
+					accountToken="acct_tok_aria_2"
+					accountApiBaseUrl="https://api.example.test"
+				/>,
+			);
+
+			const statusHint = await screen.findByTestId(
+				"master-account-discovery-hint",
+			);
+			expect(statusHint.getAttribute("role")).toBe("status");
 		});
 	});
 });

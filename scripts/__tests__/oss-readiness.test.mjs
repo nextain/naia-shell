@@ -35,12 +35,51 @@ function withTempGitRepo(files, fn) {
 }
 
 describe("scripts/oss-readiness.mjs", () => {
-  it("passes the repository itself with 0 hard-gate findings and 7/7 onboarding score", () => {
+  it("passes the repository itself with 0 hard-gate findings and >= 6/7 onboarding score (7/7 on canonical origin)", () => {
     const res = runScanner(REPO_ROOT);
     assert.equal(res.status, 0, `expected exit 0, got ${res.status}:\n${res.stdout}\n${res.stderr}`);
     assert.match(res.stdout, /하드게이트:\s*PASS/);
-    assert.match(res.stdout, /품질:\s*7\/7/);
+    const scoreMatch = res.stdout.match(/품질:\s*(\d+)\/7/);
+    assert.ok(scoreMatch, `expected quality score in output:\n${res.stdout}`);
+    const score = Number.parseInt(scoreMatch[1], 10);
+    assert.ok(score >= 6, `expected onboarding score >= 6/7, got ${score}/7:\n${res.stdout}`);
+    let originUrl = "";
+    try {
+      originUrl = execFileSync("git", ["remote", "get-url", "origin"], {
+        cwd: REPO_ROOT,
+        encoding: "utf8",
+      }).trim();
+    } catch {
+      originUrl = "";
+    }
+    if (/nextain\/naia-shell(?:\.git)?$/i.test(originUrl)) {
+      assert.equal(score, 7, `expected exact 7/7 on canonical nextain/naia-shell origin:\n${res.stdout}`);
+    }
     assert.match(res.stdout, /판정:\s*공개 가능\(품질 양호\)/);
+  });
+
+  it("achieves exact 7/7 onboarding score on an isolated fixture with canonical origin", () => {
+    withTempGitRepo(
+      {
+        LICENSE: "Apache-2.0\n",
+        "README.md": "# Fixture Repo\n",
+        "CONTRIBUTING.md": "Clone via:\n```sh\ngit clone https://github.com/nextain/naia-shell.git\n```\n",
+        "package.json": JSON.stringify({ name: "fixture", engines: { node: ">=22" } }, null, 2),
+        ".github/workflows/ci.yml": "name: CI\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pnpm test\n",
+        ".env.example": "NAIA_ENV=development\n",
+        "src/index.ts": "export const ready = true;\n",
+      },
+      (dir) => {
+        execFileSync("git", ["remote", "add", "origin", "https://github.com/nextain/naia-shell.git"], {
+          cwd: dir,
+        });
+        const res = runScanner(dir);
+        assert.equal(res.status, 0, `expected exit 0, got ${res.status}:\n${res.stdout}\n${res.stderr}`);
+        assert.match(res.stdout, /하드게이트:\s*PASS/);
+        assert.match(res.stdout, /품질:\s*7\/7/);
+        assert.match(res.stdout, /판정:\s*공개 가능\(품질 양호\)/);
+      },
+    );
   });
 
   describe("adversarial negative leak cases (must FAIL with exit 1 even inside test files)", () => {
@@ -170,6 +209,24 @@ describe("scripts/oss-readiness.mjs", () => {
         file: "src/app.ts",
         content: `export const p = "${["c:", "Users", "Luke", "foo"].join("\\\\")}";\n`,
         expectPattern: /\[windows-home\]/,
+      },
+      {
+        name: "escaped Windows internal alpha-adk workspace path inside test file",
+        file: "src/__tests__/sample.test.ts",
+        content: `export const ws = "${["D:", "alpha-adk"].join("\\\\")}";\n`,
+        expectPattern: /\[internal-workspace-drive\]/,
+      },
+      {
+        name: "forward-slash Windows internal alpha-adk workspace path",
+        file: "src/app.ts",
+        content: `export const ws = "${["D:", "alpha-adk", "projects"].join("/")}";\n`,
+        expectPattern: /\[internal-workspace-drive\]/,
+      },
+      {
+        name: "Unicode (Korean) tracked filename containing a leak (no git ls-files C-quoting skip)",
+        file: "src/한글.ts",
+        content: `export const ws = "${["D:", "alpha-adk"].join("\\\\")}";\n`,
+        expectPattern: /\[internal-workspace-drive\]/,
       },
     ];
 

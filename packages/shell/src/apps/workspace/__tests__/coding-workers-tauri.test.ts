@@ -25,13 +25,13 @@ describe("tauri coding-worker adapter", () => {
 		await expect(
 			tauriCodingWorkersAdapter.create({
 				provider: "codex",
-				worktree: "D:\\alpha-adk\\projects\\naia-shell",
+				worktree: "D:\\naia-workspace\\projects\\naia-shell",
 				task: worker.task,
 				coursePreset: false,
 			}),
 		).resolves.toEqual(worker);
 		expect(invoke).toHaveBeenCalledWith("start_coding_job", {
-			workspacePath: "D:\\alpha-adk\\projects\\naia-shell",
+			workspacePath: "D:\\naia-workspace\\projects\\naia-shell",
 			task: worker.task,
 			coursePreset: false,
 		});

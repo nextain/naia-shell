@@ -15,13 +15,13 @@ if (!repo) { console.error("usage: node oss-readiness.mjs <repo-path>"); process
 const sh = (cmd) => { try { return execSync(cmd, { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch { return ""; } };
 let trackedRaw = "";
 try {
-  trackedRaw = execSync("git ls-files", { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  trackedRaw = execSync("git ls-files -z", { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 } catch (err) {
   const detail = err?.stderr ? String(err.stderr).trim() : (err?.message ?? String(err));
   console.error(`ERROR: failed to read tracked git inventory or inventory is empty (${detail})`);
   process.exit(1);
 }
-const tracked = trackedRaw.split("\n").map((s) => s.trim()).filter(Boolean);
+const tracked = trackedRaw.split("\0").filter(Boolean);
 if (tracked.length === 0) {
   console.error("ERROR: failed to read tracked git inventory or inventory is empty (0 tracked files)");
   process.exit(1);
@@ -86,6 +86,7 @@ const LEAK_RULES = [
   ["private/cloud-ip", /(?<![.\d])(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168|34\.\d{1,3}|35\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.\d{1,3}\.\d{1,3}(?!\.\d)\b/g],
   ["tailscale-host", /\b[a-z0-9-]+\.tail[a-z0-9]+\.ts\.net\b/g],
   ["internal-project-slug", /\bcafelua(?:-prod|-dev|-db)?\b(?!-tarot\b)/g], // 메인테이너 내부 GCP 프로젝트 슬러그(bare — 크로스리뷰 발견; 공개 스토어 제품 슬러그 cafelua-tarot 제외)
+  ["internal-workspace-drive", /[A-Za-z]:[/\\]+alpha-adk\b/gi],
 ];
 
 function entropy(s) {
@@ -334,7 +335,7 @@ const piiFiles = Object.entries(emailByFile).filter(([, e]) => e.length >= 4);
 
 const has = (rel) => existsSync(join(repo, rel));
 const pkg = (() => { try { return JSON.parse(readFileSync(join(repo, "package.json"), "utf8")); } catch { return null; } })();
-const wf = sh("git ls-files .github/workflows").split("\n").filter(Boolean);
+const wf = sh("git ls-files -z .github/workflows").split("\0").filter(Boolean);
 const wfBody = wf.map((w) => { try { return readFileSync(join(repo, w), "utf8"); } catch { return ""; } }).join("\n");
 const remote = sh("git remote get-url origin").trim();
 const contribPath = has("CONTRIBUTING.md") ? "CONTRIBUTING.md" : has(".github/CONTRIBUTING.md") ? ".github/CONTRIBUTING.md" : null;

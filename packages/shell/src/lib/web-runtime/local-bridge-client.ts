@@ -4199,8 +4199,9 @@ function escapeDisplayRegExp(value: string): string {
 
 /**
  * Centralized display-name sanitizer for Bridge device labels across UI lists.
- * Strips credential-like tokens, raw endpoint URLs, loopback hosts, standalone
- * ports, embedded `br_...` tokens, and exact bridge/token identifiers.
+ * Strips credential-like tokens, raw endpoint URLs, IPv6/IPv4/loopback/host:port
+ * literals, standalone or label-attached ports, embedded `br_...` tokens, and
+ * exact bridge/token identifiers.
  */
 export function formatSafeBridgeDisplayName(
 	deviceName: string | null | undefined,
@@ -4211,6 +4212,7 @@ export function formatSafeBridgeDisplayName(
 	const trimmedId = (identifier ?? "").trim();
 	if (!raw) return unnamedLabel;
 	if (
+		/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/i.test(raw) ||
 		/\bBearer\s+\S+/i.test(raw) ||
 		/\bsk-[A-Za-z0-9_-]{8,}/.test(raw) ||
 		/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/.test(raw)
@@ -4223,11 +4225,14 @@ export function formatSafeBridgeDisplayName(
 	const escapedId = trimmedId ? escapeDisplayRegExp(trimmedId) : "";
 	let cleaned = raw
 		.replace(/\b(?:https?|wss?):\/\/[^\s)\]]+/gi, " ")
+		.replace(/\[[0-9a-fA-F]*:[0-9a-fA-F:]+\](?::\d{1,5})?/g, " ")
+		.replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b/g, " ")
+		.replace(/\blocalhost(?::\d{1,5})?\b/gi, " ")
 		.replace(
-			/(?<![A-Za-z0-9])(?:127\.0\.0\.1|localhost)(?::\d{1,5})?(?![A-Za-z0-9])/gi,
+			/\b[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+:\d{1,5}\b/gi,
 			" ",
 		)
-		.replace(/(?<![A-Za-z0-9]):\d{4,5}(?![A-Za-z0-9])/g, " ")
+		.replace(/(?<!\d):\d{2,5}\b/g, " ")
 		.replace(/\(\s*br_[A-Za-z0-9_-]+\s*\)/gi, " ")
 		.replace(/\[\s*br_[A-Za-z0-9_-]+\s*\]/gi, " ");
 	if (escapedId) {
