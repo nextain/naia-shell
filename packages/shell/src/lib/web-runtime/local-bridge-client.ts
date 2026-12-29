@@ -1564,6 +1564,7 @@ export async function connectToAccountBridge(options: {
 			deviceName: options.deviceName,
 			platform: options.platform ?? "web",
 			signal: options.signal,
+			autoSetBearerToken: false,
 		});
 		if (options.signal?.aborted) {
 			return { ok: false, error: "aborted" };

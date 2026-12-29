@@ -598,12 +598,16 @@ export class WssRelayTransport {
 		platform?: "pc" | "mobile" | "web";
 		signal?: AbortSignal;
 		timeoutMs?: number;
+		autoSetBearerToken?: boolean;
 	}): Promise<WssRelayPairResult> {
 		if (params.signal?.aborted) {
 			throw new WssRelayTransportError("aborted", "Account pairing aborted");
 		}
 		if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
 			await this.connect();
+		}
+		if (params.signal?.aborted) {
+			throw new WssRelayTransportError("aborted", "Account pairing aborted");
 		}
 
 		const timeoutMs = params.timeoutMs ?? 15_000;
@@ -612,7 +616,11 @@ export class WssRelayTransport {
 				resolve: (res) => {
 					clearTimeout(waiter.timer);
 					waiter.cleanupAbort?.();
-					if (res.ok) {
+					if (
+						res.ok &&
+						params.autoSetBearerToken !== false &&
+						!params.signal?.aborted
+					) {
 						this.bearerToken = res.token;
 					}
 					resolve(res);

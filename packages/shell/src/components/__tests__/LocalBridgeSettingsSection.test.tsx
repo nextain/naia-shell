@@ -59,6 +59,7 @@ import {
 	setLocalBridgeToken,
 } from "../../lib/web-runtime/local-bridge-client";
 import { setWebAssetsModeForTests } from "../../lib/web-runtime/web-assets";
+import { WssRelayTransport } from "../../lib/wss-relay-transport";
 import {
 	getLocalBridgeAgent,
 	getWebChatEngine,
@@ -5583,6 +5584,154 @@ describe("LocalBridgeSettingsSection", () => {
 				expect(getLocalBridgeToken()).toBeFalsy();
 			} finally {
 				resetLocalBridgeRelayTransport();
+			}
+		});
+
+		it("keeps transport bearerToken unset when aborted synchronously after pairWithAccountToken delivery (r2 fix3)", async () => {
+			resetLocalBridgeRelayTransport();
+
+			class SyncDeliverRelayWebSocket extends EventTarget {
+				static readonly CONNECTING = 0;
+				static readonly OPEN = 1;
+				static readonly CLOSING = 2;
+				static readonly CLOSED = 3;
+				static instances: SyncDeliverRelayWebSocket[] = [];
+
+				readonly url: string;
+				readyState = SyncDeliverRelayWebSocket.CONNECTING;
+				sentFrames: Array<Record<string, unknown>> = [];
+
+				constructor(url: string) {
+					super();
+					this.url = url;
+					SyncDeliverRelayWebSocket.instances.push(this);
+				}
+
+				send(data: string): void {
+					this.sentFrames.push(JSON.parse(data) as Record<string, unknown>);
+				}
+
+				open(): void {
+					this.readyState = SyncDeliverRelayWebSocket.OPEN;
+					this.dispatchEvent(new Event("open"));
+				}
+
+				emitMessage(payload: Record<string, unknown>): void {
+					this.dispatchEvent(
+						new MessageEvent("message", { data: JSON.stringify(payload) }),
+					);
+				}
+
+				close(): void {
+					this.readyState = SyncDeliverRelayWebSocket.CLOSED;
+					this.dispatchEvent(new CloseEvent("close"));
+				}
+			}
+
+			vi.stubGlobal(
+				"WebSocket",
+				SyncDeliverRelayWebSocket as unknown as typeof WebSocket,
+			);
+			let capturedTransport: WssRelayTransport | null = null;
+			const origConnect = WssRelayTransport.prototype.connect;
+			const connectSpy = vi
+				.spyOn(WssRelayTransport.prototype, "connect")
+				.mockImplementation(function (this: WssRelayTransport, ...args) {
+					capturedTransport = this;
+					return origConnect.apply(this, args);
+				});
+
+			try {
+				const controller = new AbortController();
+				const connectPromise = connectToAccountBridge({
+					relayUrl: "wss://api.naia.land/relay",
+					bridgeId: "br_acct_a_race",
+					accountToken: "tok_acct_a_race",
+					signal: controller.signal,
+					webSocketFactory: (url) =>
+						new SyncDeliverRelayWebSocket(url) as unknown as WebSocket,
+				});
+
+				await waitFor(() => {
+					expect(SyncDeliverRelayWebSocket.instances.length).toBe(1);
+				});
+				const ws = SyncDeliverRelayWebSocket.instances[0]!;
+				ws.open();
+
+				await waitFor(() => {
+					expect(
+						ws.sentFrames.some(
+							(f) => f.type === "client_pair" && f.bridgeId === "br_acct_a_race",
+						),
+					).toBe(true);
+				});
+
+				// Deliver pairing success synchronously, then abort in the SAME tick
+				// before connectToAccountBridge's awaiting continuation executes.
+				ws.emitMessage({
+					type: "client_pair_result",
+					ok: true,
+					token: "acct-a-token",
+					expiresAt: Date.now() + 60_000,
+				});
+				controller.abort();
+
+				const res = await connectPromise;
+				expect(res).toEqual({ ok: false, error: "aborted" });
+				expect(capturedTransport).not.toBeNull();
+				expect(capturedTransport!.getBearerToken()).toBeNull();
+				expect(loadLocalBridgeConfig().bridgeId).not.toBe("br_acct_a_race");
+				expect(getLocalBridgeToken()).toBeFalsy();
+
+				// Direct WssRelayTransport check: post-connect abort rejects without sending client_pair
+				// and autoSetBearerToken: false leaves bearerToken null even on non-aborted success.
+				const postConnectCtrl = new AbortController();
+				const directTransport = new WssRelayTransport({
+					relayUrl: "wss://api.naia.land/relay",
+					bridgeId: "br_direct_post_abort",
+					autoReconnect: false,
+					webSocketFactory: (url) =>
+						new SyncDeliverRelayWebSocket(url) as unknown as WebSocket,
+				});
+				const postAbortPromise = directTransport.pairWithAccountToken({
+					accountToken: "tok_direct",
+					signal: postConnectCtrl.signal,
+				});
+				await waitFor(() => {
+					expect(SyncDeliverRelayWebSocket.instances.length).toBe(2);
+				});
+				const ws2 = SyncDeliverRelayWebSocket.instances[1]!;
+				postConnectCtrl.abort();
+				ws2.open();
+				await expect(postAbortPromise).rejects.toMatchObject({
+					name: "WssRelayTransportError",
+					code: "aborted",
+				});
+				expect(ws2.sentFrames.some((f) => f.type === "client_pair")).toBe(false);
+				expect(directTransport.getBearerToken()).toBeNull();
+
+				// autoSetBearerToken: false does not mutate bearerToken on success
+				const noAutoPromise = directTransport.pairWithAccountToken({
+					accountToken: "tok_direct_no_auto",
+					autoSetBearerToken: false,
+				});
+				await waitFor(() => {
+					expect(ws2.sentFrames.some((f) => f.type === "client_pair")).toBe(true);
+				});
+				ws2.emitMessage({
+					type: "client_pair_result",
+					ok: true,
+					token: "non-auto-token",
+					expiresAt: Date.now() + 60_000,
+				});
+				const noAutoRes = await noAutoPromise;
+				expect(noAutoRes).toMatchObject({ ok: true, token: "non-auto-token" });
+				expect(directTransport.getBearerToken()).toBeNull();
+				directTransport.close();
+			} finally {
+				connectSpy.mockRestore();
+				resetLocalBridgeRelayTransport();
+				vi.unstubAllGlobals();
 			}
 		});
 	});
