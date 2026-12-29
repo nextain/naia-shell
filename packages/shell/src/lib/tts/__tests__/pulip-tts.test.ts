@@ -17,6 +17,7 @@ import {
 	type PulipAudioContextLike,
 	type PulipWorkerLike,
 	decompressGzipModelBytes,
+	cancelPulipTts,
 	getPulipStatus,
 	measureScheduledPcmSpeechLevel,
 	resetPulipSessionForTest,
@@ -1819,5 +1820,97 @@ describe("PulipTTS Korean browser-default engine", () => {
 			"https://naia.local/tts/pulip/model.int8.onnx",
 		]);
 		expect(Array.from(createdModelBytes[0]!)).toEqual(Array.from(rawOnnxBytes));
+	});
+
+	it("cancels custom voice speak cleanly when cancel() / cancelPulipTts() fires while readCustomModelFn is pending", async () => {
+		const mockAudio = createMockAudioContext({ initialState: "running" });
+		const { worker, posted } = createMockWorker();
+		const workerFactory = vi.fn(() => worker);
+
+		let resolveModel!: (
+			value: {
+				meta: {
+					id: string;
+					name: string;
+					fileName: string;
+					storagePath: string;
+					sizeBytes: number;
+					uploadedAt: number;
+					supportsEmotion: boolean;
+					voiceCount: number;
+					defaultSpeakerIndex: number;
+				};
+				bytes: Uint8Array;
+			} | null,
+		) => void;
+		let rejectModel!: (err: Error) => void;
+
+		const readCustomModel = vi
+			.fn()
+			.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						resolveModel = resolve;
+					}),
+			)
+			.mockImplementationOnce(
+				() =>
+					new Promise((_resolve, reject) => {
+						rejectModel = reject;
+					}),
+			);
+
+		const engine = new PulipTtsEngine({
+			createWorker: workerFactory,
+			createAudioContext: () => mockAudio.ctx,
+			readCustomModel,
+		});
+		setPulipEngineForTest(engine);
+
+		// Case 1: cancelPulipTts() fires while readCustomModelFn is still pending -> resolves { played: false } with 0 worker synth calls
+		const onPlaybackStart = vi.fn();
+		const p1 = speakWithPulipTts({
+			text: "커스텀 모델 로딩 중 취소 테스트",
+			voice: "custom:m1:0",
+			onPlaybackStart,
+		});
+
+		expect(readCustomModel).toHaveBeenCalledTimes(1);
+		cancelPulipTts();
+
+		resolveModel({
+			meta: {
+				id: "m1",
+				name: "Custom Voice",
+				fileName: "custom.onnx",
+				storagePath: "custom-voices/m1.onnx",
+				sizeBytes: 4,
+				uploadedAt: Date.now(),
+				supportsEmotion: false,
+				voiceCount: 1,
+				defaultSpeakerIndex: 0,
+			},
+			bytes: new Uint8Array([1, 2, 3, 4]),
+		});
+
+		await expect(p1).resolves.toEqual({ played: false });
+		expect(workerFactory).not.toHaveBeenCalled();
+		expect(posted).toHaveLength(0);
+		expect(onPlaybackStart).not.toHaveBeenCalled();
+
+		// Case 2: cancel() fires while readCustomModelFn rejects -> resolves { played: false } without falling back to built-in PulipTTS
+		const p2 = engine.speak({
+			text: "커스텀 모델 읽기 실패 전 취소 테스트",
+			voice: "custom:m2:0",
+			onPlaybackStart,
+		});
+		expect(readCustomModel).toHaveBeenCalledTimes(2);
+		engine.cancel();
+		rejectModel(new Error("OPFS read error"));
+
+		await expect(p2).resolves.toEqual({ played: false });
+		expect(workerFactory).not.toHaveBeenCalled();
+		expect(posted).toHaveLength(0);
+		expect(onPlaybackStart).not.toHaveBeenCalled();
 	});
 });

@@ -2261,6 +2261,103 @@ describe("PrebakedAvatarRenderer", () => {
 		disposeSpy.mockRestore();
 		fetchSpy.mockRestore();
 	});
+
+	it("skips warmSpeechAssets() on 390x844 narrow portrait screens unless { force: true } is passed", async () => {
+		const origInnerWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
+		const origInnerHeight = Object.getOwnPropertyDescriptor(
+			window,
+			"innerHeight",
+		);
+		const origCreateImageBitmap = globalThis.createImageBitmap;
+		globalThis.createImageBitmap = vi.fn() as never;
+		const getContextSpy = vi
+			.spyOn(HTMLCanvasElement.prototype, "getContext")
+			.mockReturnValue({
+				clearRect: vi.fn(),
+				drawImage: vi.fn(),
+			} as never);
+		const playSpy = vi
+			.spyOn(HTMLMediaElement.prototype, "play")
+			.mockResolvedValue();
+		const pauseSpy = vi
+			.spyOn(HTMLMediaElement.prototype, "pause")
+			.mockImplementation(() => {});
+		const fetchSpy = vi
+			.spyOn(globalThis, "fetch")
+			.mockImplementation(async (input) => {
+				return new Response(String(input), { status: 200 });
+			});
+
+		Object.defineProperty(window, "innerWidth", {
+			configurable: true,
+			value: 390,
+		});
+		Object.defineProperty(window, "innerHeight", {
+			configurable: true,
+			value: 844,
+		});
+
+		const speechManifest: NvaManifest = {
+			...baseManifest(),
+			speech_motion: {
+				version: "1",
+				representation: "whole-head-layer",
+				region: [0, 0, 10, 10],
+				neutral_head: "speech/neutral-head.png",
+				atlas: "speech/atlas.bin",
+				atlas_index: "speech/atlas-index.json",
+				validation_report: "speech/validation.json",
+				quality_report: "speech/quality.json",
+				provenance: "speech/provenance.json",
+			},
+		} as NvaManifest;
+
+		const host = document.createElement("div");
+		const video = makeVideo();
+		host.appendChild(video);
+		document.body.appendChild(host);
+
+		const renderer = new PrebakedAvatarRenderer({
+			manifest: speechManifest,
+			locale: "ko-KR",
+			resolveAssetUrl: async (path) => `/nva/jina/${path}`,
+		});
+
+		try {
+			renderer.start(video, document.createElement("canvas"));
+			await Promise.resolve();
+			await Promise.resolve();
+
+			// Default background warmSpeechAssets() skips on 390x844 narrow portrait viewport
+			await renderer.warmSpeechAssets();
+			expect(
+				fetchSpy.mock.calls.filter(([url]) =>
+					String(url).endsWith("speech/atlas.bin"),
+				),
+			).toHaveLength(0);
+
+			// User-triggered warmSpeechAssets({ force: true }) warms speech/atlas.bin even on 390x844
+			await renderer.warmSpeechAssets({ force: true });
+			const atlasCalls = fetchSpy.mock.calls.filter(([url]) =>
+				String(url).endsWith("speech/atlas.bin"),
+			);
+			expect(atlasCalls).toHaveLength(1);
+		} finally {
+			renderer.stop();
+			host.remove();
+			if (origInnerWidth) {
+				Object.defineProperty(window, "innerWidth", origInnerWidth);
+			}
+			if (origInnerHeight) {
+				Object.defineProperty(window, "innerHeight", origInnerHeight);
+			}
+			globalThis.createImageBitmap = origCreateImageBitmap;
+			getContextSpy.mockRestore();
+			playSpy.mockRestore();
+			pauseSpy.mockRestore();
+			fetchSpy.mockRestore();
+		}
+	});
 });
 
 describe("PrebakedAvatarRenderer speech stage reuse", () => {

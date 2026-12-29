@@ -442,6 +442,7 @@ export class PulipTtsEngine {
 	private worker: PulipWorkerLike | null = null;
 	private audioCtx: PulipAudioContextLike | null = null;
 	private activeSources = new Set<PulipAudioBufferSourceNodeLike>();
+	private speakGen = 0;
 	private latestRequestId = 0;
 	private nextInspectId = 1;
 	private pending: PendingSpeak | null = null;
@@ -1245,8 +1246,7 @@ export class PulipTtsEngine {
 		}
 	}
 
-	/** Cancel any in-flight synthesis or playing PCM audio. */
-	cancel(): void {
+	private cancelPendingInternal(): void {
 		this.latestRequestId++;
 		this.stopActiveSources();
 		if (this.pending) {
@@ -1257,6 +1257,12 @@ export class PulipTtsEngine {
 			prev.resolve({ played: prev.playbackStarted, cancelled: true });
 		}
 		this.postCancelToWorker();
+	}
+
+	/** Cancel any in-flight synthesis or playing PCM audio. */
+	cancel(): void {
+		this.speakGen++;
+		this.cancelPendingInternal();
 	}
 
 	/** Inspect uploaded `.onnx` / `.onnx.gz` bytes inside the Pulip worker before saving. */
@@ -1353,6 +1359,8 @@ export class PulipTtsEngine {
 		const text = opts.text.trim();
 		if (!text) return Promise.resolve({ played: false });
 
+		const myGen = ++this.speakGen;
+
 		const customTarget = parseCustomBrowserVoiceId(opts.voice);
 		if (!customTarget) {
 			return this.speakInternal({
@@ -1367,13 +1375,14 @@ export class PulipTtsEngine {
 
 		// Custom browser voice path: read from OPFS/Bridge WebFs, transfer to worker,
 		// and gracefully fall back to built-in PulipTTS if missing or failing.
-		return this.speakCustomWithFallback(opts, text, customTarget);
+		return this.speakCustomWithFallback(opts, text, customTarget, myGen);
 	}
 
 	private async speakCustomWithFallback(
 		opts: PulipSpeakOptions,
 		text: string,
 		customTarget: { modelId: string; speakerIndex?: number },
+		myGen: number,
 	): Promise<PulipSpeakResult> {
 		const fallbackToBuiltin = () =>
 			this.speakInternal({
@@ -1392,6 +1401,7 @@ export class PulipTtsEngine {
 		try {
 			loaded = await this.readCustomModelFn(customTarget.modelId);
 		} catch (err) {
+			if (myGen !== this.speakGen) return { played: false };
 			Logger.warn(
 				TAG,
 				"Failed reading custom browser voice model; falling back to built-in PulipTTS",
@@ -1402,6 +1412,8 @@ export class PulipTtsEngine {
 			);
 			return fallbackToBuiltin();
 		}
+
+		if (myGen !== this.speakGen) return { played: false };
 
 		if (!loaded || loaded.bytes.byteLength === 0) {
 			Logger.warn(
@@ -1431,6 +1443,7 @@ export class PulipTtsEngine {
 				isCustom: true,
 			});
 		} catch (err) {
+			if (myGen !== this.speakGen) return { played: false };
 			if (
 				err instanceof PulipFallbackError &&
 				(err.code === "wasm-unsupported" ||
@@ -1489,7 +1502,7 @@ export class PulipTtsEngine {
 
 		// Supersede any previous request cleanly.
 		if (this.pending) {
-			this.cancel();
+			this.cancelPendingInternal();
 		}
 
 		// Unlock/prepare AudioContext synchronously if possible (iOS Safari gesture safety).

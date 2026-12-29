@@ -202,7 +202,9 @@ export async function speakPulipPreviewWithLipSync(
 	};
 
 	try {
-		void resolveActiveNvaRenderer()?.warmSpeechAssets?.()?.catch?.(() => {});
+		void resolveActiveNvaRenderer()
+			?.warmSpeechAssets?.({ force: true })
+			?.catch?.(() => {});
 		return await pulipTts.speakWithPulipTts({
 			text: options.text,
 			voice: options.voice,

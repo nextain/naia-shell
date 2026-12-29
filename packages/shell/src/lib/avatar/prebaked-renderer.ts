@@ -779,8 +779,13 @@ export class PrebakedAvatarRenderer implements AvatarSpeechRenderer {
 	}
 
 	/** Pre-fetch canonical speech assets (`speech/atlas.bin`, etc.) in the background after greeting. */
-	async warmSpeechAssets(): Promise<void> {
-		if (isNarrowPortraitScreen() || !this.speechStage || this.disposed) return;
+	async warmSpeechAssets(options?: { force?: boolean }): Promise<void> {
+		if (
+			(!options?.force && isNarrowPortraitScreen()) ||
+			!this.speechStage ||
+			this.disposed
+		)
+			return;
 		await this.speechStage.warmAssets();
 	}
 

@@ -51,7 +51,7 @@ export interface AvatarSpeechRenderer {
 	/** Revise a running browser-timed plan (speechSynthesis boundary). */
 	updateSpeechPlan?(plan: SpeechPlan): boolean;
 	/** Pre-fetch canonical speech assets (`speech/atlas.bin`, etc.) in the background after greeting. */
-	warmSpeechAssets?(): Promise<void>;
+	warmSpeechAssets?(options?: { force?: boolean }): Promise<void>;
 	setVoice(refUrl: string | null | undefined): Promise<boolean>;
 	interrupt(): void;
 	stop(): void;

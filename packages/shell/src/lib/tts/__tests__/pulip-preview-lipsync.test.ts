@@ -517,6 +517,7 @@ describe("pulip-preview-lipsync", () => {
 		vi.spyOn(pulipTts, "speakWithPulipTts").mockImplementation(async (opts) => {
 			callOrder.push("speakWithPulipTts");
 			expect(warmSpeechAssets).toHaveBeenCalledTimes(1);
+			expect(warmSpeechAssets).toHaveBeenCalledWith({ force: true });
 			await new Promise<void>((r) => {
 				resolveSpeak = r;
 			});
@@ -532,6 +533,7 @@ describe("pulip-preview-lipsync", () => {
 		});
 
 		expect(warmSpeechAssets).toHaveBeenCalledTimes(1);
+		expect(warmSpeechAssets).toHaveBeenCalledWith({ force: true });
 		expect(callOrder).toEqual(["warmSpeechAssets", "speakWithPulipTts"]);
 
 		resolveSpeak();
