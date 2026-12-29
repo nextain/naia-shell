@@ -2856,23 +2856,36 @@ export function createLocalBridgeAgent(
 						})();
 					}
 				} else if (eventName === "delta") {
-					if (data.reset === true) {
+					const isReset = data.reset === true;
+					if (isReset) {
 						assistantReply = "";
 					}
 					const text = typeof data.text === "string" ? data.text : "";
 					if (text.length > 0) {
-						if (firstDeltaAt === null) {
-							firstDeltaAt = Date.now();
-							recordVivariSessionEvent({
-								kind: "reasoning",
-								summary: t("localBridge.firstTokenReceived", {
-									ms: firstDeltaAt - startedAt,
-								}),
+						const isDuplicateFullReply =
+							!isReset &&
+							text.trim().length >= 16 &&
+							assistantReply.trim().length >= 16 &&
+							text.trim() === assistantReply.trim();
+						if (!isDuplicateFullReply) {
+							if (firstDeltaAt === null) {
+								firstDeltaAt = Date.now();
+								recordVivariSessionEvent({
+									kind: "reasoning",
+									summary: t("localBridge.firstTokenReceived", {
+										ms: firstDeltaAt - startedAt,
+									}),
+								});
+							}
+							totalChars += text.length;
+							assistantReply += text;
+							emitResponse({
+								type: "text",
+								requestId,
+								text,
+								...(isReset ? { reset: true } : {}),
 							});
 						}
-						totalChars += text.length;
-						assistantReply += text;
-						emitResponse({ type: "text", requestId, text });
 					}
 				} else if (eventName === "done") {
 					if (emittedTerminal) return;

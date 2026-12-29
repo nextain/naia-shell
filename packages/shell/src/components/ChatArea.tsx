@@ -428,6 +428,16 @@ export interface WebSpeakingSttHooks {
 }
 
 /**
+ * Default false (half-duplex echo-safe mode): pause STT while TTS is speaking
+ * unless the user explicitly opted into full-duplex barge-in.
+ */
+export function resolveVoiceBargeInEnabled(
+	config?: Partial<AppConfig> | null,
+): boolean {
+	return config?.voiceBargeInEnabled === true;
+}
+
+/**
  * 웹판·MAS 브라우저 TTS 발화 시작·종료 시에만 마이크(Web Speech STT)를 일시 정지·재개한다.
  * 일반 데스크톱(`!usesWebAgentCore()`)에서는 기준 동작(`4f06f040`)과 같게 아무 동작도 하지 않는다.
  */
@@ -1655,6 +1665,7 @@ export function ChatArea({
 					isSpeaking: on,
 					pipelineActive: pipelineActiveRef.current,
 					hasActiveSpeechActivity: activeSpeechActivityRef.current !== null,
+					bargeInEnabled: resolveVoiceBargeInEnabled(loadConfig()),
 					clearCooldownTimer: () => {
 						if (sttCooldownTimerRef.current) {
 							clearTimeout(sttCooldownTimerRef.current);
@@ -2752,6 +2763,24 @@ export function ChatArea({
 					ttsPlayingRef.current = true;
 					setTtsPlaying(true);
 					useCascadeAvatarStore.getState().renderer?.setSpeakingVisual(true);
+					if (sttCooldownTimerRef.current) {
+						clearTimeout(sttCooldownTimerRef.current);
+						sttCooldownTimerRef.current = null;
+					}
+					if (pipelineActiveRef.current) {
+						try {
+							if (
+								shouldPauseSttForTts(
+									activeSpeechActivityRef.current !== null,
+									resolveVoiceBargeInEnabled(loadConfig()),
+								)
+							) {
+								sttPauseRef.current?.();
+							}
+						} catch {
+							// 마이크 정지 실패 = 비치명 (2차 텍스트 필터가 방어)
+						}
+					}
 				},
 				onPlaybackEnd: () => {
 					useAvatarStore.getState().setSpeaking(false);
@@ -2761,6 +2790,27 @@ export function ChatArea({
 					resetSttBargeInCandidate();
 					useCascadeAvatarStore.getState().renderer?.setSpeakingVisual(false);
 					settleAvatarEmotionIfIdle();
+					if (pipelineActiveRef.current) {
+						ttsCooldownUntilRef.current = Date.now() + 1000;
+						setSttState("initializing");
+						if (sttCooldownTimerRef.current)
+							clearTimeout(sttCooldownTimerRef.current);
+						sttCooldownTimerRef.current = setTimeout(() => {
+							sttCooldownTimerRef.current = null;
+							if (
+								!pipelineActiveRef.current ||
+								ttsPlayingRef.current ||
+								audioQueueRef.current?.isActive
+							)
+								return;
+							setSttState("listening");
+							try {
+								sttResumeRef.current?.();
+							} catch {
+								// 재개 실패 = 다음 발화 토글로 복구 가능
+							}
+						}, 1000);
+					}
 				},
 			});
 		}
@@ -6234,7 +6284,10 @@ export function ChatArea({
 						// decideSttBargeIn + isLikelySelfEcho에서 거른다.
 						try {
 							if (
-								shouldPauseSttForTts(activeSpeechActivityRef.current !== null)
+								shouldPauseSttForTts(
+									activeSpeechActivityRef.current !== null,
+									resolveVoiceBargeInEnabled(loadConfig()),
+								)
 							)
 								sttPauseRef.current?.();
 						} catch {
@@ -6248,9 +6301,9 @@ export function ChatArea({
 						useCascadeAvatarStore.getState().renderer?.setSpeakingVisual(false);
 						// Phase2: TTS 턴 종료 — 꼬리 쿨다운은 새 후보로 판단한다.
 						resetSttBargeInCandidate();
-						// Cooldown: suppress STT for 1.5s after TTS ends
+						// Cooldown: suppress STT for 1.0s after TTS ends
 						// to prevent mic echo from final TTS audio
-						ttsCooldownUntilRef.current = Date.now() + 800;
+						ttsCooldownUntilRef.current = Date.now() + 1000;
 						// Brief "waiting" state during cooldown, then back to listening
 						setSttState("initializing");
 						if (sttCooldownTimerRef.current)
@@ -6258,14 +6311,19 @@ export function ChatArea({
 						sttCooldownTimerRef.current = setTimeout(() => {
 							sttCooldownTimerRef.current = null;
 							// 쿨다운 종료 후 마이크 재개 (세션이 살아있고 새 발화가 시작되지 않았을 때만).
-							if (!pipelineActiveRef.current || ttsPlayingRef.current) return;
+							if (
+								!pipelineActiveRef.current ||
+								ttsPlayingRef.current ||
+								audioQueueRef.current?.isActive
+							)
+								return;
 							setSttState("listening");
 							try {
 								sttResumeRef.current?.();
 							} catch {
 								/* 재개 실패 = 다음 발화 토글로 복구 가능 */
 							}
-						}, 800);
+						}, 1000);
 					},
 				});
 				audioQueueRef.current = queue;
@@ -6368,6 +6426,7 @@ export function ChatArea({
 							ttsActive,
 							selfEcho,
 							transcript: cleanResult.transcript,
+							bargeInEnabled: resolveVoiceBargeInEnabled(loadConfig()),
 							partialStableMs,
 							partialRepeatCount,
 							stopPhrase: isStopPhraseText(cleanResult.transcript),

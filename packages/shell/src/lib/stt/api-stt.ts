@@ -24,6 +24,36 @@ const BUFFER_SIZE = 4096;
 const SEND_INTERVAL_MS = 3000;
 
 /**
+ * Returns true ONLY on Linux WebKitGTK (where WebKitGTK DSP / AGC causes clipping).
+ * Chromium, Edge, Windows WebView2, macOS WebKit, and standard browsers return false
+ * so echoCancellation / noiseSuppression / autoGainControl remain enabled.
+ */
+export function isWebKitGtkUserAgent(userAgent?: string): boolean {
+	const ua =
+		userAgent ??
+		(typeof navigator !== "undefined" ? navigator.userAgent : "");
+	if (!ua) return false;
+	return (
+		/\bLinux\b/i.test(ua) &&
+		/AppleWebKit\//i.test(ua) &&
+		!/(?:Chrome|Chromium|Edg)\//i.test(ua)
+	);
+}
+
+export function buildApiSttAudioConstraints(
+	inputDeviceId?: string,
+	userAgent?: string,
+): MediaTrackConstraints {
+	const disableDsp = isWebKitGtkUserAgent(userAgent);
+	return {
+		echoCancellation: !disableDsp,
+		noiseSuppression: !disableDsp,
+		autoGainControl: !disableDsp,
+		...(inputDeviceId ? { deviceId: { exact: inputDeviceId } } : {}),
+	};
+}
+
+/**
  * Create an API-based STT session.
  * Captures mic via AudioContext (WebKitGTK compatible), sends PCM chunks to API.
  */
@@ -141,14 +171,7 @@ export function createApiSttSession(options: ApiSttOptions): SttSession {
 
 			try {
 				mediaStream = await navigator.mediaDevices.getUserMedia({
-					// autoGainControl causes clipping in WebKitGTK (rms saturates to ~32767)
-					// All processing disabled — WebKitGTK DSP can cause clipping
-					audio: {
-						echoCancellation: false,
-						noiseSuppression: false,
-						autoGainControl: false,
-						...(inputDeviceId ? { deviceId: { exact: inputDeviceId } } : {}),
-					},
+					audio: buildApiSttAudioConstraints(inputDeviceId),
 				});
 			} catch (err) {
 				for (const cb of errorCallbacks)

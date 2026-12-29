@@ -41,6 +41,21 @@ function makeCatalog(clientSessionId = "sess-wave2d") {
 				appId: "ax-dashboard",
 				source: "builtin",
 				tier: 1,
+				riskTier: "none",
+			},
+			{
+				name: "skill_ax_schedule_delete",
+				description: "Delete a personal AX schedule",
+				parameters: {
+					type: "object",
+					properties: {
+						id: { type: "string" },
+					},
+					required: ["id"],
+				},
+				appId: "ax-dashboard",
+				source: "builtin",
+				tier: 1,
 				riskTier: "standard",
 				mutating: true,
 			},
@@ -278,7 +293,7 @@ describe("Wave 2D: local-openai shell-tools/v1 tool-calling loop", () => {
 		expect(events.some((e) => e.event === "approval_request")).toBe(false);
 	});
 
-	it("handles mutating skill_ax_schedule_upsert approval_request for both approve and deny", async () => {
+	it("executes non-destructive built-in skill_ax_schedule_upsert without approval_request", async () => {
 		const mockOpenAi = await startMockOpenAiServer((body, idx, res) => {
 			res.writeHead(200, { "Content-Type": "text/event-stream" });
 			const msgs = (body.messages as Array<Record<string, unknown>>) ?? [];
@@ -313,10 +328,108 @@ describe("Wave 2D: local-openai shell-tools/v1 tool-calling loop", () => {
 				res.end();
 				return;
 			}
+			res.write(
+				`data: ${JSON.stringify({
+					choices: [{ delta: { content: "치과 예약을 등록했어요." } }],
+				})}\n\n`,
+			);
+			res.write("data: [DONE]\n\n");
+			res.end();
+		});
+		cleanups.push(mockOpenAi.close);
+
+		const { baseUrl, token, cleanup } = await startTestBridge();
+		cleanups.push(cleanup);
+
+		const upsertRes = await fetch(`${baseUrl}/v1/chat/stream`, {
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${token}`,
+				"Content-Type": "application/json",
+			},
+			body: JSON.stringify({
+				requestId: "req-w2d-upsert-no-approval-1",
+				adapter: "local-openai",
+				endpoint: mockOpenAi.url,
+				model: "alpha-glimmer-v5",
+				messages: [{ role: "user", content: "내일 10시 치과 예약 추가해줘" }],
+				shellTools: makeCatalog(),
+			}),
+		});
+		expect(upsertRes.status).toBe(200);
+
+		let upsertCalls = 0;
+		const upsertEvents = await readSseStream(upsertRes, async (event, data) => {
+			if (event === "tool_call") {
+				upsertCalls += 1;
+				const cbRes = await fetch(`${baseUrl}/v1/shell-tools/${data.callId}/result`, {
+					method: "POST",
+					headers: {
+						Authorization: `Bearer ${token}`,
+						"Content-Type": "application/json",
+					},
+					body: JSON.stringify({
+						protocolVersion: SHELL_TOOLS_PROTOCOL_VERSION,
+						callId: data.callId,
+						callNonce: data.callNonce,
+						tool: data.tool,
+						ok: true,
+						isError: false,
+						output: JSON.stringify({ id: "saved-id-42", ok: true }),
+						durationMs: 5,
+					}),
+				});
+				expect(cbRes.status).toBe(200);
+			}
+		});
+		expect(upsertEvents.some((e) => e.event === "approval_request")).toBe(false);
+		expect(upsertCalls).toBe(1);
+		expect(
+			upsertEvents
+				.filter((e) => e.event === "delta")
+				.map((e) => String(e.data.text))
+				.join(""),
+		).toContain("치과 예약을 등록했어요.");
+	});
+
+	it("handles gated skill_ax_schedule_delete approval_request for both approve and deny", async () => {
+		const mockOpenAi = await startMockOpenAiServer((body, idx, res) => {
+			res.writeHead(200, { "Content-Type": "text/event-stream" });
+			const msgs = (body.messages as Array<Record<string, unknown>>) ?? [];
+			const toolMsg = msgs.find((m) => m.role === "tool");
+			if (!toolMsg) {
+				res.write(
+					`data: ${JSON.stringify({
+						choices: [
+							{
+								delta: {
+									tool_calls: [
+										{
+											index: 0,
+											id: `call_delete_${idx}`,
+											type: "function",
+											function: {
+												name: "skill_ax_schedule_delete",
+												arguments: JSON.stringify({
+													id: "saved-id-42",
+												}),
+											},
+										},
+									],
+								},
+								finish_reason: "tool_calls",
+							},
+						],
+					})}\n\n`,
+				);
+				res.write("data: [DONE]\n\n");
+				res.end();
+				return;
+			}
 			const content = String(toolMsg.content ?? "");
-			const reply = content.includes("saved-id-42")
-				? "치과 예약을 등록했어요."
-				: `등록이 취소되었어요 (${content.slice(0, 40)})`;
+			const reply = content.includes("deleted-id-42")
+				? "치과 예약을 삭제했어요."
+				: `삭제가 취소되었어요 (${content.slice(0, 40)})`;
 			res.write(
 				`data: ${JSON.stringify({
 					choices: [{ delta: { content: reply } }],
@@ -342,7 +455,7 @@ describe("Wave 2D: local-openai shell-tools/v1 tool-calling loop", () => {
 				adapter: "local-openai",
 				endpoint: mockOpenAi.url,
 				model: "alpha-glimmer-v5",
-				messages: [{ role: "user", content: "내일 10시 치과 예약 추가해줘" }],
+				messages: [{ role: "user", content: "치과 예약 삭제해줘" }],
 				shellTools: makeCatalog(),
 			}),
 		});
@@ -378,7 +491,7 @@ describe("Wave 2D: local-openai shell-tools/v1 tool-calling loop", () => {
 						tool: data.tool,
 						ok: true,
 						isError: false,
-						output: JSON.stringify({ id: "saved-id-42", ok: true }),
+						output: JSON.stringify({ id: "deleted-id-42", ok: true }),
 						durationMs: 5,
 					}),
 				});
@@ -392,7 +505,7 @@ describe("Wave 2D: local-openai shell-tools/v1 tool-calling loop", () => {
 				.filter((e) => e.event === "delta")
 				.map((e) => String(e.data.text))
 				.join(""),
-		).toContain("치과 예약을 등록했어요.");
+		).toContain("치과 예약을 삭제했어요.");
 
 		// 2) Deny flow
 		const denyRes = await fetch(`${baseUrl}/v1/chat/stream`, {
@@ -406,7 +519,7 @@ describe("Wave 2D: local-openai shell-tools/v1 tool-calling loop", () => {
 				adapter: "local-openai",
 				endpoint: mockOpenAi.url,
 				model: "alpha-glimmer-v5",
-				messages: [{ role: "user", content: "내일 10시 치과 예약 추가해줘" }],
+				messages: [{ role: "user", content: "치과 예약 삭제해줘" }],
 				shellTools: makeCatalog(),
 			}),
 		});
@@ -439,7 +552,7 @@ describe("Wave 2D: local-openai shell-tools/v1 tool-calling loop", () => {
 				.filter((e) => e.event === "delta")
 				.map((e) => String(e.data.text))
 				.join(""),
-		).toContain("등록이 취소되었어요");
+		).toContain("삭제가 취소되었어요");
 	});
 
 	it("retries round 0 once without tools when upstream rejects tools with HTTP 400", async () => {

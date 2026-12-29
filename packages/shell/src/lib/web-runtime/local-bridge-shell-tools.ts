@@ -200,13 +200,7 @@ const APPSTORE_TOOL_NAME_SET = new Set<string>(
 
 const STANDARD_RISK_TOOLS = new Set<string>([
 	"skill_ax_page_publish",
-	"skill_ax_doc_write",
 	"skill_ax_doc_delete",
-	"skill_ax_hwpx_fill",
-	"skill_ax_xlsx_write",
-	"skill_ax_pptx_write",
-	"skill_ax_schedule_upsert",
-	"skill_ax_schedule_complete",
 	"skill_ax_schedule_delete",
 	"skill_workspace_edit_open_file",
 	"skill_workspace_terminal_exec",

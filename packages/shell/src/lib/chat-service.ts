@@ -117,6 +117,7 @@ function isNonChatCompatAgentEvent(payload: unknown): boolean {
 
 let _coreChat: ReturnType<typeof makeShellChatService> | null = null;
 let _coreChatBridge: boolean | null = null;
+const _pendingCoreTextResetRequestIds = new Set<string>();
 function coreChat() {
 	const useBridge = usesBridgeChatCore();
 	if (!_coreChat || _coreChatBridge !== useBridge) {
@@ -132,7 +133,38 @@ function coreChat() {
 						if (event === "agent_response" && isNonChatCompatAgentEvent(payload)) {
 							return;
 						}
-						cb(payload);
+						let resetRequestId: string | null = null;
+						if (event === "agent_response") {
+							let parsed: Record<string, unknown> | null = null;
+							if (typeof payload === "string" && payload.startsWith("{")) {
+								try {
+									const obj = JSON.parse(payload) as unknown;
+									if (obj && typeof obj === "object") {
+										parsed = obj as Record<string, unknown>;
+									}
+								} catch {
+									parsed = null;
+								}
+							} else if (payload && typeof payload === "object") {
+								parsed = payload as Record<string, unknown>;
+							}
+							if (
+								parsed &&
+								parsed.type === "text" &&
+								parsed.reset === true &&
+								typeof parsed.requestId === "string"
+							) {
+								resetRequestId = parsed.requestId;
+								_pendingCoreTextResetRequestIds.add(resetRequestId);
+							}
+						}
+						try {
+							cb(payload);
+						} finally {
+							if (resetRequestId !== null) {
+								_pendingCoreTextResetRequestIds.delete(resetRequestId);
+							}
+						}
 					};
 					return useBridge
 						? listenMasWebEvent(event, (e) => forward(e.payload))
@@ -374,6 +406,20 @@ export async function sendChatMessage(opts: SendChatOptions): Promise<void> {
 	const resolvedProvider = resolveProviderWithContextWindow(opts.provider);
 	// new-naia 코어 경유(UC1 텍스트). voice/tts/route 는 미지원(UC2 후속) — 기존 경로가 담당.
 	if (isNewCore()) {
+		const wrappedOnChunk = (chunk: Record<string, unknown>) => {
+			if (
+				chunk.type === "text" &&
+				chunk.requestId === opts.requestId &&
+				_pendingCoreTextResetRequestIds.has(opts.requestId)
+			) {
+				opts.onChunk({
+					...(chunk as AgentResponseChunk),
+					reset: true,
+				} as AgentResponseChunk);
+				return;
+			}
+			opts.onChunk(chunk as AgentResponseChunk);
+		};
 		return coreChat().sendChatMessage({
 			message: opts.message,
 			...(opts.attachments !== undefined
@@ -381,7 +427,7 @@ export async function sendChatMessage(opts: SendChatOptions): Promise<void> {
 				: {}),
 			provider: resolvedProvider,
 			history: opts.history,
-			onChunk: opts.onChunk as (c: Record<string, unknown>) => void,
+			onChunk: wrappedOnChunk,
 			requestId: opts.requestId,
 			...(opts.sessionId !== undefined ? { sessionId: opts.sessionId } : {}),
 			...(opts.appName !== undefined ? { appName: opts.appName } : {}),

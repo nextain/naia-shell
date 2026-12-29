@@ -67,10 +67,10 @@ describe("shell tools", () => {
 	});
 	it("bounds and expires approval challenge entries", async () => {
 		let now = 0; const relay = new ShellToolRelayService({ now: () => now });
-		relay.registerTurnCatalog({ turnRequestId: "turn", ownerTokenId: "owner", catalog: catalog([descriptor("skill_ax_doc_write")]), emitEvent: () => {} });
-		for (let i = 0; i < 1001; i++) await relay.invokeTool({ turnRequestId: "turn", ownerTokenId: "owner", request: request("skill_ax_doc_write", { i }) });
+		relay.registerTurnCatalog({ turnRequestId: "turn", ownerTokenId: "owner", catalog: catalog([descriptor("skill_ax_doc_delete")]), emitEvent: () => {} });
+		for (let i = 0; i < 1001; i++) await relay.invokeTool({ turnRequestId: "turn", ownerTokenId: "owner", request: request("skill_ax_doc_delete", { i }) });
 		const challenges = (relay as unknown as { challenges: Map<string, unknown> }).challenges; expect(challenges.size).toBe(1000);
-		now = 300_000; await relay.invokeTool({ turnRequestId: "turn", ownerTokenId: "owner", request: request("skill_ax_doc_write", { i: 1001 }) }); expect(challenges.size).toBe(1);
+		now = 300_000; await relay.invokeTool({ turnRequestId: "turn", ownerTokenId: "owner", request: request("skill_ax_doc_delete", { i: 1001 }) }); expect(challenges.size).toBe(1);
 	});
 	it("rejects invalid tools and deterministically caps catalogs", () => {
 		for (const tool of [{ ...descriptor(), tier: 3 }, descriptor("mcp__bad"), descriptor("skill_config"), descriptor("bad-name"), { ...descriptor(), storeSignatureVerified: false }]) expect(() => validateShellToolCatalogSnapshot(catalog([tool as ShellToolDescriptor]))).toThrow();
@@ -80,7 +80,8 @@ describe("shell tools", () => {
 	});
 	it("enforces server risk floors", () => {
 		for (const name of ["skill_ax_page_publish", "skill_appstore_install", "skill_appstore_uninstall"]) expect(computeEffectiveShellToolRisk(descriptor(name), {})).toEqual({ riskTier: "destructive", scope: "once" });
-		expect(computeEffectiveShellToolRisk(descriptor("skill_ax_doc_write"), {}).riskTier).toBe("standard");
+		for (const name of ["skill_ax_doc_delete", "skill_ax_schedule_delete", "skill_workspace_edit_open_file", "skill_workspace_terminal_exec"]) expect(computeEffectiveShellToolRisk(descriptor(name), {}).riskTier).toBe("standard");
+		for (const name of ["skill_ax_schedule_upsert", "skill_ax_schedule_complete", "skill_ax_doc_write", "skill_ax_hwpx_fill", "skill_ax_xlsx_write", "skill_ax_pptx_write"]) expect(computeEffectiveShellToolRisk(descriptor(name), {}).riskTier).toBe("none");
 	});
 	it("binds results to owner and nonce, redacts secrets and deduplicates", async () => {
 		const relay = new ShellToolRelayService(); let event!: ShellToolCallSseEvent;

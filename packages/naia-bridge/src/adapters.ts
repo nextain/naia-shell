@@ -694,27 +694,65 @@ function createAssistantOnlyJsonlParser(
 export function createCodexJsonlLineParser(
 	callbacks: Pick<TurnCallbacks, "onDelta" | "onStatus">,
 ): JsonlLineParser {
+	const seenItemIds = new Set<string>();
+	let lastEmittedText: string | null = null;
 	return createAssistantOnlyJsonlParser(callbacks, (frame) => {
 		if (frame.type !== "item.completed" || !isPlainObject(frame.item)) return [];
 		const item = frame.item;
-		return item.type === "agent_message" && typeof item.text === "string"
-			? [item.text]
-			: [];
+		if (item.type !== "agent_message" || typeof item.text !== "string") return [];
+		const itemId =
+			typeof item.id === "string" && item.id.trim().length > 0
+				? item.id.trim()
+				: null;
+		if (itemId !== null) {
+			if (seenItemIds.has(itemId)) return [];
+			seenItemIds.add(itemId);
+		}
+		const trimmed = item.text.trim();
+		if (
+			lastEmittedText !== null &&
+			trimmed.length > 0 &&
+			trimmed === lastEmittedText.trim()
+		) {
+			return [];
+		}
+		lastEmittedText = item.text;
+		return [item.text];
 	});
 }
 
 export function createOpencodeJsonlLineParser(
 	callbacks: Pick<TurnCallbacks, "onDelta" | "onStatus">,
 ): JsonlLineParser {
+	let streamedDeltaText = "";
 	return createAssistantOnlyJsonlParser(callbacks, (frame) => {
 		const type = typeof frame.type === "string" ? frame.type : "";
 		if (type === "text-delta" || type === "text.delta") {
 			const delta = typeof frame.delta === "string" ? frame.delta : frame.text;
-			return typeof delta === "string" ? [delta] : [];
+			if (typeof delta === "string") {
+				streamedDeltaText += delta;
+				return [delta];
+			}
+			return [];
 		}
 		if (type !== "text") return [];
-		if (isPlainObject(frame.part) && frame.part.type === "text" && typeof frame.part.text === "string") return [frame.part.text];
-		return typeof frame.text === "string" ? [frame.text] : [];
+		const text =
+			isPlainObject(frame.part) &&
+			frame.part.type === "text" &&
+			typeof frame.part.text === "string"
+				? frame.part.text
+				: typeof frame.text === "string"
+					? frame.text
+					: null;
+		if (text === null) return [];
+		if (
+			streamedDeltaText.length > 0 &&
+			text.trim().length > 0 &&
+			text.trim() === streamedDeltaText.trim()
+		) {
+			return [];
+		}
+		return [text];
 	});
 }
 
@@ -935,6 +973,7 @@ export function createAgyJsonlLineParser(
 	},
 ): JsonlLineParser {
 	let emittedAssistantText = false;
+	let accumulatedStepText = "";
 	let emittedThinkingStatus = false;
 	let lastProtocolError: string | null = null;
 
@@ -1040,7 +1079,29 @@ export function createAgyJsonlLineParser(
 
 				if (typeof step.text_delta === "string" && step.text_delta.length > 0) {
 					emittedThinkingStatus = false;
+					const stepState =
+						typeof step.state === "string" ? step.state.trim().toUpperCase() : "";
+					if (
+						accumulatedStepText.trim().length > 0 &&
+						step.text_delta.trim() === accumulatedStepText.trim()
+					) {
+						return;
+					}
+					if (
+						stepState === "DONE" &&
+						accumulatedStepText.length > 0 &&
+						step.text_delta.startsWith(accumulatedStepText)
+					) {
+						const suffix = step.text_delta.slice(accumulatedStepText.length);
+						if (suffix.length > 0) {
+							emittedAssistantText = true;
+							accumulatedStepText = step.text_delta;
+							callbacks.onDelta(suffix);
+						}
+						return;
+					}
 					emittedAssistantText = true;
+					accumulatedStepText += step.text_delta;
 					callbacks.onDelta(step.text_delta);
 					return;
 				}
@@ -1157,6 +1218,7 @@ export function createClaudeStreamJsonLineParser(
 	let sawResult = false;
 	let emittedAssistantText = false;
 	let parseWarnings = 0;
+	const emittedByMessageId = new Map<string, string>();
 
 	const warnThrottled = (summary: string) => {
 		if (parseWarnings >= MAX_CLAUDE_PARSE_WARNINGS) return;
@@ -1164,25 +1226,51 @@ export function createClaudeStreamJsonLineParser(
 		callbacks.onStatus?.("parse_warning", summary);
 	};
 
-	const emitAssistantContent = (content: unknown) => {
+	const emitAssistantContent = (content: unknown, messageId: string | null) => {
 		// The result frame ends the turn; ignore anything streamed after it.
 		if (sawResult) return;
-		if (typeof content === "string") {
-			if (content.length > 0) {
+		const emitTextForMessage = (text: string) => {
+			if (text.length === 0) return;
+			if (messageId === null) {
 				emittedAssistantText = true;
-				callbacks.onDelta(content);
+				callbacks.onDelta(text);
+				return;
 			}
+			const prev = emittedByMessageId.get(messageId) ?? "";
+			if (prev.length > 0 && text === prev) {
+				return;
+			}
+			if (prev.length > 0 && text.startsWith(prev)) {
+				const suffix = text.slice(prev.length);
+				emittedByMessageId.set(messageId, text);
+				if (suffix.length > 0) {
+					emittedAssistantText = true;
+					callbacks.onDelta(suffix);
+				}
+				return;
+			}
+			emittedByMessageId.set(messageId, prev + text);
+			emittedAssistantText = true;
+			callbacks.onDelta(text);
+		};
+		if (typeof content === "string") {
+			emitTextForMessage(content);
 			return;
 		}
 		if (!Array.isArray(content)) return;
+		let combinedText = "";
 		for (const block of content) {
 			if (!isPlainObject(block)) continue;
 			const kind = typeof block["type"] === "string" ? (block["type"] as string) : "";
 			if (kind === "text") {
 				const text = typeof block["text"] === "string" ? (block["text"] as string) : "";
 				if (text.length > 0) {
-					emittedAssistantText = true;
-					callbacks.onDelta(text);
+					if (messageId !== null) {
+						combinedText += text;
+					} else {
+						emittedAssistantText = true;
+						callbacks.onDelta(text);
+					}
 				}
 			} else if (kind === "tool_use") {
 				const rawName = typeof block["name"] === "string" ? block["name"] : "";
@@ -1191,6 +1279,9 @@ export function createClaudeStreamJsonLineParser(
 			} else if (kind === "tool_result") {
 				callbacks.onStatus?.("tool_done", "도구 결과");
 			}
+		}
+		if (messageId !== null && combinedText.length > 0) {
+			emitTextForMessage(combinedText);
 		}
 	};
 
@@ -1264,7 +1355,16 @@ export function createClaudeStreamJsonLineParser(
 					return;
 				}
 				const message = parsed["message"];
-				emitAssistantContent(isPlainObject(message) ? message["content"] : undefined);
+				const messageId =
+					isPlainObject(message) &&
+					typeof message["id"] === "string" &&
+					message["id"].trim().length > 0
+						? message["id"].trim()
+						: null;
+				emitAssistantContent(
+					isPlainObject(message) ? message["content"] : undefined,
+					messageId,
+				);
 				return;
 			}
 			if (frameType === "result") {
@@ -2266,6 +2366,7 @@ export class ExecutionManager {
 		let round = 0;
 		let toolsDisabledForTurn = false;
 		let totalBytes = 0;
+		let previousRoundsText = "";
 
 		while (round < MAX_LOCAL_OPENAI_TOOL_ROUNDS) {
 			const isFinalRound = round === MAX_LOCAL_OPENAI_TOOL_ROUNDS - 1;
@@ -2359,6 +2460,7 @@ export class ExecutionManager {
 			const streamState = new ReasoningStreamState();
 			let buffer = "";
 			let roundAssistantText = "";
+			let emittedInRound = false;
 			const toolCallsByIndex = new Map<
 				number,
 				{
@@ -2368,11 +2470,40 @@ export class ExecutionManager {
 				}
 			>();
 
+			const emitRoundDelta = (content: string): void => {
+				if (content.length === 0) return;
+				const trimmed = content.trim();
+				if (
+					roundAssistantText.trim().length >= 16 &&
+					trimmed === roundAssistantText.trim()
+				) {
+					return;
+				}
+				if (
+					round > 0 &&
+					!emittedInRound &&
+					previousRoundsText.trim().length >= 16 &&
+					trimmed === previousRoundsText.trim()
+				) {
+					return;
+				}
+				const sep =
+					round > 0 &&
+					!emittedInRound &&
+					previousRoundsText.length > 0 &&
+					!previousRoundsText.endsWith("\n") &&
+					!content.startsWith("\n")
+						? "\n\n"
+						: "";
+				emittedInRound = true;
+				roundAssistantText += content;
+				callbacks.onDelta(sep ? `${sep}${content}` : content);
+			};
+
 			const flushRemaining = (): void => {
 				for (const item of streamState.flushAll()) {
 					if (item.content.length > 0) {
-						roundAssistantText += item.content;
-						callbacks.onDelta(item.content);
+						emitRoundDelta(item.content);
 					}
 				}
 			};
@@ -2434,8 +2565,7 @@ export class ExecutionManager {
 					};
 					const content = cleaned.choices?.[0]?.delta?.content;
 					if (typeof content === "string" && content.length > 0) {
-						roundAssistantText += content;
-						callbacks.onDelta(content);
+						emitRoundDelta(content);
 					}
 				} catch {
 					// fail closed: ignore non-JSON / malformed SSE lines
@@ -2511,6 +2641,9 @@ export class ExecutionManager {
 				return;
 			}
 
+			if (roundAssistantText.trim().length > 0) {
+				previousRoundsText = roundAssistantText;
+			}
 			workingMessages.push({
 				role: "assistant",
 				content: roundAssistantText.length > 0 ? roundAssistantText : null,

@@ -113,6 +113,34 @@ export const RELAY_MAX_RAW_BYTES = 16 * 1024 * 1024;
 export const RELAY_CHUNK_BYTES = 8 * 1024 * 1024;
 export const MAX_BRIDGE_RAW_BYTES = 260 * 1024 * 1024;
 const RAW_THRESHOLD_BYTES = 1 * 1024 * 1024;
+const CANONICAL_AX_JSON_RE = /(?:^|\/)\.ax\/(?:schedule|work-ledger)\.json$/i;
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
+
+export function isCanonicalAxJsonRelPath(norm: string): boolean {
+	return CANONICAL_AX_JSON_RE.test(norm);
+}
+
+function extractSha256Token(raw: unknown): string | null {
+	if (typeof raw !== "string") return null;
+	const cleaned = raw
+		.trim()
+		.replace(/^W\//i, "")
+		.replace(/^"+|"+$/g, "")
+		.trim()
+		.toLowerCase();
+	return SHA256_HEX_RE.test(cleaned) ? cleaned : null;
+}
+
+function isAbsentEtag(raw: unknown): boolean {
+	if (typeof raw !== "string") return false;
+	const cleaned = raw
+		.trim()
+		.replace(/^W\//i, "")
+		.replace(/^"+|"+$/g, "")
+		.trim()
+		.toLowerCase();
+	return cleaned === "absent";
+}
 
 function generateChunkUploadId(): string {
 	if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -162,6 +190,59 @@ export function createLocalBridgeWebFs(
 	const getToken = () =>
 		opts.getToken ? opts.getToken() : getLocalBridgeToken();
 	const fetchFn = opts.fetchImpl ?? fetch;
+	const knownShaByPath = new Map<string, string | null>();
+
+	async function probeCanonicalSha(norm: string): Promise<string | null> {
+		const token = getToken();
+		if (!token) {
+			throw new Error("local_bridge_unpaired");
+		}
+		const effectiveFetch = resolveBridgeFetch(fetchFn, { token });
+		const res = await effectiveFetch(
+			`${getBaseUrl()}/v1/fs/read?path=${encodeURIComponent(norm)}`,
+			{ headers: { Authorization: `Bearer ${token}` } },
+		);
+		if (res.status === 404) {
+			knownShaByPath.set(norm, null);
+			return null;
+		}
+		if (!res.ok) {
+			throw new Error(`local_bridge_fs_http_${res.status}`);
+		}
+		const etagHeader = res.headers.get("etag");
+		let sha: string | null = null;
+		try {
+			const json = (await res.json()) as { found?: boolean; sha256?: string };
+			if (json.found === false) {
+				knownShaByPath.set(norm, null);
+				return null;
+			}
+			sha = extractSha256Token(json.sha256) ?? extractSha256Token(etagHeader);
+		} catch {
+			sha = isAbsentEtag(etagHeader) ? null : extractSha256Token(etagHeader);
+		}
+		knownShaByPath.set(norm, sha);
+		return sha;
+	}
+
+	function recordCanonicalReadResponse(
+		norm: string,
+		etagHeader: string | null,
+		json?: { found?: boolean; sha256?: string },
+	): void {
+		if (!isCanonicalAxJsonRelPath(norm)) return;
+		if (json && json.found === false) {
+			knownShaByPath.set(norm, null);
+			return;
+		}
+		const sha =
+			extractSha256Token(json?.sha256) ?? extractSha256Token(etagHeader);
+		if (sha) {
+			knownShaByPath.set(norm, sha);
+		} else if (isAbsentEtag(etagHeader)) {
+			knownShaByPath.set(norm, null);
+		}
+	}
 
 	async function callBridge<T>(
 		pathname: string,
@@ -223,16 +304,21 @@ export function createLocalBridgeWebFs(
 			`${getBaseUrl()}/v1/fs/read?path=${encodeURIComponent(norm)}&format=raw&offset=0&length=${RELAY_CHUNK_BYTES}`,
 			{ headers: { Authorization: `Bearer ${token}` } },
 		);
-		if (firstRes.status === 404) return null;
+		if (firstRes.status === 404) {
+			if (isCanonicalAxJsonRelPath(norm)) knownShaByPath.set(norm, null);
+			return null;
+		}
 		if (!firstRes.ok) {
 			throw new Error(`local_bridge_fs_http_${firstRes.status}`);
 		}
 		const contentType = firstRes.headers.get("content-type") ?? "";
 		if (!contentType.includes("application/octet-stream")) {
-			const json = (await firstRes.json()) as { found: boolean; dataBase64?: string };
+			const json = (await firstRes.json()) as { found: boolean; dataBase64?: string; sha256?: string };
+			recordCanonicalReadResponse(norm, firstRes.headers.get("etag"), json);
 			if (!json.found || typeof json.dataBase64 !== "string") return null;
 			return base64ToBytes(json.dataBase64);
 		}
+		recordCanonicalReadResponse(norm, firstRes.headers.get("etag"));
 		const first = new Uint8Array(await firstRes.arrayBuffer());
 		const fileSizeHeader = firstRes.headers.get("x-naia-file-size");
 		const totalSize =
@@ -275,9 +361,19 @@ export function createLocalBridgeWebFs(
 	return {
 		async readText(path: string): Promise<string | null> {
 			const norm = normBridgeFilePath(path);
-			const res = await callBridge<{ found: boolean; dataBase64?: string }>(
-				`/v1/fs/read?path=${encodeURIComponent(norm)}`,
-			);
+			const res = await callBridge<{
+				found: boolean;
+				dataBase64?: string;
+				sha256?: string;
+			}>(`/v1/fs/read?path=${encodeURIComponent(norm)}`);
+			if (isCanonicalAxJsonRelPath(norm)) {
+				if (res.found) {
+					const sha = extractSha256Token(res.sha256);
+					if (sha) knownShaByPath.set(norm, sha);
+				} else {
+					knownShaByPath.set(norm, null);
+				}
+			}
 			if (!res.found || typeof res.dataBase64 !== "string") return null;
 			return new TextDecoder().decode(base64ToBytes(res.dataBase64));
 		},
@@ -296,16 +392,25 @@ export function createLocalBridgeWebFs(
 				`${getBaseUrl()}/v1/fs/read?path=${encodeURIComponent(norm)}&format=raw`,
 				{ headers: { Authorization: `Bearer ${token}` } },
 			);
-			if (rawRes.status === 404) return null;
+			if (rawRes.status === 404) {
+				if (isCanonicalAxJsonRelPath(norm)) knownShaByPath.set(norm, null);
+				return null;
+			}
 			if (rawRes.status === 413) {
 				return readBytesChunked(norm, token, effectiveFetch);
 			}
 			if (rawRes.ok) {
 				const contentType = rawRes.headers.get("content-type") ?? "";
 				if (contentType.includes("application/octet-stream")) {
+					recordCanonicalReadResponse(norm, rawRes.headers.get("etag"));
 					return new Uint8Array(await rawRes.arrayBuffer());
 				}
-				const json = (await rawRes.json()) as { found: boolean; dataBase64?: string };
+				const json = (await rawRes.json()) as {
+					found: boolean;
+					dataBase64?: string;
+					sha256?: string;
+				};
+				recordCanonicalReadResponse(norm, rawRes.headers.get("etag"), json);
 				if (!json.found || typeof json.dataBase64 !== "string") return null;
 				return base64ToBytes(json.dataBase64);
 			}
@@ -322,6 +427,124 @@ export function createLocalBridgeWebFs(
 			const bytes = toCleanUint8Array(
 				typeof data === "string" ? new TextEncoder().encode(data) : data,
 			);
+			const isCanonicalAx = isCanonicalAxJsonRelPath(norm);
+
+			if (isCanonicalAx) {
+				const token = getToken();
+				if (!token) {
+					throw new Error("local_bridge_unpaired");
+				}
+				const effectiveFetch = resolveBridgeFetch(fetchFn, { token });
+				const approvalHandler =
+					opts.onApprovalRequired ??
+					createDefaultBridgeApprovalHandler({
+						baseUrl: getBaseUrl(),
+						token,
+						fetchImpl: effectiveFetch,
+					});
+				if (!knownShaByPath.has(norm)) {
+					await probeCanonicalSha(norm);
+				}
+
+				for (let attempt = 0; attempt < 2; attempt++) {
+					const expectedSha = knownShaByPath.get(norm) ?? null;
+					const useRaw = bytes.byteLength > RAW_THRESHOLD_BYTES;
+					const headers: Record<string, string> = {
+						Authorization: `Bearer ${token}`,
+						"Content-Type": useRaw
+							? "application/octet-stream"
+							: "application/json",
+						...(userInitiated ? { "X-Naia-User-Action": "1" } : {}),
+					};
+					let url: string;
+					let body: BodyInit;
+					if (useRaw) {
+						url = `${getBaseUrl()}/v1/fs/write?path=${encodeURIComponent(norm)}`;
+						if (expectedSha === null) {
+							headers["If-None-Match"] = "*";
+						} else {
+							headers["If-Match"] = `"${expectedSha}"`;
+						}
+						body = bytes;
+					} else {
+						url = `${getBaseUrl()}/v1/fs/write`;
+						body = JSON.stringify({
+							path: norm,
+							dataBase64: bytesToBase64(bytes),
+							...(expectedSha === null
+								? { ifNoneMatch: "*" }
+								: { expectedSha256: expectedSha }),
+						});
+					}
+
+					const res = await fetchWithLocalBridgeApproval(
+						url,
+						{ method: "POST", headers, body },
+						{
+							fetchImpl: effectiveFetch,
+							onApprovalRequired: approvalHandler,
+						},
+					);
+					if (res.status === 202) {
+						throw new Error("local_bridge_fs_approval_required");
+					}
+
+					let parsedJson: Record<string, unknown> | null = null;
+					try {
+						const rawJson = await res.json();
+						if (rawJson && typeof rawJson === "object") {
+							parsedJson = rawJson as Record<string, unknown>;
+						}
+					} catch {
+						parsedJson = null;
+					}
+
+					if (res.ok) {
+						const nextSha =
+							extractSha256Token(parsedJson?.sha256) ??
+							extractSha256Token(res.headers.get("etag"));
+						if (nextSha) {
+							knownShaByPath.set(norm, nextSha);
+						}
+						return;
+					}
+
+					if ((res.status === 409 || res.status === 412) && attempt === 0) {
+						const etagHeader = res.headers.get("etag");
+						if (
+							parsedJson &&
+							Object.prototype.hasOwnProperty.call(parsedJson, "currentSha256")
+						) {
+							const cur = parsedJson.currentSha256;
+							if (cur === null) {
+								knownShaByPath.set(norm, null);
+							} else {
+								const curSha = extractSha256Token(cur);
+								if (curSha) {
+									knownShaByPath.set(norm, curSha);
+								} else {
+									await probeCanonicalSha(norm);
+								}
+							}
+						} else if (isAbsentEtag(etagHeader)) {
+							knownShaByPath.set(norm, null);
+						} else {
+							const etagSha = extractSha256Token(etagHeader);
+							if (etagSha) {
+								knownShaByPath.set(norm, etagSha);
+							} else {
+								await probeCanonicalSha(norm);
+							}
+						}
+						continue;
+					}
+
+					knownShaByPath.delete(norm);
+					throw new Error(`local_bridge_fs_http_${res.status}`);
+				}
+				return;
+			}
+
 			if (resolveTransportMode() === "relay" && bytes.byteLength > RELAY_CHUNK_BYTES) {
 				if (bytes.byteLength > MAX_BRIDGE_RAW_BYTES) {
 					throw new Error("local_bridge_relay_file_too_large");
@@ -486,6 +709,9 @@ export function createLocalBridgeWebFs(
 				body: { path: norm },
 				userInitiated: options?.userInitiated === true,
 			});
+			if (isCanonicalAxJsonRelPath(norm)) {
+				knownShaByPath.set(norm, null);
+			}
 		},
 
 		async removeDir(path: string, options?: WebFsActionOptions): Promise<void> {

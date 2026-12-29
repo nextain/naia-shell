@@ -389,6 +389,8 @@ export interface AppConfig {
 	customBgs?: string[];
 	sttProvider?: SttProviderId;
 	sttModel?: string;
+	/** Opt-in full-duplex voice barge-in during TTS playback. Default false (half-duplex echo-safe mode). */
+	voiceBargeInEnabled?: boolean;
 	ttsEnabled?: boolean;
 	ttsVoice?: string;
 	ttsProvider?: TtsProviderId;
