@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { KIOSK_JINA_DEFAULT_BACKGROUND } from "../../character-theme";
-import { setWebAssetsModeForTests } from "../../web-runtime/web-assets";
+import {
+	setWebAssetsModeForTests,
+	WEB_DEFAULT_BACKGROUND_URL,
+} from "../../web-runtime/web-assets";
 import { resetSpeechAssetPrewarmForTests } from "../nva-speech/speech-asset-prewarm";
 import { PrebakedAvatarRenderer } from "../prebaked-renderer";
 import type { NvaManifest } from "../../nva";
@@ -294,12 +296,8 @@ describe("deleted OPFS theme background fallback (RED)", () => {
 		) => Promise<string>;
 		stubOpfsMissingFile();
 		const user = "opfs://naia-adk/naia-settings/background/mine.png";
-		await expect(load(user, [user])).resolves.toBe(
-			`/backgrounds/${KIOSK_JINA_DEFAULT_BACKGROUND}`,
-		);
-		await expect(load(user, [])).resolves.toBe(
-			`/backgrounds/${KIOSK_JINA_DEFAULT_BACKGROUND}`,
-		);
+		await expect(load(user, [user])).resolves.toBe(WEB_DEFAULT_BACKGROUND_URL);
+		await expect(load(user, [])).resolves.toBe(WEB_DEFAULT_BACKGROUND_URL);
 	});
 
 	it("(g) rejects an unlisted OPFS path when the caller passes a non-empty allowlist", async () => {
@@ -359,7 +357,7 @@ describe("deleted OPFS theme background fallback (RED)", () => {
 		// Explicit non-empty allowlist: the unlisted path must fall back even
 		// though its OPFS file exists.
 		await expect(load(unlisted, [listed])).resolves.toBe(
-			`/backgrounds/${KIOSK_JINA_DEFAULT_BACKGROUND}`,
+			WEB_DEFAULT_BACKGROUND_URL,
 		);
 		// The listed entry and the default empty allowlist still resolve.
 		await expect(load(listed, [listed])).resolves.toBe("blob:allowlist-probe");

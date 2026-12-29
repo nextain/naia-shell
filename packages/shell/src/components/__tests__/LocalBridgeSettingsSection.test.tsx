@@ -2522,6 +2522,18 @@ describe("LocalBridgeSettingsSection", () => {
 			expect(
 				formatSafeBridgeDisplayName("Office Bearer\nsecret-tok-123", "br_123", "Unnamed"),
 			).toBe("Unnamed");
+			expect(
+				formatSafeBridgeDisplayName("Office\t\r\nDesktop\x00\x07", "br_123", "Unnamed"),
+			).toBe("Office Desktop");
+			expect(
+				formatSafeBridgeDisplayName("C:\\Users\\alice\\workspace", "br_123", "Unnamed"),
+			).toBe("Unnamed");
+			expect(
+				formatSafeBridgeDisplayName("/home/alice/project", "br_123", "Unnamed"),
+			).toBe("Unnamed");
+			expect(
+				formatSafeBridgeDisplayName("/etc/passwd", "br_123", "Unnamed"),
+			).toBe("Unnamed");
 
 			await setLocale("en");
 			const fetchMock = vi.fn(async (input: RequestInfo | URL) => {

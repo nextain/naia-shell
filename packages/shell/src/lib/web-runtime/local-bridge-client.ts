@@ -4208,22 +4208,33 @@ export function formatSafeBridgeDisplayName(
 	identifier: string | null | undefined,
 	unnamedLabel: string,
 ): string {
-	const raw = (deviceName ?? "").trim();
+	if (typeof deviceName !== "string") return unnamedLabel;
+	const normalizedWhitespace = deviceName.replace(/[\t\r\n]+/g, " ");
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: strip remaining non-printable ASCII control characters
+	const stripped = normalizedWhitespace
+		.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "")
+		.trim();
 	const trimmedId = (identifier ?? "").trim();
-	if (!raw) return unnamedLabel;
+	if (!stripped) return unnamedLabel;
 	if (
-		/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/i.test(raw) ||
-		/\bBearer\s+\S+/i.test(raw) ||
-		/\bsk-[A-Za-z0-9_-]{8,}/.test(raw) ||
-		/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/.test(raw)
+		/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/i.test(deviceName) ||
+		/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/i.test(stripped) ||
+		/\bBearer\s+\S+/i.test(deviceName) ||
+		/\bBearer\s+\S+/i.test(stripped) ||
+		/\bsk-[A-Za-z0-9_-]{8,}/.test(deviceName) ||
+		/\bsk-[A-Za-z0-9_-]{8,}/.test(stripped) ||
+		/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/.test(deviceName) ||
+		/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/.test(stripped) ||
+		/^[a-zA-Z]:[\\/]/.test(stripped) ||
+		/^\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\//i.test(stripped)
 	) {
 		return unnamedLabel;
 	}
-	if (trimmedId && raw.toLowerCase() === trimmedId.toLowerCase()) {
+	if (trimmedId && stripped.toLowerCase() === trimmedId.toLowerCase()) {
 		return unnamedLabel;
 	}
 	const escapedId = trimmedId ? escapeDisplayRegExp(trimmedId) : "";
-	let cleaned = raw
+	let cleaned = stripped
 		.replace(/\b(?:https?|wss?):\/\/[^\s)\]]+/gi, " ")
 		.replace(/\[[0-9a-fA-F]*:[0-9a-fA-F:]+\](?::\d{1,5})?/g, " ")
 		.replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b/g, " ")

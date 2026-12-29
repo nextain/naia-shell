@@ -53,7 +53,7 @@ is separated across three boundaries:
   bound to a Naia account for multi-PC auto-discovery, the daemon persists the
   account binding credential in `account-binding.json` under its state directory
   with restrictive file permissions (`0600` on POSIX). Remove it at any time via
-  the UI unbind action or by deleting `account-binding.json` and restarting the
+  POST /v1/account/unbind or by deleting `account-binding.json` and restarting the
   daemon.
 
 For multi-PC setups on the same Naia account, additional PCs join in `standby`
