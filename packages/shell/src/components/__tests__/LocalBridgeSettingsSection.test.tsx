@@ -1679,4 +1679,128 @@ describe("LocalBridgeSettingsSection", () => {
 			).toBe("relay");
 		});
 	});
+
+	describe("collapsed advanced connection accordion", () => {
+		it("starts collapsed by default standalone, hides hardcoded endpoint placeholders, and expands on summary click", async () => {
+			await setLocale("en");
+			render(<LocalBridgeSettingsSection />);
+
+			const details = screen.getByTestId(
+				"local-bridge-advanced-connection",
+			) as HTMLDetailsElement;
+			const summary = screen.getByTestId(
+				"local-bridge-advanced-connection-summary",
+			);
+			expect(details.open).toBe(false);
+			expect(summary.textContent).toBe(
+				"Advanced connection settings (manual URL & relay)",
+			);
+
+			// Probe and pairing controls remain accessible outside <details>
+			expect(details.contains(screen.getByTestId("local-bridge-probe-btn"))).toBe(
+				false,
+			);
+			expect(details.contains(screen.getByTestId("local-bridge-pair-code"))).toBe(
+				false,
+			);
+			expect(details.contains(screen.getByTestId("local-bridge-pair-btn"))).toBe(
+				false,
+			);
+			expect(details.contains(screen.getByTestId("local-bridge-revoke-btn"))).toBe(
+				false,
+			);
+
+			// Bridge URL input has localized placeholder, never hardcoded http://127.0.0.1:3940
+			const urlInput = screen.getByTestId("local-bridge-url") as HTMLInputElement;
+			expect(details.contains(urlInput)).toBe(true);
+			expect(urlInput.placeholder).toBe("Local bridge URL");
+			expect(urlInput.placeholder).not.toContain("127.0.0.1:3940");
+
+			// Clicking summary expands <details>
+			fireEvent.click(summary);
+			expect(details.open).toBe(true);
+
+			// Switching to relay exposes relay URL & bridge ID inputs without hardcoded wss://api.naia.land/relay
+			const transportSelect = screen.getByTestId(
+				"local-bridge-transport-mode",
+			) as HTMLSelectElement;
+			expect(details.contains(transportSelect)).toBe(true);
+			fireEvent.change(transportSelect, { target: { value: "relay" } });
+
+			const relayInput = screen.getByTestId(
+				"local-bridge-relay-url",
+			) as HTMLInputElement;
+			const bridgeIdInput = screen.getByTestId(
+				"local-bridge-bridge-id",
+			) as HTMLInputElement;
+			expect(details.contains(relayInput)).toBe(true);
+			expect(details.contains(bridgeIdInput)).toBe(true);
+			expect(relayInput.placeholder).toBe("Custom relay server URL");
+			expect(relayInput.placeholder).not.toContain("wss://api.naia.land/relay");
+			expect(bridgeIdInput.placeholder).not.toContain("br_");
+
+			// Clicking summary again collapses <details>
+			fireEvent.click(summary);
+			expect(details.open).toBe(false);
+		});
+
+		it("stays collapsed by default when signed in with auto-discovered Master Bridge", async () => {
+			await setLocale("ko");
+			const secretAccountToken = "gw_live_collapsed_master_tok_1229";
+			setLocalBridgeToken("paired-bridge-tok-1229", true);
+			setWebChatEngine("local-bridge");
+
+			const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+				if (String(input).endsWith("/v1/account/master-bridge")) {
+					return jsonResponse({
+						accountId: "acct_luke_01",
+						masterBridgeId: "pc-master-home",
+						masterEpoch: 1,
+						leaseUntil: 1_796_700_000_000,
+						relayUrl: "wss://api.naia.land",
+						bridges: [
+							{
+								bridgeId: "pc-master-home",
+								deviceName: "PC Bazzite AI",
+								platform: "linux",
+								role: "master",
+								online: true,
+							},
+						],
+					});
+				}
+				return jsonResponse({ ok: true, adapters: [], models: [] });
+			}) as unknown as typeof fetch;
+
+			render(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchMock}
+					accountTokenOverride={secretAccountToken}
+					accountApiBaseUrlOverride="https://api-dev.naia.land"
+				/>,
+			);
+
+			await waitFor(() => {
+				expect(
+					(
+						screen.getByTestId(
+							"local-bridge-transport-mode",
+						) as HTMLSelectElement
+					).value,
+				).toBe("relay");
+			});
+
+			const details = screen.getByTestId(
+				"local-bridge-advanced-connection",
+			) as HTMLDetailsElement;
+			expect(details.open).toBe(false);
+			expect(
+				screen.getByTestId("local-bridge-advanced-connection-summary").textContent,
+			).toBe("고급 연결 설정 (수동 주소 · 릴레이)");
+			expect(
+				(screen.getByTestId("local-bridge-relay-url") as HTMLInputElement)
+					.placeholder,
+			).toBe("사용자 지정 릴레이 서버 주소");
+		});
+	});
 });

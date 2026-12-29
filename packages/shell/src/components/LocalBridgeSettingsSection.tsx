@@ -287,6 +287,7 @@ export function LocalBridgeSettingsSection({
 		);
 	const [copiedManual, setCopiedManual] = useState(false);
 	const [manualOpen, setManualOpen] = useState(false);
+	const [advancedConnectionOpen, setAdvancedConnectionOpen] = useState(false);
 	const [adapterAutoSwitchNotice, setAdapterAutoSwitchNotice] = useState<
 		string | null
 	>(null);
@@ -1944,96 +1945,123 @@ export function LocalBridgeSettingsSection({
 					{t("localBridge.step2Title")}
 				</div>
 
-				<div className="settings-field">
-					<label htmlFor="local-bridge-transport-mode">
-						{t("localBridge.transportMode")}
-					</label>
-					<select
-						id="local-bridge-transport-mode"
-						data-testid="local-bridge-transport-mode"
-						value={config.transportMode === "relay" ? "relay" : "http"}
-						onChange={(e) => {
-							const nextMode = e.target.value === "relay" ? "relay" : "http";
-							updateConfig({
-								transportMode: nextMode,
-							});
-							persistDesktopPermissions(
-								desktopWorkspaceAllow,
-								desktopAllowExec,
-								desktopAllowBrowser,
-								{ transportMode: nextMode },
-							);
+				<details
+					className="local-bridge-advanced-details"
+					data-testid="local-bridge-advanced-connection"
+					open={advancedConnectionOpen}
+					onToggle={(e) =>
+						setAdvancedConnectionOpen(
+							(e.currentTarget as HTMLDetailsElement).open,
+						)
+					}
+				>
+					<summary
+						className="local-bridge-advanced-summary"
+						data-testid="local-bridge-advanced-connection-summary"
+						data-track-id="settings.local-bridge.toggle-advanced-connection"
+						onClick={(e) => {
+							e.preventDefault();
+							setAdvancedConnectionOpen((prev) => !prev);
 						}}
 					>
-						<option value="http">{t("localBridge.transportHttp")}</option>
-						<option value="relay">{t("localBridge.transportRelay")}</option>
-					</select>
-				</div>
+						{t("localBridge.advancedConnectionSummary")}
+					</summary>
+					<div className="local-bridge-advanced-body">
+						<div className="settings-field">
+							<label htmlFor="local-bridge-transport-mode">
+								{t("localBridge.transportMode")}
+							</label>
+							<select
+								id="local-bridge-transport-mode"
+								data-testid="local-bridge-transport-mode"
+								value={config.transportMode === "relay" ? "relay" : "http"}
+								onChange={(e) => {
+									const nextMode = e.target.value === "relay" ? "relay" : "http";
+									updateConfig({
+										transportMode: nextMode,
+									});
+									persistDesktopPermissions(
+										desktopWorkspaceAllow,
+										desktopAllowExec,
+										desktopAllowBrowser,
+										{ transportMode: nextMode },
+									);
+								}}
+							>
+								<option value="http">{t("localBridge.transportHttp")}</option>
+								<option value="relay">{t("localBridge.transportRelay")}</option>
+							</select>
+						</div>
 
-				{config.transportMode === "relay" && (
-					<>
-						<div className="settings-field">
-							<label htmlFor="local-bridge-relay-url">
-								{t("localBridge.relayUrl")}
-							</label>
-							<input
-								id="local-bridge-relay-url"
-								type="text"
-								data-testid="local-bridge-relay-url"
-								value={config.relayUrl ?? ""}
-								onChange={(e) => {
-									const nextRelayUrl = e.target.value;
-									updateConfig({ relayUrl: nextRelayUrl });
-									persistDesktopPermissions(
-										desktopWorkspaceAllow,
-										desktopAllowExec,
-										desktopAllowBrowser,
-										{ relayUrl: nextRelayUrl },
-									);
-								}}
-								placeholder="wss://api.naia.land/relay"
-							/>
-						</div>
-						<div className="settings-field">
-							<label htmlFor="local-bridge-bridge-id">
-								{t("localBridge.bridgeId")}
-							</label>
-							<input
-								id="local-bridge-bridge-id"
-								type="text"
-								data-testid="local-bridge-bridge-id"
-								value={config.bridgeId ?? ""}
-								onChange={(e) => {
-									const nextBridgeId = e.target.value;
-									updateConfig({ bridgeId: nextBridgeId });
-									persistDesktopPermissions(
-										desktopWorkspaceAllow,
-										desktopAllowExec,
-										desktopAllowBrowser,
-										{ bridgeId: nextBridgeId },
-									);
-								}}
-								placeholder="br_..."
-							/>
-						</div>
-					</>
-				)}
+						{config.transportMode === "relay" && (
+							<>
+								<div className="settings-field">
+									<label htmlFor="local-bridge-relay-url">
+										{t("localBridge.relayUrl")}
+									</label>
+									<input
+										id="local-bridge-relay-url"
+										type="text"
+										data-testid="local-bridge-relay-url"
+										value={config.relayUrl ?? ""}
+										onChange={(e) => {
+											const nextRelayUrl = e.target.value;
+											updateConfig({ relayUrl: nextRelayUrl });
+											persistDesktopPermissions(
+												desktopWorkspaceAllow,
+												desktopAllowExec,
+												desktopAllowBrowser,
+												{ relayUrl: nextRelayUrl },
+											);
+										}}
+										placeholder={t("localBridge.relayUrlPlaceholder")}
+									/>
+								</div>
+								<div className="settings-field">
+									<label htmlFor="local-bridge-bridge-id">
+										{t("localBridge.bridgeId")}
+									</label>
+									<input
+										id="local-bridge-bridge-id"
+										type="text"
+										data-testid="local-bridge-bridge-id"
+										value={config.bridgeId ?? ""}
+										onChange={(e) => {
+											const nextBridgeId = e.target.value;
+											updateConfig({ bridgeId: nextBridgeId });
+											persistDesktopPermissions(
+												desktopWorkspaceAllow,
+												desktopAllowExec,
+												desktopAllowBrowser,
+												{ bridgeId: nextBridgeId },
+											);
+										}}
+										placeholder={t("localBridge.bridgeId")}
+									/>
+								</div>
+							</>
+						)}
+
+						{config.transportMode !== "relay" && (
+							<div className="settings-field">
+								<label htmlFor="local-bridge-url">
+									{t("localBridge.bridgeUrlLabel")}
+								</label>
+								<input
+									id="local-bridge-url"
+									type="text"
+									data-testid="local-bridge-url"
+									value={config.baseUrl}
+									onChange={(e) => updateConfig({ baseUrl: e.target.value })}
+									placeholder={t("localBridge.bridgeUrlPlaceholder")}
+								/>
+							</div>
+						)}
+					</div>
+				</details>
 
 				<div className="settings-field">
-					{config.transportMode !== "relay" && (
-						<label htmlFor="local-bridge-url">{t("localBridge.bridgeUrlLabel")}</label>
-					)}
 					<div className="settings-row">
-						{config.transportMode !== "relay" && (
-							<input
-								id="local-bridge-url"
-								type="text"
-								data-testid="local-bridge-url"
-								value={config.baseUrl}
-								onChange={(e) => updateConfig({ baseUrl: e.target.value })}
-								placeholder="http://127.0.0.1:3940"
-							/>
-						)}
 						<button
 							type="button"
 							className="btn-secondary"
