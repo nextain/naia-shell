@@ -294,6 +294,7 @@ describe("NVA manifest contract (v0.2)", () => {
 			styleLabel: string;
 			animations: string[];
 			clips: string[];
+			stackedClips?: string[];
 			removedFiles: string[];
 		}> = [
 			{
@@ -326,11 +327,29 @@ describe("NVA manifest contract (v0.2)", () => {
 			},
 			{
 				dirName: "jina-anime",
-				metaName: "Jina",
+				metaName: "지나",
 				styleLabel: "애니 화풍",
-				animations: ["guidance", "idea"],
-				clips: ["idle", "talking-ko", "guidance", "idea"],
-				removedFiles: ["idle.stacked.mp4", "motion.webm"],
+				animations: ["greeting", "custom-0ea4b907", "custom-c50bed32"],
+				clips: [
+					"idle",
+					"talking",
+					"greeting",
+					"custom-0ea4b907",
+					"custom-c50bed32",
+				],
+				stackedClips: [
+					"idle.stacked.mp4",
+					"talking.stacked.mp4",
+					"greeting.stacked.mp4",
+					"custom-0ea4b907.stacked.mp4",
+					"custom-c50bed32.stacked.mp4",
+				],
+				removedFiles: [
+					"guidance.webm",
+					"idea.webm",
+					"talking-ko.webm",
+					"motion.webm",
+				],
 			},
 			{
 				dirName: "minho",
@@ -383,6 +402,11 @@ describe("NVA manifest contract (v0.2)", () => {
 			}
 			for (const removed of bundle.removedFiles) {
 				expect(existsSync(path.join(bundleDir, "clips", removed))).toBe(false);
+			}
+			for (const stackedFile of bundle.stackedClips ?? []) {
+				expect(
+					existsSync(path.join(bundleDir, "clips", stackedFile)),
+				).toBe(true);
 			}
 			for (const stacked of Object.values(manifest.stacked_alpha?.clips ?? {})) {
 				expect(existsSync(path.join(bundleDir, stacked))).toBe(true);
