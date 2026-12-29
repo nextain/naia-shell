@@ -2,14 +2,17 @@ import { notifyAxWorkspaceChanged } from "../ax-dashboard/ax-store";
 import { t } from "../../lib/i18n";
 import { isKioskDemo } from "../../lib/kiosk-demo/flag";
 import { Logger } from "../../lib/logger";
-import { WEB_ADK_PATH, webAdkOpfsPath } from "../../lib/web-runtime/web-adk-path";
+import { webAdkOpfsPath } from "../../lib/web-runtime/web-adk-path";
 import { isWebMode } from "../../lib/web-runtime/web-assets";
 import {
 	getWebFs,
 	isLocalBridgeWebFsActive,
 	isMasAdkWebFsActive,
 } from "../../lib/web-runtime/web-fs";
-import { withWorkspaceImportLock } from "../../lib/web-runtime/web-workspace-files";
+import {
+	WEB_WORKSPACE_IMPORT_ROOT,
+	withWorkspaceImportLock,
+} from "../../lib/web-runtime/web-workspace-files";
 import {
 	NAIA_WORD_APP_ID,
 	RHWP_APP_ID,
@@ -495,15 +498,15 @@ export function installRhwpHostBridge(
 			}
 
 			const overwrite = data.overwrite === true;
-			const relSegments = [
-				"docs",
-				...subDirCheck.segments,
-				nameCheck.fileName,
-			];
-			const relSubPath = relSegments.join("/");
-			const opfsRelPath = webAdkOpfsPath(relSubPath);
-			const parentRelDir = webAdkOpfsPath(relSegments.slice(0, -1).join("/"));
-			const logicalPath = `${WEB_ADK_PATH}/${relSubPath}`;
+			const docsRootLogicalPath = `${WEB_WORKSPACE_IMPORT_ROOT}/docs`;
+			const subPathSegments = [...subDirCheck.segments, nameCheck.fileName];
+			const logicalPath = `${docsRootLogicalPath}/${subPathSegments.join("/")}`;
+			const opfsRelPath = webAdkOpfsPath(logicalPath);
+			const parentLogicalDir =
+				subDirCheck.segments.length > 0
+					? `${docsRootLogicalPath}/${subDirCheck.segments.join("/")}`
+					: docsRootLogicalPath;
+			const parentRelDir = webAdkOpfsPath(parentLogicalDir);
 
 			Logger.debug("RhwpHostBridge", "Handling naia-word:save-to-docs", {
 				requestId,
@@ -512,6 +515,8 @@ export function installRhwpHostBridge(
 				overwrite,
 			});
 
+			// Save via getWebFs() + withWorkspaceImportLock under WEB_WORKSPACE_IMPORT_ROOT/docs
+			// so files match WebWorkspace.tsx / Editor.tsx / web-workspace-files.ts (design.md §2.4 #6).
 			void withWorkspaceImportLock(async () => {
 				const fs = getWebFs();
 				const existed = await fs.exists(opfsRelPath);
@@ -531,12 +536,16 @@ export function installRhwpHostBridge(
 					path: logicalPath,
 					action: "write",
 				});
-				Logger.debug("RhwpHostBridge", "Saved naia-word document to docs/", {
-					requestId,
-					path: logicalPath,
-					byteLength: rawBytes.byteLength,
-					overwritten: existed,
-				});
+				Logger.debug(
+					"RhwpHostBridge",
+					"Saved naia-word document to work/docs/",
+					{
+						requestId,
+						path: logicalPath,
+						byteLength: rawBytes.byteLength,
+						overwritten: existed,
+					},
+				);
 				reply({
 					ok: true,
 					path: logicalPath,

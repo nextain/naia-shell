@@ -556,7 +556,7 @@ describe("rhwp-host-bridge — naia-word:save-to-docs host handler", () => {
 		vi.clearAllMocks();
 	});
 
-	it("saves valid .docx and .hwpx files into OPFS docs/ (and optional subDir), notifies workspace, and replies with resolved origin", async () => {
+	it("saves valid .docx and .hwpx files into OPFS work/docs/ (and optional subDir), notifies workspace, and replies with resolved origin", async () => {
 		const memFs = createMemoryWebFs();
 		setWebFsForTests(memFs);
 		const workspaceEvents: Array<{ scope: string; path: string; action: string }> = [];
@@ -589,18 +589,18 @@ describe("rhwp-host-bridge — naia-word:save-to-docs host handler", () => {
 					type: NAIA_WORD_SAVE_TO_DOCS_RESULT_MESSAGE_TYPE,
 					requestId: "save-1",
 					ok: true,
-					path: "opfs://naia-adk/docs/notice.docx",
+					path: "opfs://naia-adk/work/docs/notice.docx",
 					fileName: "notice.docx",
 					bytesLength: zipDocxBytes.byteLength,
 					overwritten: false,
 				},
 				"*",
 			);
-			const saved = await memFs.readBytes?.("naia-adk/docs/notice.docx");
+			const saved = await memFs.readBytes?.("naia-adk/work/docs/notice.docx");
 			expect(saved).toEqual(zipDocxBytes);
 			expect(workspaceEvents).toContainEqual({
 				scope: "docs",
-				path: "opfs://naia-adk/docs/notice.docx",
+				path: "opfs://naia-adk/work/docs/notice.docx",
 				action: "write",
 			});
 
@@ -627,25 +627,25 @@ describe("rhwp-host-bridge — naia-word:save-to-docs host handler", () => {
 					type: NAIA_WORD_SAVE_TO_DOCS_RESULT_MESSAGE_TYPE,
 					requestId: "save-2",
 					ok: true,
-					path: "opfs://naia-adk/docs/2026/summer/camp.hwpx",
+					path: "opfs://naia-adk/work/docs/2026/summer/camp.hwpx",
 					fileName: "camp.hwpx",
 					bytesLength: zipDocxBytes.byteLength,
 					overwritten: false,
 				},
 				"https://dev.naia.land",
 			);
-			expect(await memFs.exists("naia-adk/docs/2026/summer/camp.hwpx")).toBe(
-				true,
-			);
+			expect(
+				await memFs.exists("naia-adk/work/docs/2026/summer/camp.hwpx"),
+			).toBe(true);
 		} finally {
 			dispose();
 			unsubWorkspace();
 		}
 	});
 
-	it("returns FILE_EXISTS without modifying existing file when overwrite is false, and replaces when overwrite is true", async () => {
+	it("returns FILE_EXISTS without modifying existing work/docs file when overwrite is false, and replaces when overwrite is true", async () => {
 		const memFs = createMemoryWebFs();
-		await memFs.writeBytes("naia-adk/docs/notice.docx", zipDocxBytes);
+		await memFs.writeBytes("naia-adk/work/docs/notice.docx", zipDocxBytes);
 		setWebFsForTests(memFs);
 
 		const { iframe, fakeWindow, postMessage } = makeFakeFrame();
@@ -674,12 +674,12 @@ describe("rhwp-host-bridge — naia-word:save-to-docs host handler", () => {
 					requestId: "exists-1",
 					ok: false,
 					errorCode: "FILE_EXISTS",
-					path: "opfs://naia-adk/docs/notice.docx",
+					path: "opfs://naia-adk/work/docs/notice.docx",
 				}),
 				"*",
 			);
 			// Original bytes untouched
-			expect(await memFs.readBytes?.("naia-adk/docs/notice.docx")).toEqual(
+			expect(await memFs.readBytes?.("naia-adk/work/docs/notice.docx")).toEqual(
 				zipDocxBytes,
 			);
 
@@ -706,14 +706,14 @@ describe("rhwp-host-bridge — naia-word:save-to-docs host handler", () => {
 					type: NAIA_WORD_SAVE_TO_DOCS_RESULT_MESSAGE_TYPE,
 					requestId: "overwrite-1",
 					ok: true,
-					path: "opfs://naia-adk/docs/notice.docx",
+					path: "opfs://naia-adk/work/docs/notice.docx",
 					fileName: "notice.docx",
 					bytesLength: updatedZipBytes.byteLength,
 					overwritten: true,
 				},
 				"*",
 			);
-			expect(await memFs.readBytes?.("naia-adk/docs/notice.docx")).toEqual(
+			expect(await memFs.readBytes?.("naia-adk/work/docs/notice.docx")).toEqual(
 				updatedZipBytes,
 			);
 		} finally {
