@@ -8,6 +8,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
 	generateBridgeIdentity,
 	hashPairingCode,
+	loadAccountBinding,
+	sanitizeAccountDeviceName,
+	saveAccountBinding,
 	signBridgeChallenge,
 } from "../src/index.js";
 import {
@@ -890,5 +893,68 @@ describe("naia-relay CLI account auth, public URL, and durable epoch store", () 
 			});
 			expect(failRes.status).toBe(401);
 		}, 15_000);
+	});
+
+	describe("sanitizeAccountDeviceName and account-binding.json persistence", () => {
+		const commaWinPath = ["C:", "Users", "Smith, Alice", "work"].join("\\");
+		const parenWinPath = ["C:", "Users", "Alice (Work)", "projects"].join("\\");
+
+		it("redacts embedded credentials and punctuation-containing sensitive OS paths, and falls back on bare sensitive paths", () => {
+			expect(
+				sanitizeAccountDeviceName(`Office ${commaWinPath}`, "safe-host"),
+			).toBe("Office");
+			expect(
+				sanitizeAccountDeviceName(`Office ${parenWinPath}`, "safe-host"),
+			).toBe("Office");
+			expect(
+				sanitizeAccountDeviceName('Office {"accountToken":"demo-value"}', "safe-host"),
+			).toBe('Office {"accountToken":[REDACTED]}');
+			expect(
+				sanitizeAccountDeviceName("/Users/alice/.ssh/id_ed25519", "safe-host"),
+			).toBe("safe-host");
+		});
+
+		it("persists sanitized deviceName in account-binding.json and reloads without leaking Alice, Smith, or demo-value", async () => {
+			const cases: Array<{ rawDeviceName: string; expectedDeviceName: string }> = [
+				{
+					rawDeviceName: `Office ${commaWinPath}`,
+					expectedDeviceName: "Office",
+				},
+				{
+					rawDeviceName: `Office ${parenWinPath}`,
+					expectedDeviceName: "Office",
+				},
+				{
+					rawDeviceName: 'Office {"accountToken":"demo-value"}',
+					expectedDeviceName: 'Office {"accountToken":[REDACTED]}',
+				},
+			];
+
+			for (const testCase of cases) {
+				const stateDir = await makeTempDir("naia-account-binding-");
+				const saved = await saveAccountBinding(stateDir, {
+					accountToken: "valid-account-token-123",
+					accountId: "acc-sanitize-1",
+					deviceName: testCase.rawDeviceName,
+					platform: "pc",
+				});
+				expect(saved.deviceName).toBe(testCase.expectedDeviceName);
+
+				const bindingPath = path.join(stateDir, "account-binding.json");
+				const rawOnDisk = await fs.readFile(bindingPath, "utf8");
+				const parsedOnDisk = JSON.parse(rawOnDisk) as { deviceName?: string };
+				expect(parsedOnDisk.deviceName).toBe(testCase.expectedDeviceName);
+				expect(parsedOnDisk.deviceName).not.toContain("Alice");
+				expect(parsedOnDisk.deviceName).not.toContain("Smith");
+				expect(parsedOnDisk.deviceName).not.toContain("demo-value");
+
+				const loaded = await loadAccountBinding(stateDir);
+				expect(loaded).not.toBeNull();
+				expect(loaded?.deviceName).toBe(testCase.expectedDeviceName);
+				expect(loaded?.deviceName).not.toContain("Alice");
+				expect(loaded?.deviceName).not.toContain("Smith");
+				expect(loaded?.deviceName).not.toContain("demo-value");
+			}
+		});
 	});
 });
