@@ -191,24 +191,46 @@ import {
 
 const CUSTOM_MODEL_SENTINEL = "__custom__";
 
+function escapeRegExp(value: string): string {
+	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 export function formatAccountBridgeLabel(
 	bridge: { bridgeId: string; deviceName?: string | null },
 	unnamedLabel: string,
 ): string {
 	const raw = bridge.deviceName?.trim() ?? "";
-	if (!raw || raw === bridge.bridgeId) {
+	const trimmedBridgeId = bridge.bridgeId.trim();
+	if (!raw || raw === trimmedBridgeId) {
 		return unnamedLabel;
 	}
-	const cleaned = raw
+	let cleaned = raw;
+	if (trimmedBridgeId) {
+		const escapedId = escapeRegExp(trimmedBridgeId);
+		cleaned = cleaned
+			.replace(new RegExp(`\\(\\s*${escapedId}\\s*\\)`, "gi"), " ")
+			.replace(new RegExp(`\\[\\s*${escapedId}\\s*\\]`, "gi"), " ")
+			.replace(
+				new RegExp(
+					`(^|[\\s_\\-–—:|/·,(\\[])(${escapedId})(?=$|[\\s_\\-–—:|/·,)\\]])`,
+					"gi",
+				),
+				(_match, sep: string) => (sep === "(" || sep === "[" ? sep : " "),
+			);
+	}
+	cleaned = cleaned
 		.replace(/\(\s*br_[A-Za-z0-9_-]+\s*\)/gi, " ")
 		.replace(/\[\s*br_[A-Za-z0-9_-]+\s*\]/gi, " ")
-		.replace(/\bbr_[A-Za-z0-9_-]+/gi, " ")
-		.replace(/\(\s*[-–—:|/·,\s]*\)/g, " ")
-		.replace(/\[\s*[-–—:|/·,\s]*\]/g, " ")
+		.replace(
+			/(^|[\s_\-–—:|/·,(\[])br_[A-Za-z0-9_-]+/gi,
+			(_match, sep: string) => (sep === "(" || sep === "[" ? sep : " "),
+		)
+		.replace(/\(\s*[_\-–—:|/·,\s]*\)/g, " ")
+		.replace(/\[\s*[_\-–—:|/·,\s]*\]/g, " ")
 		.replace(/\s+/g, " ")
-		.replace(/^[\s\-–—:|/·,]+|[\s\-–—:|/·,]+$/g, "")
+		.replace(/^[\s_\-–—:|/·,]+|[\s_\-–—:|/·,]+$/g, "")
 		.trim();
-	if (!cleaned || cleaned === bridge.bridgeId) {
+	if (!cleaned || cleaned === trimmedBridgeId) {
 		return unnamedLabel;
 	}
 	return cleaned;

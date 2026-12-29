@@ -2092,7 +2092,31 @@ describe("LocalBridgeSettingsSection", () => {
 			).toBe("Studio");
 			expect(
 				formatAccountBridgeLabel(
+					{ bridgeId: "br_hidden_999", deviceName: "Studio_br_hidden_999" },
+					"This PC",
+				),
+			).toBe("Studio");
+			expect(
+				formatAccountBridgeLabel(
+					{ bridgeId: "br_other_111", deviceName: "Studio_br_hidden_999" },
+					"This PC",
+				),
+			).toBe("Studio");
+			expect(
+				formatAccountBridgeLabel(
+					{ bridgeId: "custom_bridge_77", deviceName: "Studio_custom_bridge_77" },
+					"This PC",
+				),
+			).toBe("Studio");
+			expect(
+				formatAccountBridgeLabel(
 					{ bridgeId: "br_hidden_999", deviceName: "br_hidden_999" },
+					"This PC",
+				),
+			).toBe("This PC");
+			expect(
+				formatAccountBridgeLabel(
+					{ bridgeId: "br_hidden_999", deviceName: "_br_hidden_999_" },
 					"This PC",
 				),
 			).toBe("This PC");
@@ -2112,6 +2136,14 @@ describe("LocalBridgeSettingsSection", () => {
 								deviceName: "Studio (br_hidden_999)",
 								platform: "linux",
 								role: "master",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_hidden_777",
+								deviceName: "Studio_br_hidden_999",
+								platform: "windows",
+								role: "standby",
 								online: true,
 								relayUrl: "wss://api.naia.land/relay",
 							},
@@ -2143,6 +2175,14 @@ describe("LocalBridgeSettingsSection", () => {
 			expect(masterItem.textContent).toContain("Studio");
 			expect(masterItem.textContent).not.toContain("br_hidden_999");
 
+			const underscoreItem = await screen.findByTestId(
+				"account-bridge-item-br_hidden_777",
+			);
+			expect(underscoreItem.textContent).toContain("Studio");
+			expect(underscoreItem.textContent).not.toContain("Studio_");
+			expect(underscoreItem.textContent).not.toContain("br_hidden_999");
+			expect(underscoreItem.textContent).not.toContain("br_hidden_777");
+
 			const standbyItem = await screen.findByTestId(
 				"account-bridge-item-br_hidden_888",
 			);
@@ -2154,6 +2194,14 @@ describe("LocalBridgeSettingsSection", () => {
 			);
 			expect(panelMasterItem.textContent).toContain("Studio");
 			expect(panelMasterItem.textContent).not.toContain("br_hidden_999");
+
+			const panelUnderscoreItem = await screen.findByTestId(
+				"master-account-bridge-br_hidden_777",
+			);
+			expect(panelUnderscoreItem.textContent).toContain("Studio");
+			expect(panelUnderscoreItem.textContent).not.toContain("Studio_");
+			expect(panelUnderscoreItem.textContent).not.toContain("br_hidden_999");
+			expect(panelUnderscoreItem.textContent).not.toContain("br_hidden_777");
 
 			const panelStandbyItem = await screen.findByTestId(
 				"master-account-bridge-br_hidden_888",
