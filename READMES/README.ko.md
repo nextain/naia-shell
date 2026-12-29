@@ -1,4 +1,4 @@
-**English** | [한국어](READMES/README.ko.md)
+[English](../README.md) | **한국어**
 
 > 참고: 이 파일이 한국어 정본 미러입니다. 영어 원문은 [README.md](../README.md)입니다.
 
@@ -38,8 +38,8 @@ OpenAI 호환 LLM 무엇이든)에 `naia-bridge`와 `naia-mcp`로 얼굴과 목�
 클라우드 로그인 없이도 **100% 오프라인**으로 바로 동작합니다. 반면 **Mac App
 Store(MAS)** 샌드박스 빌드(`packages/shell/src-tauri/tauri.conf.mas.json`,
 `naia_bridge_sidecar.rs`)는 macOS 앱 샌드박스 제약으로 인해 내장 `naia-bridge`
-사이드카 리소스를 제외하며, 사용자가 별도로 실행한 `127.0.0.1`의 `naia-bridge`
-(또는 WSS 릴레이)에 연결합니다. Tauri/Rust 데스크톱 런타임은 대화 UI·음성·
+사이드카 리소스를 제외하며, 사용자가 별도로 실행한 로컬 루프백 전용 `naia-bridge`
+(또는 암호화 아웃바운드 릴레이)에 연결합니다. Tauri/Rust 데스크톱 런타임은 대화 UI·음성·
 아바타를 그리고 [naia-agent](https://github.com/nextain/naia-agent) gRPC 연동도
 지원합니다. 앱 코어는 헥사고날 아키텍처로 구축되었고, 이 레포는 Naia Visual Agent
 스택의 대표 공개 표면입니다.
@@ -50,7 +50,7 @@ Store(MAS)** 샌드박스 빌드(`packages/shell/src-tauri/tauri.conf.mas.json`,
 |---|---|---|---|
 | 아바타 제작 | 캐릭터 카드(`.png` / `.json` / `.charx`) → `.nva` 비디오 아바타 + `.naia` 테마. VRM/Live2D/블렌더 리깅 불필요 | VRM/Live2D 모델 + 리깅 작업 | 없음 — 텍스트 전용 |
 | 립싱크 | 사전 생성 발화 아틀라스 기반 브라우저 실시간 립싱크 재생(`.nva`) | 실시간 VRM 입 모양 모프 | 없음 |
-| 실행 환경 | 단일 소스 `naia-shell`: 무설치 브라우저 PWA ([www.naia.land/app](https://www.naia.land/app), WebGPU/WebLLM + OPFS 로컬 파일) 또는 네이티브 데스크톱 앱 (Windows `.exe`/`.msi`, Direct macOS `.dmg`, Linux는 내장 `naia-bridge`로 설치 즉시 100% 오프라인 동작; Mac App Store 샌드박스 빌드는 사용자가 별도 실행한 `127.0.0.1` `naia-bridge` 또는 WSS 릴레이에 연결) | 앱 설치 + GPU 모델 | 터미널 / 웹 채팅 |
+| 실행 환경 | 단일 소스 `naia-shell`: 무설치 브라우저 PWA ([www.naia.land/app](https://www.naia.land/app), WebGPU/WebLLM + OPFS 로컬 파일) 또는 네이티브 데스크톱 앱 (Windows `.exe`/`.msi`, Direct macOS `.dmg`, Linux는 내장 `naia-bridge`로 설치 즉시 100% 오프라인 동작; Mac App Store 샌드박스 빌드는 사용자가 별도 실행한 로컬 루프백 전용 `naia-bridge` 또는 암호화 아웃바운드 릴레이에 연결) | 앱 설치 + GPU 모델 | 터미널 / 웹 채팅 |
 | 에이전트·작업 공간 | 내장 파일 탐색기, 문서/슬라이드 도구, 정적 웹 게시(`p.naia.land`)에 더해 `naia-bridge`(구독 CLI / 로컬 OpenAI / SSH)와 `naia-mcp`(메모리·지식 MCP 서버) | 채팅 + TTS 오버레이 | 도구로 파일 처리, 얼굴·목소리 없음 |
 
 ## 이 모노레포에 오늘 들어 있는 것 (`v0.2.6`)
@@ -58,7 +58,7 @@ Store(MAS)** 샌드박스 빌드(`packages/shell/src-tauri/tauri.conf.mas.json`,
 | 패키지 | 설명 |
 |---|---|
 | `packages/shell` (`naia-shell`) | 단일 소스 웹 + 네이티브 데스크톱 비주얼 셸 — 채팅 UI, 아바타, 음성 I/O, OPFS 로컬 작업 공간, 내장 `나이아 브릿지` 앱 및 최상위 `설정 > 로컬 연결` |
-| `packages/naia-bridge` (`@nextain/naia-bridge` `2.0.0`) | 로컬 브릿지 (네이티브 데스크톱 앱 내장 및 npm 단독 실행 지원): 구독 CLI, 로컬 OpenAI 호환 엔드포인트, SSH 릴레이, 계정 기반 1-마스터 PC 자동 발견(`standby` + `masterEpoch` 펜싱) 및 아웃바운드 암호화 `wss://` 릴레이 |
+| `packages/naia-bridge` (`@nextain/naia-bridge` `2.0.0`) | 로컬 브릿지 (네이티브 데스크톱 앱 내장 및 npm 단독 실행 지원): 구독 CLI, 로컬 OpenAI 호환 엔드포인트, SSH 릴레이, 계정 기반 1-마스터 PC 자동 발견(`standby` + `masterEpoch` 펜싱) 및 암호화 아웃바운드 릴레이 |
 | `packages/naia-mcp` (`@nextain/naia-mcp` `0.2.0`) | 메모리·지식 베이스 MCP 서버 (개인 네임스페이스, 브라우저 게이트 도구) |
 | `packages/character-player` (`@naia/character-player`) | 캐릭터 카드 + `.nva` 아바타용 무의존 브라우저 플레이어 |
 | `packages/bgm-sidecar` (`@naia/bgm-sidecar`) | 환경 사이드카 (BGM) — 뇌가 죽어도 살아남음 |
@@ -123,8 +123,11 @@ NAIA_WEB_AGENT_DIR="$(pwd)/../naia-agent" \
 pnpm -C packages/shell build
 ```
 
-출력된 로컬 URL을 브라우저에서 여세요. 전체 Tauri 데스크톱 패키징 경로는
-[`docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md)에 정리되어 있습니다.
+출력된 로컬 URL을 브라우저에서 여세요. 기여자 온보딩과 전체 Tauri 데스크톱
+패키징 경로는 [`READMES/CONTRIBUTING.ko.md`](CONTRIBUTING.ko.md)
+([English](../.github/CONTRIBUTING.md)),
+[`docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md),
+[`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md)에 정리되어 있습니다.
 
 ## 내 에이전트에 얼굴 달기 (`naia-bridge`와 `naia-mcp`)
 
@@ -133,8 +136,8 @@ pnpm -C packages/shell build
 로그인 없이도 100% 오프라인으로 즉시 동작합니다. 반면 **Mac App Store(MAS)**
 샌드박스 빌드(`packages/shell/src-tauri/tauri.conf.mas.json`,
 `naia_bridge_sidecar.rs`)는 macOS 앱 샌드박스 제약으로 내장 `naia-bridge`
-사이드카 리소스를 제외하며, 사용자가 별도 실행한 `127.0.0.1`의 `naia-bridge`
-(또는 WSS 릴레이)에 연결합니다. 별도 PC나 서버에서 단독 실행해 Claude Code,
+사이드카 리소스를 제외하며, 사용자가 별도 실행한 로컬 루프백 전용 `naia-bridge`
+(또는 암호화 아웃바운드 릴레이)에 연결합니다. 별도 PC나 서버에서 단독 실행해 Claude Code,
 Codex, OpenCode, Antigravity, OpenClaw, Hermes, 로컬 OpenAI 호환 LLM 등 어떤
 외부 에이전트든 셸의 얼굴과 목소리를 쓰고, 메모리·지식 도구를 MCP로 받을 수도
 있습니다.
@@ -147,10 +150,11 @@ npx -y @nextain/naia-bridge --allow-exec
 npx -y @nextain/naia-mcp
 ```
 
-**통합 브릿지 UI와 계정 기반 1-마스터 PC 자동 발견:**
+**통합 브릿지 UI, 원클릭 `Connect URL` 및 계정 기반 1-마스터 PC 자동 발견:**
 
 - 내장 **`나이아 브릿지`** 앱 아이콘 또는 최상위 **설정 > `로컬 연결`**에서 웹과 데스크톱이 동일한 단일 브릿지 관리 UI를 제공합니다.
-- 같은 나이아 계정으로 여러 PC를 로그인하면 **1-마스터 PC 자동 발견**이 동작합니다. 추가 PC는 안전하게 `standby` 모드로 합류하며, 필요 시 **"이 PC를 마스터로 지정"**으로 명시적 승격(`masterEpoch` 펜싱)하고 수동 IP·포트 포워딩 없이 아웃바운드 암호화 `wss://` 릴레이로 연결됩니다.
+- 터미널에 출력된 **`Connect URL`** 원클릭으로 바로 연결하거나, 로그인한 **`내 계정의 AI PC 브릿지`** 목록에서 원하는 PC를 선택할 수 있습니다.
+- 같은 나이아 계정으로 여러 PC를 로그인하면 **1-마스터 PC 자동 발견**이 동작합니다. 추가 PC는 안전하게 `standby` 모드로 합류하며, 필요 시 **"이 PC를 마스터로 지정"**으로 명시적 승격(`masterEpoch` 펜싱)하고 수동 IP·포트 포워딩 없이 암호화 아웃바운드 릴레이로 연결됩니다.
 
 **어댑터 권한과 샌드박스 기본값 (최소 권한 원칙):**
 
@@ -203,7 +207,7 @@ P01–P05, 에이전트 페어링, 서명/공증, 루트 구조 게이트):
 - **소스 코드**: Apache License 2.0 — [`LICENSE`](../LICENSE).
 - **AI 컨텍스트** (`.agents/` · `.users/` · `AGENTS.md`): CC-BY-SA 4.0 — [`CONTEXT-LICENSE`](../CONTEXT-LICENSE). 포크의 컨텍스트 변경분도 동일 라이선스로 공유하고 원작자(Nextain)를 명시해야 합니다. 오픈소스 기여 구조와 AI 협업 원칙이 모든 포크에 전파되도록 보호하기 위함입니다.
 
-기여·행동강령·보안: [`.github/`](../.github/).
+기여·행동강령·보안: [`READMES/CONTRIBUTING.ko.md`](CONTRIBUTING.ko.md) ([English](../.github/CONTRIBUTING.md)) 및 [`.github/`](../.github/).
 
 ## 링크
 

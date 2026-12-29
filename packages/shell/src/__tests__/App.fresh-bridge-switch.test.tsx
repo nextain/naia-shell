@@ -43,7 +43,7 @@ describe("fresh bridge workspace switch seed", () => {
 		const seed = buildFreshBridgeWorkspaceSeed(
 			cachedBeforeSwitch,
 			"en",
-			"/Users/ceo/Documents/Naia",
+			"/Users/alice/Documents/Naia",
 		);
 
 		expect(seed.preservedLocale).toBe("ko");
@@ -105,7 +105,7 @@ describe("fresh bridge workspace switch seed", () => {
 			personaDisabled: false,
 			installedWebApps,
 			onboardingComplete: true,
-			workspaceRoot: "/Users/ceo/Documents/Naia",
+			workspaceRoot: "/Users/alice/Documents/Naia",
 		});
 		expect(seed.initialAgentConfig).toEqual({
 			agentName: "뮤즈",

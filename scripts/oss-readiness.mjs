@@ -16,8 +16,28 @@ const tracked = sh("git ls-files").split("\n").map((s) => s.trim()).filter(Boole
 
 const SKIP_EXT = /\.(png|jpg|jpeg|gif|webp|ico|pdf|woff2?|ttf|eot|mp[34]|wav|zip|gz|wasm|node|lock)$/i;
 const SKIP_FILE = /(pnpm-lock\.yaml|package-lock\.json|Cargo\.lock|yarn\.lock|oss-readiness\.mjs|\.gitignore)$/;
+const TEST_FILE = /(^|\/)(test|tests|__tests__|fixtures|mocks)\/|\.(test|spec)\.[cm]?[jt]sx?$/;
 const DUMMY = /(example|dummy|placeholder|sample|your[-_]|<[A-Z_]+>|x{6,}|0{6,}|redacted|changeme|test[-_]|fake|REPLACE|deadbeef)/i;
 const NUL = String.fromCharCode(0);
+
+// Strictly synthetic test-only fixtures (NEVER applied to production source).
+const TEST_SYNTHETIC_USERS = new Set([
+  "alice", "bob", "charlie", "test", "secret", "demo", "example", "dev", "user", "ubuntu", "runner",
+]);
+const RFC1918_CIDR_DOC = /^(?:10\.0\.0\.0\/8|172\.16\.0\.0\/12|192\.168\.0\.0\/16)(?!\d)/;
+const RFC1918_PRIVATE_IP = /^(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}$/;
+const TEST_PLACEHOLDER_TAILSCALE = /^[a-z0-9-]+\.(?:tailnet[a-z0-9]*|tail1234)\.ts\.net$/i;
+const CANONICAL_TEST_VECTORS = new Set([
+  // RFC 7636 Appendix B PKCE test vectors
+  "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+  "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+  // ASN.1 PKCS#8 RSA header prefix (no key material)
+  "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj",
+  "nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj",
+]);
+const TEST_SEQUENTIAL_HEX = /(?:0123456789abcdef|f0e1d2c3b4a59687|1234567890|987654321|abcdef123456)/i;
+const TEST_SYNTHETIC_KEY_MARKER = /(?:secret|must[-_]not|must[-_]never|never[-_]reach|local[-_]only|naia[-_]test|test[-_]key)/i;
+const TEST_SYNTHETIC_ASSIGNED_MARKER = /(?:secret|token|tok[-_]|password|passwd|smoke|e2e|probe|never[-_]|must[-_]not|leak|persist|default[-_]base|alice|bob|123456|987654|abcdef|xyz|999|4444|8822|5544|9911|1225)/i;
 
 const SECRET_RULES = [
   ["gateway-key(hex32.token)", /\b[a-f0-9]{32}\.[A-Za-z0-9_-]{12,}\b/g, false],
@@ -33,15 +53,15 @@ const SECRET_RULES = [
   ["high-entropy-token(40+)", /\b[A-Za-z0-9_-]{40,}\b/g, "entropy"],
 ];
 const PATH_RULES = [
-  ["unix-home", /\/(?:var\/)?home\/(?!runner\b|user\b|node\b|ubuntu\b)[a-z][a-z0-9_-]{1,}\//g],
-  ["macos-home", /\/Users\/(?!runner\b|shared\b)[a-z][a-z0-9_-]{1,}\//g],
-  ["windows-home", /[A-Z]:\\\\?Users\\\\?(?!Public\b|Default\b)[A-Za-z][A-Za-z0-9_ -]{1,}/g],
+  ["unix-home", /\/(?:var\/)?home\/(?!runner\b|user\b|node\b|ubuntu\b)([a-z][a-z0-9_-]{1,})\//g],
+  ["macos-home", /\/Users\/(?!runner\b|shared\b)([a-z][a-z0-9_-]{1,})\//g],
+  ["windows-home", /[A-Z]:\\\\?Users\\\\?(?!Public\b|Default\b)([A-Za-z][A-Za-z0-9_ -]{1,})/g],
 ];
 const LEAK_RULES = [
   ["cloud-run-url", /\bhttps?:\/\/[a-z0-9][a-z0-9-]*\.[a-z0-9-]+\.run\.app\b/g],
   ["gcp-project-num", /\bprojects\/\d{9,}\b/g],
   ["biz-reg-no(KR)", /\b\d{3}-\d{2}-\d{5}\b/g],
-  ["private/cloud-ip", /\b(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168|34\.\d{1,3}|35\.\d{1,3})\.\d{1,3}\.\d{1,3}\b/g],
+  ["private/cloud-ip", /(?<![.\d])(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168|34\.\d{1,3}|35\.\d{1,3})\.\d{1,3}\.\d{1,3}(?!\.\d)\b/g],
   ["tailscale-host", /\b[a-z0-9-]+\.tail[a-z0-9]+\.ts\.net\b/g],
   ["internal-project-slug", /\bcafelua(?:-prod|-dev|-db)?\b(?!-tarot\b)/g], // 메인테이너 내부 GCP 프로젝트 슬러그(bare — 크로스리뷰 발견; 공개 스토어 제품 슬러그 cafelua-tarot 제외)
 ];
@@ -70,6 +90,70 @@ function looksSecret(tok) {
   if (!(hasU && hasL && hasD)) return false; // exclude pure-hex SHA / lowercase IDs
   return entropy(tok) >= 4.2;
 }
+function isSyntheticTestSecret(name, val, line) {
+  if (name === "jwt") {
+    return val.includes(".eyJzdWIiOiIxMjM0NTY3ODkwIn0.");
+  }
+  if (name === "private-key-block") {
+    return /-----BEGIN (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----\\nMIIE\.\.\.\\n-----END /.test(line);
+  }
+  if (name === "openai/anthropic key") {
+    return DUMMY.test(val) || TEST_SEQUENTIAL_HEX.test(val) || TEST_SYNTHETIC_KEY_MARKER.test(val);
+  }
+  if (name === "assigned-secret") {
+    if (CANONICAL_TEST_VECTORS.has(val) || TEST_SEQUENTIAL_HEX.test(val)) return true;
+    return TEST_SYNTHETIC_ASSIGNED_MARKER.test(val) && !looksSecret(val);
+  }
+  if (name === "high-entropy-token(40+)") {
+    if (CANONICAL_TEST_VECTORS.has(val)) return true;
+    if (val === "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U" && line.includes("eyJzdWIiOiIxMjM0NTY3ODkwIn0")) return true;
+    return false;
+  }
+  return false;
+}
+function rustTestLineMask(lines) {
+  const mask = new Array(lines.length).fill(false);
+  let pendingCfgTest = false;
+  let inTest = false;
+  let depth = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!inTest && /^\s*#\[cfg\(test\)\]/.test(line)) {
+      pendingCfgTest = true;
+    }
+    if (inTest) mask[i] = true;
+    let inStr = false;
+    let esc = false;
+    for (let j = 0; j < line.length; j++) {
+      const ch = line[j];
+      if (!inStr && ch === "/" && line[j + 1] === "/") break;
+      if (inStr) {
+        if (esc) { esc = false; continue; }
+        if (ch === "\\") { esc = true; continue; }
+        if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') { inStr = true; continue; }
+      if (ch === "{") {
+        if (pendingCfgTest && !inTest) {
+          inTest = true;
+          pendingCfgTest = false;
+          depth = 1;
+          mask[i] = true;
+        } else if (inTest) {
+          depth++;
+        }
+      } else if (ch === "}" && inTest) {
+        depth--;
+        if (depth <= 0) {
+          inTest = false;
+          depth = 0;
+        }
+      }
+    }
+  }
+  return mask;
+}
 const DUMMY_BIZ = new Set(["123-45-67890", "000-00-00000", "111-11-11111", "123-45-67891"]);
 
 const findings = { secrets: [], paths: [], leaks: [] };
@@ -81,7 +165,11 @@ for (const f of tracked) {
   const p = join(repo, f);
   let body; try { if (statSync(p).size > 2_000_000) continue; body = readFileSync(p, "utf8"); } catch { continue; }
   if (body.indexOf(NUL) !== -1) continue; // binary (nul byte)
-  body.split("\n").forEach((line, i) => {
+  const lines = body.split("\n");
+  const isTestFile = TEST_FILE.test(f);
+  const rsTestMask = !isTestFile && f.endsWith(".rs") ? rustTestLineMask(lines) : null;
+  lines.forEach((line, i) => {
+    const isTestCtx = isTestFile || (rsTestMask ? rsTestMask[i] : false);
     const isPubkey = /pub(lic)?[_-]?key/i.test(line); // 공개키 라인 = 시크릿 아님
     if (!isPubkey) for (const [name, re, mode] of SECRET_RULES) {
       re.lastIndex = 0; let m;
@@ -91,14 +179,36 @@ for (const f of tracked) {
         if (mode === "ctx" && DUMMY.test(val)) continue;
         // quoted-long-hex: 표준 해시(SHA-1=40, SHA-256=64) 또는 해시 컨텍스트 = 시크릿 아님(탐지용 다이제스트).
         if (name === "quoted-long-hex(token)" && (val.length === 40 || val.length === 64 || /sha-?\d|hash|digest|checksum|fingerprint|integrity/i.test(line))) continue;
+        if (isTestCtx && isSyntheticTestSecret(name, val, line)) continue;
         findings.secrets.push({ file: f, line: i + 1, rule: name, val: val.slice(0, 10) + "..." });
         break;
       }
     }
-    for (const [name, re] of PATH_RULES) { re.lastIndex = 0; if (re.test(line)) findings.paths.push({ file: f, line: i + 1, rule: name, val: line.trim().slice(0, 60) }); }
+    for (const [name, re] of PATH_RULES) {
+      re.lastIndex = 0; let m;
+      while ((m = re.exec(line))) {
+        const user = (m[1] ?? "").trim().toLowerCase();
+        if (isTestCtx && TEST_SYNTHETIC_USERS.has(user)) continue;
+        findings.paths.push({ file: f, line: i + 1, rule: name, val: line.trim().slice(0, 60) });
+        break;
+      }
+    }
     for (const [name, re] of LEAK_RULES) {
-      re.lastIndex = 0; const hit = line.match(re);
-      if (hit && !(name === "biz-reg-no(KR)" && DUMMY_BIZ.has(hit[0]))) findings.leaks.push({ file: f, line: i + 1, rule: name, val: hit[0].slice(0, 48) });
+      re.lastIndex = 0; let m;
+      while ((m = re.exec(line))) {
+        const val = m[0];
+        if (name === "biz-reg-no(KR)" && DUMMY_BIZ.has(val)) continue;
+        if (name === "private/cloud-ip") {
+          if (RFC1918_CIDR_DOC.test(line.slice(m.index))) continue;
+          if (isTestCtx && RFC1918_PRIVATE_IP.test(val)) continue;
+        }
+        if (name === "tailscale-host") {
+          if (val.toLowerCase() === "my-pc.tailnet.ts.net") continue;
+          if (isTestCtx && TEST_PLACEHOLDER_TAILSCALE.test(val)) continue;
+        }
+        findings.leaks.push({ file: f, line: i + 1, rule: name, val: val.slice(0, 48) });
+        break;
+      }
     }
   });
   const emails = [...new Set((body.match(EMAIL) || []).filter((e) => !/(example|test|noreply|your|sample)\./i.test(e)))];

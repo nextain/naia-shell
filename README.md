@@ -37,7 +37,7 @@ box — zero separate Node.js installation or cloud login required. The **Mac Ap
 Store (MAS)** sandbox build (`packages/shell/src-tauri/tauri.conf.mas.json`,
 `naia_bridge_sidecar.rs`) excludes embedded `naia-bridge` sidecar resources due
 to macOS App Sandbox restrictions and connects to a separately user-launched
-`naia-bridge` on `127.0.0.1` (or over WSS relay). When paired with the
+`naia-bridge` over local-only loopback (or an encrypted outbound relay). When paired with the
 Tauri/Rust desktop runtime, the shell draws the chat UI, voice, and avatar, and
 also supports spawning [naia-agent](https://github.com/nextain/naia-agent) over
 gRPC. The app core is built on a hexagonal architecture, and this repo is the
@@ -49,7 +49,7 @@ flagship public surface of the Naia Visual Agent stack.
 |---|---|---|---|
 | Avatar creation | Character Card (`.png` / `.json` / `.charx`) → `.nva` video avatar + `.naia` theme. No VRM/Live2D/Blender rigging | VRM/Live2D model + rigging workflow | None — text only |
 | Lip-sync | Pre-baked speech atlas with real-time browser lip-sync playback (`.nva`) | Real-time VRM mouth morphs | None |
-| Runtime | Unified single-source `naia-shell`: zero-install browser PWA ([www.naia.land/app](https://www.naia.land/app)) with WebGPU/WebLLM + OPFS local files, or Native Desktop App (Windows `.exe`/`.msi`, Direct macOS `.dmg`, and Linux bundle embedded `naia-bridge` 100% offline out of the box; Mac App Store sandbox build connects to a user-launched `naia-bridge` on `127.0.0.1` or WSS relay) | App install + GPU model | Terminal / web chat |
+| Runtime | Unified single-source `naia-shell`: zero-install browser PWA ([www.naia.land/app](https://www.naia.land/app)) with WebGPU/WebLLM + OPFS local files, or Native Desktop App (Windows `.exe`/`.msi`, Direct macOS `.dmg`, and Linux bundle embedded `naia-bridge` 100% offline out of the box; Mac App Store sandbox build connects to a user-launched `naia-bridge` over local-only loopback or an encrypted outbound relay) | App install + GPU model | Terminal / web chat |
 | Agent & workspace | Built-in file explorer, document/slide tools, static web publishing (`p.naia.land`), plus `naia-bridge` (subscription CLI / local OpenAI / SSH) and `naia-mcp` (memory & KB MCP server) | Chat + TTS overlay | Files via tools, no face or voice |
 
 ## What ships in this monorepo today (`v0.2.6`)
@@ -57,7 +57,7 @@ flagship public surface of the Naia Visual Agent stack.
 | Package | What it is |
 |---|---|
 | `packages/shell` (`naia-shell`) | Unified single-source Web + Native Desktop visual shell — chat UI, avatar, voice I/O, OPFS local workspace, built-in `Naia Bridge` app & standalone `Settings > Local Connection` |
-| `packages/naia-bridge` (`@nextain/naia-bridge` `2.0.0`) | Local bridge (embedded in the Native Desktop App and available standalone via npm): subscription CLIs, local OpenAI-compatible endpoints, SSH relay, account-based 1-Master PC auto-discovery (`standby` + `masterEpoch` fencing) & outbound encrypted `wss://` relay |
+| `packages/naia-bridge` (`@nextain/naia-bridge` `2.0.0`) | Local bridge (embedded in the Native Desktop App and available standalone via npm): subscription CLIs, local OpenAI-compatible endpoints, SSH relay, account-based 1-Master PC auto-discovery (`standby` + `masterEpoch` fencing) & encrypted outbound relay |
 | `packages/naia-mcp` (`@nextain/naia-mcp` `0.2.0`) | Memory & knowledge-base MCP server (personal namespaces, browser-gated tools) |
 | `packages/character-player` (`@naia/character-player`) | Zero-dependency browser player for Character Cards + `.nva` avatars |
 | `packages/bgm-sidecar` (`@naia/bgm-sidecar`) | Environment sidecar (BGM) — survives even if the brain dies |
@@ -124,8 +124,10 @@ NAIA_WEB_AGENT_DIR="$(pwd)/../naia-agent" \
 pnpm -C packages/shell build
 ```
 
-Then open the printed local URL. The full Tauri desktop packaging path is
-documented in [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
+Then open the printed local URL. Contributor onboarding and full Tauri desktop
+packaging are documented in [`.github/CONTRIBUTING.md`](.github/CONTRIBUTING.md),
+[`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md), and
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## Give your own agent a face (`naia-bridge` & `naia-mcp`)
 
@@ -135,7 +137,7 @@ the box, no separate Node.js or cloud login required). The **Mac App Store
 (MAS)** sandbox build (`packages/shell/src-tauri/tauri.conf.mas.json`,
 `naia_bridge_sidecar.rs`) excludes embedded `naia-bridge` sidecar resources due
 to macOS App Sandbox restrictions and connects to a separately user-launched
-`naia-bridge` on `127.0.0.1` (or over WSS relay). You can also run `naia-bridge`
+`naia-bridge` over local-only loopback (or an encrypted outbound relay). You can also run `naia-bridge`
 standalone on any headless PC or server so any external agent — Claude Code,
 Codex, OpenCode, Antigravity, OpenClaw, Hermes, or a local OpenAI-compatible
 LLM — drives the shell's face and voice, with memory and knowledge tools served
@@ -149,10 +151,11 @@ npx -y @nextain/naia-bridge --allow-exec
 npx -y @nextain/naia-mcp
 ```
 
-**Unified Bridge UI & Account-based One-Master PC Auto-Discovery:**
+**Unified Bridge UI, One-Click `Connect URL` & Account-Based One-Master PC Auto-Discovery:**
 
 - Open the built-in **`Naia Bridge`** app icon or standalone top-level **Settings > `Local Connection`** — both share one unified Bridge management UI across Web and Native Desktop.
-- Sign in on multiple PCs with the same Naia account for **one-Master PC auto-discovery**: additional PCs join safely in `standby` mode and can be explicitly promoted via **"Set this PC as Master"** with `masterEpoch` fencing, connecting over an outbound encrypted `wss://` relay with no manual IP configuration or port forwarding.
+- Connect in one click via the printed **`Connect URL`**, or pick any signed-in machine under **`My Account AI PC Bridges`**.
+- Sign in on multiple PCs with the same Naia account for **one-Master PC auto-discovery**: additional PCs join safely in `standby` mode and can be explicitly promoted via **"Set this PC as Master"** with `masterEpoch` fencing, connecting over an encrypted outbound relay with no manual IP configuration or port forwarding.
 
 **Adapter permissions & sandbox defaults (least privilege):**
 
@@ -209,7 +212,7 @@ Theme** service — your files, your choice.
 - **Source code**: Apache License 2.0 — [`LICENSE`](LICENSE).
 - **AI context** (`.agents/` · `.users/` · `AGENTS.md`): CC-BY-SA 4.0 — [`CONTEXT-LICENSE`](CONTEXT-LICENSE). Context changes in forks stay under the same license with attribution, so the open-source contribution structure and AI collaboration principles propagate to every fork.
 
-Contributing, conduct, and security: [`.github/`](.github/).
+Contributing, conduct, and security: [`.github/CONTRIBUTING.md`](.github/CONTRIBUTING.md) ([한국어](READMES/CONTRIBUTING.ko.md)) and [`.github/`](.github/).
 
 ## Links
 

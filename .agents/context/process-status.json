@@ -1855,7 +1855,7 @@
         "P05": "pending"
       },
       "status": "implemented_pending_visual_review",
-      "verification": "Round 2: focused Vitest suites passed (19 files, 334 passed, 8 skipped); Shell tsc --noEmit passed (0 errors); web-adk-bundle test passed (4/4); ax-embed-single-source.test.tsx passed (1 file, 16/16). Web build reached 6291 transformed modules but failed in web-adk-bundle because /home/nextain/work/naia-adk does not contain target Git commit bbdf430a2e1ca660b46b7ebb5bde35cc030e5084 (HEAD 7dc3542e2, clean checkout); packages/shell/dist/index.html was not freshly written and bundle hash verification is unavailable. Visual review/live web build and P05 remain pending.",
+      "verification": "Round 2: focused Vitest suites passed (19 files, 334 passed, 8 skipped); Shell tsc --noEmit passed (0 errors); web-adk-bundle test passed (4/4); ax-embed-single-source.test.tsx passed (1 file, 16/16). Web build reached 6291 transformed modules but failed in web-adk-bundle because ../naia-adk does not contain target Git commit bbdf430a2e1ca660b46b7ebb5bde35cc030e5084 (HEAD 7dc3542e2, clean checkout); packages/shell/dist/index.html was not freshly written and bundle hash verification is unavailable. Visual review/live web build and P05 remain pending.",
       "evidence": "packages/shell/src/lib/web-runtime/__tests__/web-chat-engine-choice.test.ts; packages/shell/src/lib/web-runtime/__tests__/web-engine-select.test.ts; packages/shell/src/components/__tests__/SettingsTab.test.tsx; packages/shell/src/components/__tests__/LocalBridgeSettingsSection.test.tsx",
       "last_updated": "2026-12-18T05:50:00Z",
       "P05": "pending"
