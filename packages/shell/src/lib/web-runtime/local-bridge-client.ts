@@ -1531,9 +1531,13 @@ export async function connectToAccountBridge(options: {
 	deviceName?: string;
 	platform?: "pc" | "mobile" | "web";
 	persistToken?: boolean;
+	signal?: AbortSignal;
 	fetchImpl?: typeof fetch;
 	webSocketFactory?: (url: string) => WebSocket;
 }): Promise<ConnectToAccountBridgeResult> {
+	if (options.signal?.aborted) {
+		return { ok: false, error: "aborted" };
+	}
 	const relayUrl = options.relayUrl.trim();
 	const bridgeId = options.bridgeId.trim();
 	const accountToken = options.accountToken.trim();
@@ -1552,11 +1556,18 @@ export async function connectToAccountBridge(options: {
 		const transport = await getConnectedRelayTransport(relayUrl, bridgeId, {
 			webSocketFactory: options.webSocketFactory,
 		});
+		if (options.signal?.aborted) {
+			return { ok: false, error: "aborted" };
+		}
 		const pairRes = await transport.pairWithAccountToken({
 			accountToken,
 			deviceName: options.deviceName,
 			platform: options.platform ?? "web",
+			signal: options.signal,
 		});
+		if (options.signal?.aborted) {
+			return { ok: false, error: "aborted" };
+		}
 		if (!pairRes.ok || !pairRes.token) {
 			return {
 				ok: false,
@@ -1576,6 +1587,9 @@ export async function connectToAccountBridge(options: {
 			config: nextCfg,
 		};
 	} catch (err) {
+		if (options.signal?.aborted) {
+			return { ok: false, error: "aborted" };
+		}
 		return {
 			ok: false,
 			error: err instanceof Error ? err.message : String(err),

@@ -46,10 +46,16 @@ import {
 	LOCAL_BRIDGE_CONFIG_KEY,
 	LOCAL_BRIDGE_TOKEN_KEY,
 	clearLocalBridgeToken,
+	connectToAccountBridge,
 	formatLocalBridgeFetchError,
 	formatSafeBridgeDisplayName,
+	getLastLocalBridgeHealth,
+	getLocalBridgeTargetKey,
+	getLocalBridgeToken,
+	loadLocalBridgeConfig,
 	pairLocalBridge,
 	probeLocalBridge,
+	resetLocalBridgeRelayTransport,
 	setLocalBridgeToken,
 } from "../../lib/web-runtime/local-bridge-client";
 import { setWebAssetsModeForTests } from "../../lib/web-runtime/web-assets";
@@ -5331,6 +5337,253 @@ describe("LocalBridgeSettingsSection", () => {
 				(await screen.findByTestId("master-account-bridge-br_v2")).textContent,
 			).toContain("New Mac Studio");
 			expect(screen.queryByTestId("master-account-bridge-br_v1")).toBeNull();
+		});
+
+		it("aborts in-flight connectToAccountBridge on account switch without persisting config, token, health, or connected UI state (r1 fix2)", async () => {
+			await setLocale("en");
+			resetLocalBridgeRelayTransport();
+
+			class FakeRelayWebSocket extends EventTarget {
+				static readonly CONNECTING = 0;
+				static readonly OPEN = 1;
+				static readonly CLOSING = 2;
+				static readonly CLOSED = 3;
+				static instances: FakeRelayWebSocket[] = [];
+
+				readonly url: string;
+				readyState = FakeRelayWebSocket.CONNECTING;
+				sentFrames: Array<Record<string, unknown>> = [];
+				onopen: ((ev: Event) => void) | null = null;
+				onmessage: ((ev: MessageEvent) => void) | null = null;
+				onerror: ((ev: Event) => void) | null = null;
+				onclose: ((ev: CloseEvent) => void) | null = null;
+
+				constructor(url: string) {
+					super();
+					this.url = url;
+					FakeRelayWebSocket.instances.push(this);
+				}
+
+				send(data: string): void {
+					this.sentFrames.push(JSON.parse(data) as Record<string, unknown>);
+				}
+
+				open(): void {
+					this.readyState = FakeRelayWebSocket.OPEN;
+					const ev = new Event("open");
+					this.onopen?.(ev);
+					this.dispatchEvent(ev);
+				}
+
+				emitMessage(payload: Record<string, unknown>): void {
+					const ev = new MessageEvent("message", {
+						data: JSON.stringify(payload),
+					});
+					this.onmessage?.(ev);
+					this.dispatchEvent(ev);
+				}
+
+				close(): void {
+					this.readyState = FakeRelayWebSocket.CLOSED;
+					const ev = new CloseEvent("close");
+					this.onclose?.(ev);
+					this.dispatchEvent(ev);
+				}
+			}
+
+			vi.stubGlobal("WebSocket", FakeRelayWebSocket as unknown as typeof WebSocket);
+			const onBridgeActivated = vi.fn();
+
+			try {
+				const accountASnapshot = {
+					accountId: "acct_a_live",
+					masterBridgeId: "br_a_master",
+					masterEpoch: 7,
+					relayUrl: "wss://api.naia.land/relay",
+					bridges: [
+						{
+							bridgeId: "br_a_master",
+							deviceName: "Account A Master PC",
+							platform: "win32",
+							role: "master",
+							online: true,
+							relayUrl: "wss://api.naia.land/relay",
+						},
+					],
+				};
+
+				const accountBSnapshot = {
+					accountId: "acct_b_live",
+					masterBridgeId: "br_b_master",
+					masterEpoch: 9,
+					relayUrl: "wss://api.naia.land/relay",
+					bridges: [
+						{
+							bridgeId: "br_b_master",
+							deviceName: "Account B Studio",
+							platform: "darwin",
+							role: "master",
+							online: true,
+							relayUrl: "wss://api.naia.land/relay",
+						},
+					],
+				};
+
+				const fetchMock = vi.fn(
+					async (input: RequestInfo | URL, init?: RequestInit) => {
+						const url = String(input);
+						const headers = new Headers(init?.headers);
+						const auth = headers.get("Authorization") ?? "";
+						if (url.includes("/v1/account/master-bridge")) {
+							if (auth === "Bearer tok_acct_a") {
+								return jsonResponse(accountASnapshot);
+							}
+							if (auth === "Bearer tok_acct_b") {
+								return jsonResponse(accountBSnapshot);
+							}
+						}
+						return jsonResponse({ ok: true, adapters: [], models: [] });
+					},
+				) as unknown as typeof fetch;
+
+				const { rerender } = render(
+					<LocalBridgeSettingsSection
+						fetchImpl={fetchMock}
+						onBridgeActivated={onBridgeActivated}
+						accountTokenOverride="tok_acct_a"
+						accountApiBaseUrlOverride="https://api.example.test"
+					/>,
+				);
+
+				// Part 1: Target bridge is already active Master -> Quick Connect enters
+				// connectToAccountBridge directly and pauses during relay WebSocket open.
+				await screen.findByTestId("account-bridge-item-br_a_master");
+				fireEvent.click(screen.getByTestId("account-bridge-connect-btn"));
+				await waitFor(() => {
+					expect(FakeRelayWebSocket.instances.length).toBe(1);
+				});
+
+				// Switch to Account B while relay WebSocket connect is still pending.
+				rerender(
+					<LocalBridgeSettingsSection
+						fetchImpl={fetchMock}
+						onBridgeActivated={onBridgeActivated}
+						accountTokenOverride="tok_acct_b"
+						accountApiBaseUrlOverride="https://api.example.test"
+					/>,
+				);
+				expect(
+					(await screen.findByTestId("account-bridge-item-br_b_master"))
+						.textContent,
+				).toContain("Account B Studio");
+
+				// Resolve Account A's pending WebSocket connect AFTER account switch.
+				FakeRelayWebSocket.instances[0]?.open();
+				await new Promise((r) => setTimeout(r, 30));
+
+				expect(
+					FakeRelayWebSocket.instances[0]?.sentFrames.some(
+						(f) => f.type === "client_pair",
+					),
+				).toBe(false);
+				expect(loadLocalBridgeConfig().bridgeId).not.toBe("br_a_master");
+				expect(getLocalBridgeToken()).toBeFalsy();
+				expect(onBridgeActivated).not.toHaveBeenCalled();
+
+				// Part 2: Enter connectToAccountBridge and pause INSIDE pairWithAccountToken
+				// exchange (WebSocket open, client_pair sent, awaiting client_pair_result).
+				resetLocalBridgeRelayTransport();
+				rerender(
+					<LocalBridgeSettingsSection
+						fetchImpl={fetchMock}
+						onBridgeActivated={onBridgeActivated}
+						accountTokenOverride="tok_acct_a"
+						accountApiBaseUrlOverride="https://api.example.test"
+					/>,
+				);
+				await screen.findByTestId("account-bridge-item-br_a_master");
+				fireEvent.click(screen.getByTestId("account-bridge-connect-btn"));
+				await waitFor(() => {
+					expect(FakeRelayWebSocket.instances.length).toBe(2);
+				});
+				const pairWs = FakeRelayWebSocket.instances[1]!;
+				pairWs.open();
+				await waitFor(() => {
+					expect(
+						pairWs.sentFrames.some(
+							(f) =>
+								f.type === "client_pair" && f.bridgeId === "br_a_master",
+						),
+					).toBe(true);
+				});
+
+				// Switch to Account B WHILE pairWithAccountToken is pending.
+				rerender(
+					<LocalBridgeSettingsSection
+						fetchImpl={fetchMock}
+						onBridgeActivated={onBridgeActivated}
+						accountTokenOverride="tok_acct_b"
+						accountApiBaseUrlOverride="https://api.example.test"
+					/>,
+				);
+				expect(
+					(await screen.findByTestId("account-bridge-item-br_b_master"))
+						.textContent,
+				).toContain("Account B Studio");
+
+				// Late relay pair_result for Account A arrives after account switch.
+				pairWs.emitMessage({
+					type: "client_pair_result",
+					ok: true,
+					token: "leaked_acct_a_device_token",
+					expiresAt: Date.now() + 60_000,
+				});
+				await new Promise((r) => setTimeout(r, 30));
+
+				expect(loadLocalBridgeConfig().bridgeId).not.toBe("br_a_master");
+				expect(getLocalBridgeToken()).toBeFalsy();
+				expect(
+					getLastLocalBridgeHealth(
+						getLocalBridgeTargetKey({
+							...loadLocalBridgeConfig(),
+							transportMode: "relay",
+							relayUrl: "wss://api.naia.land/relay",
+							bridgeId: "br_a_master",
+						}),
+					),
+				).toBeNull();
+				expect(onBridgeActivated).not.toHaveBeenCalled();
+				expect(screen.queryByTestId("account-bridge-item-br_a_master")).toBeNull();
+				expect(
+					screen.getByTestId("account-bridge-item-br_b_master").textContent,
+				).toContain("Account B Studio");
+			} finally {
+				resetLocalBridgeRelayTransport();
+				vi.unstubAllGlobals();
+			}
+		});
+
+		it("connectToAccountBridge returns aborted immediately when given a pre-aborted AbortSignal", async () => {
+			resetLocalBridgeRelayTransport();
+			try {
+				// 1. Pre-aborted signal returns aborted immediately without opening WebSocket.
+				const wsFactory1 = vi.fn();
+				const preAborted = new AbortController();
+				preAborted.abort();
+				const r1 = await connectToAccountBridge({
+					relayUrl: "wss://api.naia.land/relay",
+					bridgeId: "br_abort_1",
+					accountToken: "tok_abort_1",
+					signal: preAborted.signal,
+					webSocketFactory: wsFactory1 as unknown as (url: string) => WebSocket,
+				});
+				expect(r1).toEqual({ ok: false, error: "aborted" });
+				expect(wsFactory1).not.toHaveBeenCalled();
+				expect(loadLocalBridgeConfig().bridgeId).not.toBe("br_abort_1");
+				expect(getLocalBridgeToken()).toBeFalsy();
+			} finally {
+				resetLocalBridgeRelayTransport();
+			}
 		});
 	});
 });
