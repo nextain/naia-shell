@@ -243,7 +243,7 @@ function sanitizeDeviceDisplayText(
 	const text = (value ?? "").trim();
 	if (!text) return fallback;
 	if (
-		/^\s*Bearer\s+/i.test(text) ||
+		/\bBearer\s+\S+/i.test(text) ||
 		/\bsk-[A-Za-z0-9_-]{8,}/.test(text) ||
 		/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/.test(text)
 	) {

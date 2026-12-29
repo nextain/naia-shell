@@ -19388,7 +19388,7 @@ mod tests {
     #[test]
     fn agent_spawn_env_uses_adk_path_not_leftover_home_clone() {
         let leftover = r"C:\Users\Default\naia-adk";
-        let selected = r"D:\alpha-adk";
+        let selected = r"D:\naia-workspace";
         let env = agent_adk_spawn_env(Some(selected));
         assert_eq!(env.naia_adk_path.as_deref(), Some(selected));
         assert_ne!(env.naia_adk_path.as_deref(), Some(leftover));
@@ -19585,9 +19585,9 @@ mod tests {
     fn adk_path_cache_restarts_only_when_the_workspace_changes() {
         let temp = tempfile::tempdir().unwrap();
         let cache = temp.path().join("adk-path");
-        assert!(naia_path_cache_changed(&cache, "D:/alpha-adk"));
-        std::fs::write(&cache, "D:/alpha-adk\n").unwrap();
-        assert!(!naia_path_cache_changed(&cache, "D:/alpha-adk"));
+        assert!(naia_path_cache_changed(&cache, "D:/naia-workspace"));
+        std::fs::write(&cache, "D:/naia-workspace\n").unwrap();
+        assert!(!naia_path_cache_changed(&cache, "D:/naia-workspace"));
         assert!(naia_path_cache_changed(&cache, "D:/naia-adk"));
     }
 

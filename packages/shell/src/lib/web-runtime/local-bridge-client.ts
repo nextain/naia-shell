@@ -4211,7 +4211,7 @@ export function formatSafeBridgeDisplayName(
 	const trimmedId = (identifier ?? "").trim();
 	if (!raw) return unnamedLabel;
 	if (
-		/^\s*Bearer\s+/i.test(raw) ||
+		/\bBearer\s+\S+/i.test(raw) ||
 		/\bsk-[A-Za-z0-9_-]{8,}/.test(raw) ||
 		/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/.test(raw)
 	) {

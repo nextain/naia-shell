@@ -42,6 +42,7 @@ import {
 	LOCAL_BRIDGE_TOKEN_KEY,
 	clearLocalBridgeToken,
 	formatLocalBridgeFetchError,
+	formatSafeBridgeDisplayName,
 	pairLocalBridge,
 	probeLocalBridge,
 	setLocalBridgeToken,
@@ -2468,6 +2469,12 @@ describe("LocalBridgeSettingsSection", () => {
 					"My PC Bridge",
 				),
 			).toBe("Studio");
+			expect(
+				formatSafeBridgeDisplayName("Office Bearer [REDACTED]", "br_123", "Unnamed"),
+			).toBe("Unnamed");
+			expect(
+				formatSafeBridgeDisplayName("Office Bearer secret-tok-123", "br_123", "Unnamed"),
+			).toBe("Unnamed");
 
 			await setLocale("en");
 			const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -2499,6 +2506,14 @@ describe("LocalBridgeSettingsSection", () => {
 								bridgeId: "br_hidden_999",
 								deviceName: "Studio (br_hidden_999)",
 								platform: "macos",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_bearer_embedded",
+								deviceName: "Office Bearer [REDACTED]",
+								platform: "linux",
 								role: "standby",
 								online: true,
 								relayUrl: "wss://api.naia.land/relay",
@@ -2539,6 +2554,18 @@ describe("LocalBridgeSettingsSection", () => {
 				expect(panelItem.textContent).not.toContain("br_hidden_999");
 			}
 
+			const acctBearerItem = await screen.findByTestId(
+				"account-bridge-item-br_bearer_embedded",
+			);
+			expect(acctBearerItem.textContent).not.toContain("Bearer");
+			expect(acctBearerItem.textContent).not.toContain("[REDACTED]");
+
+			const panelBearerItem = await screen.findByTestId(
+				"master-account-bridge-br_bearer_embedded",
+			);
+			expect(panelBearerItem.textContent).not.toContain("Bearer");
+			expect(panelBearerItem.textContent).not.toContain("[REDACTED]");
+
 			// Also verify paired-devices list in MasterBridgeSyncPanel
 			const store = new Map<string, string>();
 			const memStorage = {
@@ -2577,6 +2604,13 @@ describe("LocalBridgeSettingsSection", () => {
 										tokenId: "tok_studio_br",
 										deviceName: "Studio (br_hidden_999)",
 										platform: "macos",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_embedded_bearer",
+										deviceName: "Office Bearer [REDACTED]",
+										platform: "linux",
 										lastSeenAt: "2026-12-29T10:00:00.000Z",
 										revoked: false,
 									},
@@ -2625,6 +2659,12 @@ describe("LocalBridgeSettingsSection", () => {
 			);
 			expect(pairedStudio.textContent).toContain("Studio");
 			expect(pairedStudio.textContent).not.toContain("br_hidden_999");
+
+			const pairedBearer = await screen.findByTestId(
+				"master-sync-device-tok_embedded_bearer",
+			);
+			expect(pairedBearer.textContent).not.toContain("Bearer");
+			expect(pairedBearer.textContent).not.toContain("[REDACTED]");
 		});
 
 		it("omits raw {url} placeholder from localBridge.networkErrorDetail across all 14 locales", async () => {

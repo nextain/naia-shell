@@ -88,6 +88,7 @@ const MAX_DEVICE_NAME_LEN = 128;
 const MAX_LOCAL_URLS = 8;
 const MAX_LOCAL_URL_LEN = 256;
 const PRIVATE_KEY_MARKER_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/i;
+const BEARER_TOKEN_RE = /\bBearer\s+\S+/i;
 const WINDOWS_ABS_PATH_RE = /^[a-zA-Z]:[\\/]/;
 const UNIX_SENSITIVE_PATH_RE = /^\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\//i;
 
@@ -118,6 +119,7 @@ export function sanitizeDeviceName(raw: string | undefined, fallback: string): s
 	if (!stripped) return fallback;
 	if (
 		PRIVATE_KEY_MARKER_RE.test(stripped) ||
+		BEARER_TOKEN_RE.test(stripped) ||
 		WINDOWS_ABS_PATH_RE.test(stripped) ||
 		UNIX_SENSITIVE_PATH_RE.test(stripped)
 	) {
