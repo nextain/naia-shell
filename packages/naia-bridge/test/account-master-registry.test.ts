@@ -277,6 +277,21 @@ describe("AccountMasterRegistry sanitization & ordering", () => {
 		expect(sanitizeDeviceName("Office (https://[::1]:3940/v1)", "br_fallback")).toBe("Office");
 		expect(sanitizeDeviceName("Office [https://[::1]:3940/v1]", "br_fallback")).toBe("Office");
 		expect(
+			sanitizeDeviceName("Office https://[::1]:3940/v1?token=[REDACTED]", "br_fallback"),
+		).toBe("Office");
+		expect(
+			sanitizeDeviceName("Office [https://[::1]:3940/v1?token=[REDACTED]", "br_fallback"),
+		).toBe("Office");
+		expect(
+			sanitizeDeviceName("Office [https://[::1]:3940/v1?token=[REDACTED]]", "br_fallback"),
+		).toBe("Office");
+		expect(
+			sanitizeDeviceName(
+				'Office {"url":"https://[::1]:3940/v1?token=[REDACTED]","password":"my secret"}',
+				"br_fallback",
+			),
+		).toBe('Office {"url":" ","password":[REDACTED]}');
+		expect(
 			sanitizeDeviceName("Officebr_abcdefghijklmnop", "br_fallback", "br_abcdefghijklmnop"),
 		).toBe("Office");
 		expect(sanitizeDeviceName("Officebr_abcdefghijklmnop", "br_fallback")).toBe("Office");

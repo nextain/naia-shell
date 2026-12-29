@@ -4277,7 +4277,7 @@ export function formatSafeBridgeDisplayName(
 	const escapedId = trimmedId ? escapeDisplayRegExp(trimmedId) : "";
 	let cleaned = stripped
 		.replace(
-			/\b[a-z][a-z0-9+.-]{1,15}:\/\/(?:\[[0-9a-fA-F:]+\](?::\d{1,5})?[^\s)\]"'{}<>,]*|[^\s)\]"'{}<>,]+)/gi,
+			/\b[a-z][a-z0-9+.-]{1,15}:\/\/(?:\[[^\s\]"'{}<>,]+\]|[^\s)\]"'{}<>,])+/gi,
 			" ",
 		)
 		.replace(/\[[0-9a-fA-F]*:[0-9a-fA-F:]+\](?::\d{1,5})?/g, " ")
@@ -4315,7 +4315,7 @@ export function formatSafeBridgeDisplayName(
 		.replace(/\(\s*[\s\-–—:|/·,_.;!?]*\)/g, " ")
 		.replace(/\[\s*[\s\-–—:|/·,_.;!?]*\]/g, " ")
 		.replace(/\s{2,}/g, " ")
-		.replace(/^[\s\-–—:|/·,_.;!?]+|[\s\-–—:|/·,_.;!?]+$/g, "")
+		.replace(/^[\s\-–—:|/·,_.;!?]+|[\s\-–—:|/·,_.;!?[(]+$/g, "")
 		.trim();
 	if (
 		!cleaned ||

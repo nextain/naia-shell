@@ -337,6 +337,13 @@ describe("PairingStore [H3]", () => {
 			["Office https://[::1]:3940/v1", "Office"],
 			["Office (https://[::1]:3940/v1)", "Office"],
 			["Office [https://[::1]:3940/v1]", "Office"],
+			["Office https://[::1]:3940/v1?token=[REDACTED]", "Office"],
+			["Office [https://[::1]:3940/v1?token=[REDACTED]", "Office"],
+			["Office [https://[::1]:3940/v1?token=[REDACTED]]", "Office"],
+			[
+				'Office {"url":"https://[::1]:3940/v1?token=[REDACTED]","password":"my secret"}',
+				'Office {"url":" ","password":[REDACTED]}',
+			],
 			["Officebr_abcdefghijklmnop", "Office"],
 			["Office /home/alice/work", "Office"],
 			["Office C:\\Users\\alice\\work", "Office"],

@@ -2571,6 +2571,34 @@ describe("LocalBridgeSettingsSection", () => {
 				formatSafeBridgeDisplayName("Office [https://[::1]:3940/v1]", "br_123", "Unnamed"),
 			).toBe("Office");
 			expect(
+				formatSafeBridgeDisplayName(
+					"Office https://[::1]:3940/v1?token=[REDACTED]",
+					"br_123",
+					"Unnamed",
+				),
+			).toBe("Office");
+			expect(
+				formatSafeBridgeDisplayName(
+					"Office [https://[::1]:3940/v1?token=[REDACTED]",
+					"br_123",
+					"Unnamed",
+				),
+			).toBe("Office");
+			expect(
+				formatSafeBridgeDisplayName(
+					"Office [https://[::1]:3940/v1?token=[REDACTED]]",
+					"br_123",
+					"Unnamed",
+				),
+			).toBe("Office");
+			expect(
+				formatSafeBridgeDisplayName(
+					'Office {"url":"https://[::1]:3940/v1?token=[REDACTED]","password":"my secret"}',
+					"br_123",
+					"Unnamed",
+				),
+			).toBe('Office {"url":" ","password":[REDACTED]}');
+			expect(
 				formatSafeBridgeDisplayName("Officebr_abcdefghijklmnop", "br_abcdefghijklmnop", "Unnamed"),
 			).toBe("Office");
 			expect(
@@ -2812,6 +2840,31 @@ describe("LocalBridgeSettingsSection", () => {
 								relayUrl: "wss://api.naia.land/relay",
 							},
 							{
+								bridgeId: "br_r4_ipv6url_redacted_q",
+								deviceName: "Office https://[::1]:3940/v1?token=[REDACTED]",
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r4_ipv6url_redacted_q_br",
+								deviceName: "Office [https://[::1]:3940/v1?token=[REDACTED]",
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r4_ipv6url_json_pwd",
+								deviceName:
+									'Office {"url":"https://[::1]:3940/v1?token=[REDACTED]","password":"my secret"}',
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
 								bridgeId: "br_abcdefghijklmnop",
 								deviceName: "Officebr_abcdefghijklmnop",
 								platform: "windows",
@@ -2991,6 +3044,20 @@ describe("LocalBridgeSettingsSection", () => {
 				["br_r4_ssh", "Studio", "ssh://"],
 				["br_r4_ipv6url", "Office", "[::1]"],
 				["br_r4_ipv6url_paren", "Office", "https://"],
+				["br_r4_ipv6url_redacted_q", "Office", "]"],
+				["br_r4_ipv6url_redacted_q", "Office", "[REDACTED]"],
+				["br_r4_ipv6url_redacted_q_br", "Office", "["],
+				["br_r4_ipv6url_redacted_q_br", "Office", "]"],
+				[
+					"br_r4_ipv6url_json_pwd",
+					'Office {"url":" ","password":[REDACTED]}',
+					"my secret",
+				],
+				[
+					"br_r4_ipv6url_json_pwd",
+					'Office {"url":" ","password":[REDACTED]}',
+					"[::1]",
+				],
 				["br_abcdefghijklmnop", "Office", "br_abcdefghijklmnop"],
 				["br_r4_unixpath", "Office", "/home/alice"],
 				["br_r4_winpath", "Office", "Users\\alice"],
@@ -3187,6 +3254,28 @@ describe("LocalBridgeSettingsSection", () => {
 										revoked: false,
 									},
 									{
+										tokenId: "tok_r4_ipv6url_redacted_q",
+										deviceName: "Office https://[::1]:3940/v1?token=[REDACTED]",
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r4_ipv6url_redacted_q_br",
+										deviceName: "Office [https://[::1]:3940/v1?token=[REDACTED]",
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r4_ipv6url_json_pwd",
+										deviceName:
+											'Office {"url":"https://[::1]:3940/v1?token=[REDACTED]","password":"my secret"}',
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
 										tokenId: "tok_r4_attached_br",
 										deviceName: "Officebr_abcdefghijklmnop",
 										platform: "windows",
@@ -3361,6 +3450,20 @@ describe("LocalBridgeSettingsSection", () => {
 				["tok_r4_ssh", "Studio", "ssh://"],
 				["tok_r4_ipv6url", "Office", "[::1]"],
 				["tok_r4_ipv6url_paren", "Office", "https://"],
+				["tok_r4_ipv6url_redacted_q", "Office", "]"],
+				["tok_r4_ipv6url_redacted_q", "Office", "[REDACTED]"],
+				["tok_r4_ipv6url_redacted_q_br", "Office", "["],
+				["tok_r4_ipv6url_redacted_q_br", "Office", "]"],
+				[
+					"tok_r4_ipv6url_json_pwd",
+					'Office {"url":" ","password":[REDACTED]}',
+					"my secret",
+				],
+				[
+					"tok_r4_ipv6url_json_pwd",
+					'Office {"url":" ","password":[REDACTED]}',
+					"[::1]",
+				],
 				["tok_r4_attached_br", "Office", "br_abcdefghijklmnop"],
 				["tok_r4_unixpath", "Office", "/home/alice"],
 				["tok_r4_winpath", "Office", "Users\\alice"],

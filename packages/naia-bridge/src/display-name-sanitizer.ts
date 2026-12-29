@@ -9,7 +9,7 @@ const UNIX_SENSITIVE_PATH_RE =
 	/^\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\//i;
 
 const SCHEME_URL_RE =
-	/\b[a-z][a-z0-9+.-]{1,15}:\/\/(?:\[[0-9a-fA-F:]+\](?::\d{1,5})?[^\s)\]"'{}<>,]*|[^\s)\]"'{}<>,]+)/gi;
+	/\b[a-z][a-z0-9+.-]{1,15}:\/\/(?:\[[^\s\]"'{}<>,]+\]|[^\s)\]"'{}<>,])+/gi;
 const BRACKETED_IPV6_RE = /\[[0-9a-fA-F]*:[0-9a-fA-F:]+\](?::\d{1,5})?/g;
 const IPV4_RE = /\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b/g;
 const LOCALHOST_RE = /\blocalhost(?::\d{1,5})?\b/gi;
@@ -135,7 +135,7 @@ export function sanitizeDisplayName(
 		.replace(/\(\s*[\s\-–—:|/·,_.;!?]*\)/g, " ")
 		.replace(/\[\s*[\s\-–—:|/·,_.;!?]*\]/g, " ")
 		.replace(/\s{2,}/g, " ")
-		.replace(/^[\s\-–—:|/·,_.;!?]+|[\s\-–—:|/·,_.;!?]+$/g, "")
+		.replace(/^[\s\-–—:|/·,_.;!?]+|[\s\-–—:|/·,_.;!?[(]+$/g, "")
 		.trim();
 	if (
 		!cleaned ||
