@@ -1,3 +1,4 @@
+import "./SettingsRedesign1219.css";
 import { t as trUi } from "../lib/i18n";
 import {
 	useCallback,

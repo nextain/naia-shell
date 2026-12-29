@@ -357,31 +357,84 @@ describe("Plan A live beta hotfixes — naia-bridge", () => {
 			expect(out.join("")).toBe("첫 번째 두 번째");
 		});
 
-		it("deduplicates Agy cumulative step_update DONE replay", () => {
-			const out: string[] = [];
-			const parser = createAgyJsonlLineParser({ onDelta: (t) => out.push(t) });
-			parser.feedLine(
+		it("deduplicates Agy cumulative step_update DONE replay while preserving repeated active deltas like ha+ha", () => {
+			const out1: string[] = [];
+			const parser1 = createAgyJsonlLineParser({ onDelta: (t) => out1.push(t) });
+			parser1.feedLine(
 				JSON.stringify({
 					event: "step_update",
 					step_update: { step_type: "text", state: "ACTIVE", text_delta: "일정을 " },
 				}),
 				true,
 			);
-			parser.feedLine(
+			parser1.feedLine(
 				JSON.stringify({
 					event: "step_update",
 					step_update: { step_type: "text", state: "ACTIVE", text_delta: "저장했어요." },
 				}),
 				true,
 			);
-			parser.feedLine(
+			parser1.feedLine(
 				JSON.stringify({
 					event: "step_update",
 					step_update: { step_type: "text", state: "DONE", text_delta: "일정을 저장했어요." },
 				}),
 				true,
 			);
-			expect(out.join("")).toBe("일정을 저장했어요.");
+			expect(out1.join("")).toBe("일정을 저장했어요.");
+
+			// Repeated active streaming deltas ("ha" + "ha") must emit "haha",
+			// while a trailing DONE cumulative replay ("haha") is suppressed.
+			const out2: string[] = [];
+			const parser2 = createAgyJsonlLineParser({ onDelta: (t) => out2.push(t) });
+			parser2.feedLine(
+				JSON.stringify({
+					event: "step_update",
+					step_update: { step_type: "text", state: "ACTIVE", text_delta: "ha" },
+				}),
+				true,
+			);
+			parser2.feedLine(
+				JSON.stringify({
+					event: "step_update",
+					step_update: { step_type: "text", state: "ACTIVE", text_delta: "ha" },
+				}),
+				true,
+			);
+			parser2.feedLine(
+				JSON.stringify({
+					event: "step_update",
+					step_update: { step_type: "text", state: "DONE", text_delta: "haha" },
+				}),
+				true,
+			);
+			expect(out2.join("")).toBe("haha");
+
+			// Thought/tool boundary resets accumulatedStepText so a subsequent step is independent
+			const out3: string[] = [];
+			const parser3 = createAgyJsonlLineParser({ onDelta: (t) => out3.push(t) });
+			parser3.feedLine(
+				JSON.stringify({
+					event: "step_update",
+					step_update: { step_type: "text", state: "ACTIVE", text_delta: "OK" },
+				}),
+				true,
+			);
+			parser3.feedLine(
+				JSON.stringify({
+					event: "step_update",
+					step_update: { step_type: "tool", state: "DONE", tool_name: "read_file" },
+				}),
+				true,
+			);
+			parser3.feedLine(
+				JSON.stringify({
+					event: "step_update",
+					step_update: { step_type: "text", state: "DONE", text_delta: "OK" },
+				}),
+				true,
+			);
+			expect(out3.join("")).toBe("OKOK");
 		});
 	});
 });

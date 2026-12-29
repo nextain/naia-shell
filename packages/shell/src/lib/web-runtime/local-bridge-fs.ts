@@ -446,103 +446,106 @@ export function createLocalBridgeWebFs(
 					await probeCanonicalSha(norm);
 				}
 
-				for (let attempt = 0; attempt < 2; attempt++) {
-					const expectedSha = knownShaByPath.get(norm) ?? null;
-					const useRaw = bytes.byteLength > RAW_THRESHOLD_BYTES;
-					const headers: Record<string, string> = {
-						Authorization: `Bearer ${token}`,
-						"Content-Type": useRaw
-							? "application/octet-stream"
-							: "application/json",
-						...(userInitiated ? { "X-Naia-User-Action": "1" } : {}),
-					};
-					let url: string;
-					let body: BodyInit;
-					if (useRaw) {
-						url = `${getBaseUrl()}/v1/fs/write?path=${encodeURIComponent(norm)}`;
-						if (expectedSha === null) {
-							headers["If-None-Match"] = "*";
-						} else {
-							headers["If-Match"] = `"${expectedSha}"`;
-						}
-						body = bytes;
+				const expectedSha = knownShaByPath.get(norm) ?? null;
+				const useRaw = bytes.byteLength > RAW_THRESHOLD_BYTES;
+				const headers: Record<string, string> = {
+					Authorization: `Bearer ${token}`,
+					"Content-Type": useRaw
+						? "application/octet-stream"
+						: "application/json",
+					...(userInitiated ? { "X-Naia-User-Action": "1" } : {}),
+				};
+				let url: string;
+				let body: BodyInit;
+				if (useRaw) {
+					url = `${getBaseUrl()}/v1/fs/write?path=${encodeURIComponent(norm)}`;
+					if (expectedSha === null) {
+						headers["If-None-Match"] = "*";
 					} else {
-						url = `${getBaseUrl()}/v1/fs/write`;
-						body = JSON.stringify({
-							path: norm,
-							dataBase64: bytesToBase64(bytes),
-							...(expectedSha === null
-								? { ifNoneMatch: "*" }
-								: { expectedSha256: expectedSha }),
-						});
+						headers["If-Match"] = `"${expectedSha}"`;
 					}
+					body = bytes;
+				} else {
+					url = `${getBaseUrl()}/v1/fs/write`;
+					body = JSON.stringify({
+						path: norm,
+						dataBase64: bytesToBase64(bytes),
+						...(expectedSha === null
+							? { ifNoneMatch: "*" }
+							: { expectedSha256: expectedSha }),
+					});
+				}
 
-					const res = await fetchWithLocalBridgeApproval(
-						url,
-						{ method: "POST", headers, body },
-						{
-							fetchImpl: effectiveFetch,
-							onApprovalRequired: approvalHandler,
-						},
-					);
-					if (res.status === 202) {
-						throw new Error("local_bridge_fs_approval_required");
+				const res = await fetchWithLocalBridgeApproval(
+					url,
+					{ method: "POST", headers, body },
+					{
+						fetchImpl: effectiveFetch,
+						onApprovalRequired: approvalHandler,
+					},
+				);
+				if (res.status === 202) {
+					throw new Error("local_bridge_fs_approval_required");
+				}
+
+				let parsedJson: Record<string, unknown> | null = null;
+				try {
+					const rawJson = await res.json();
+					if (rawJson && typeof rawJson === "object") {
+						parsedJson = rawJson as Record<string, unknown>;
 					}
+				} catch {
+					parsedJson = null;
+				}
 
-					let parsedJson: Record<string, unknown> | null = null;
-					try {
-						const rawJson = await res.json();
-						if (rawJson && typeof rawJson === "object") {
-							parsedJson = rawJson as Record<string, unknown>;
-						}
-					} catch {
-						parsedJson = null;
+				if (res.ok) {
+					const nextSha =
+						extractSha256Token(parsedJson?.sha256) ??
+						extractSha256Token(res.headers.get("etag"));
+					if (nextSha) {
+						knownShaByPath.set(norm, nextSha);
 					}
+					return;
+				}
 
-					if (res.ok) {
-						const nextSha =
-							extractSha256Token(parsedJson?.sha256) ??
-							extractSha256Token(res.headers.get("etag"));
-						if (nextSha) {
-							knownShaByPath.set(norm, nextSha);
-						}
-						return;
-					}
-
-					if ((res.status === 409 || res.status === 412) && attempt === 0) {
-						const etagHeader = res.headers.get("etag");
-						if (
-							parsedJson &&
-							Object.prototype.hasOwnProperty.call(parsedJson, "currentSha256")
-						) {
-							const cur = parsedJson.currentSha256;
-							if (cur === null) {
-								knownShaByPath.set(norm, null);
-							} else {
-								const curSha = extractSha256Token(cur);
-								if (curSha) {
-									knownShaByPath.set(norm, curSha);
-								} else {
-									await probeCanonicalSha(norm);
-								}
-							}
-						} else if (isAbsentEtag(etagHeader)) {
+				if (res.status === 409 || res.status === 412) {
+					const etagHeader = res.headers.get("etag");
+					if (
+						parsedJson &&
+						Object.prototype.hasOwnProperty.call(parsedJson, "currentSha256")
+					) {
+						const cur = parsedJson.currentSha256;
+						if (cur === null) {
 							knownShaByPath.set(norm, null);
 						} else {
-							const etagSha = extractSha256Token(etagHeader);
-							if (etagSha) {
-								knownShaByPath.set(norm, etagSha);
+							const curSha = extractSha256Token(cur);
+							if (curSha) {
+								knownShaByPath.set(norm, curSha);
 							} else {
-								await probeCanonicalSha(norm);
+								knownShaByPath.delete(norm);
 							}
 						}
-						continue;
+					} else if (isAbsentEtag(etagHeader)) {
+						knownShaByPath.set(norm, null);
+					} else {
+						const etagSha = extractSha256Token(etagHeader);
+						if (etagSha) {
+							knownShaByPath.set(norm, etagSha);
+						} else {
+							knownShaByPath.delete(norm);
+						}
 					}
-
-					knownShaByPath.delete(norm);
-					throw new Error(`local_bridge_fs_http_${res.status}`);
+					const err = new Error(`local_bridge_fs_http_${res.status}`) as Error & {
+						code?: string;
+						status?: number;
+					};
+					err.code = "local_bridge_fs_cas_conflict";
+					err.status = res.status;
+					throw err;
 				}
-				return;
+
+				knownShaByPath.delete(norm);
+				throw new Error(`local_bridge_fs_http_${res.status}`);
 			}
 
 			if (resolveTransportMode() === "relay" && bytes.byteLength > RELAY_CHUNK_BYTES) {

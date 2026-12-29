@@ -6,6 +6,7 @@ import {
 	type AxDocEntry,
 	addAxDocNote,
 	notifyAxWorkspaceChanged,
+	runWithAxCasRetry,
 	validateAxRelativePath,
 	withAxWriteLock,
 } from "./ax-store";
@@ -200,57 +201,59 @@ export async function upsertWorkLedgerCard(
 				? buildResultLinksFromDocPath(input.resultDocPath)
 				: undefined;
 
-	return withAxWriteLock(async () => {
-		const store = await readWorkLedgerStore(fs);
-		const nowIso = new Date().toISOString();
-		const existingIndex = input.id
-			? store.items.findIndex((i) => i.id === input.id)
-			: -1;
-		const existing = existingIndex >= 0 ? store.items[existingIndex] : undefined;
+	return withAxWriteLock(() =>
+		runWithAxCasRetry(async () => {
+			const store = await readWorkLedgerStore(fs);
+			const nowIso = new Date().toISOString();
+			const existingIndex = input.id
+				? store.items.findIndex((i) => i.id === input.id)
+				: -1;
+			const existing = existingIndex >= 0 ? store.items[existingIndex] : undefined;
 
-		const nextCard = normalizeLedgerCard({
-			...existing,
-			id: input.id?.trim() || existing?.id || generateId("work"),
-			title,
-			role: input.role ?? existing?.role ?? "naia",
-			status: input.status ?? existing?.status ?? "open",
-			due: input.due !== undefined ? input.due : (existing?.due ?? null),
-			note: input.note !== undefined ? input.note : (existing?.note ?? ""),
-			quote: input.quote !== undefined ? input.quote : (existing?.quote ?? ""),
-			workerName:
-				input.workerName !== undefined
-					? input.workerName
-					: (existing?.workerName ?? null),
-			resultLinks: links ?? existing?.resultLinks ?? [],
-			createdAt: existing?.createdAt ?? nowIso,
-			checkedAt:
-				(input.status === "done" || input.status === "dropped")
-					? nowIso
-					: (existing?.checkedAt ?? null),
-		});
+			const nextCard = normalizeLedgerCard({
+				...existing,
+				id: input.id?.trim() || existing?.id || generateId("work"),
+				title,
+				role: input.role ?? existing?.role ?? "naia",
+				status: input.status ?? existing?.status ?? "open",
+				due: input.due !== undefined ? input.due : (existing?.due ?? null),
+				note: input.note !== undefined ? input.note : (existing?.note ?? ""),
+				quote: input.quote !== undefined ? input.quote : (existing?.quote ?? ""),
+				workerName:
+					input.workerName !== undefined
+						? input.workerName
+						: (existing?.workerName ?? null),
+				resultLinks: links ?? existing?.resultLinks ?? [],
+				createdAt: existing?.createdAt ?? nowIso,
+				checkedAt:
+					(input.status === "done" || input.status === "dropped")
+						? nowIso
+						: (existing?.checkedAt ?? null),
+			});
 
-		const nextItems = [...store.items];
-		if (existingIndex >= 0) {
-			nextItems[existingIndex] = nextCard;
-		} else {
-			nextItems.unshift(nextCard);
-		}
-		const nextStore: AxWorkLedgerStore = {
-			version: 1,
-			updatedAt: nowIso,
-			items: nextItems,
-		};
-		await fs.writeBytes(
-			webAdkOpfsPath(AX_WORK_LEDGER_REL_PATH),
-			JSON.stringify(nextStore, null, 2),
-		);
-		notifyAxWorkspaceChanged({
-			scope: "work",
-			path: AX_WORK_LEDGER_REL_PATH,
-			action: "upsert",
-		});
-		return nextCard;
-	});
+			const nextItems = [...store.items];
+			if (existingIndex >= 0) {
+				nextItems[existingIndex] = nextCard;
+			} else {
+				nextItems.unshift(nextCard);
+			}
+			const nextStore: AxWorkLedgerStore = {
+				version: 1,
+				updatedAt: nowIso,
+				items: nextItems,
+			};
+			await fs.writeBytes(
+				webAdkOpfsPath(AX_WORK_LEDGER_REL_PATH),
+				JSON.stringify(nextStore, null, 2),
+			);
+			notifyAxWorkspaceChanged({
+				scope: "work",
+				path: AX_WORK_LEDGER_REL_PATH,
+				action: "upsert",
+			});
+			return nextCard;
+		}),
+	);
 }
 
 export async function updateWorkLedgerCardStatus(
@@ -259,33 +262,35 @@ export async function updateWorkLedgerCardStatus(
 	fsArg?: WebFs,
 ): Promise<LedgerCardItem | null> {
 	const fs = fsArg ?? getWebFs();
-	return withAxWriteLock(async () => {
-		const store = await readWorkLedgerStore(fs);
-		const idx = store.items.findIndex((item) => item.id === id);
-		if (idx < 0) return null;
-		const nowIso = new Date().toISOString();
-		const updated = normalizeLedgerCard({
-			...store.items[idx],
-			status,
-			checkedAt: status === "done" || status === "dropped" ? nowIso : null,
-		});
-		const nextItems = [...store.items];
-		nextItems[idx] = updated;
-		await fs.writeBytes(
-			webAdkOpfsPath(AX_WORK_LEDGER_REL_PATH),
-			JSON.stringify(
-				{ version: 1, updatedAt: nowIso, items: nextItems } satisfies AxWorkLedgerStore,
-				null,
-				2,
-			),
-		);
-		notifyAxWorkspaceChanged({
-			scope: "work",
-			path: AX_WORK_LEDGER_REL_PATH,
-			action: "upsert",
-		});
-		return updated;
-	});
+	return withAxWriteLock(() =>
+		runWithAxCasRetry(async () => {
+			const store = await readWorkLedgerStore(fs);
+			const idx = store.items.findIndex((item) => item.id === id);
+			if (idx < 0) return null;
+			const nowIso = new Date().toISOString();
+			const updated = normalizeLedgerCard({
+				...store.items[idx],
+				status,
+				checkedAt: status === "done" || status === "dropped" ? nowIso : null,
+			});
+			const nextItems = [...store.items];
+			nextItems[idx] = updated;
+			await fs.writeBytes(
+				webAdkOpfsPath(AX_WORK_LEDGER_REL_PATH),
+				JSON.stringify(
+					{ version: 1, updatedAt: nowIso, items: nextItems } satisfies AxWorkLedgerStore,
+					null,
+					2,
+				),
+			);
+			notifyAxWorkspaceChanged({
+				scope: "work",
+				path: AX_WORK_LEDGER_REL_PATH,
+				action: "upsert",
+			});
+			return updated;
+		}),
+	);
 }
 
 export async function deleteWorkLedgerCard(
@@ -293,29 +298,31 @@ export async function deleteWorkLedgerCard(
 	fsArg?: WebFs,
 ): Promise<boolean> {
 	const fs = fsArg ?? getWebFs();
-	return withAxWriteLock(async () => {
-		const store = await readWorkLedgerStore(fs);
-		const nextItems = store.items.filter((item) => item.id !== id);
-		if (nextItems.length === store.items.length) return false;
-		await fs.writeBytes(
-			webAdkOpfsPath(AX_WORK_LEDGER_REL_PATH),
-			JSON.stringify(
-				{
-					version: 1,
-					updatedAt: new Date().toISOString(),
-					items: nextItems,
-				} satisfies AxWorkLedgerStore,
-				null,
-				2,
-			),
-		);
-		notifyAxWorkspaceChanged({
-			scope: "work",
-			path: AX_WORK_LEDGER_REL_PATH,
-			action: "delete",
-		});
-		return true;
-	});
+	return withAxWriteLock(() =>
+		runWithAxCasRetry(async () => {
+			const store = await readWorkLedgerStore(fs);
+			const nextItems = store.items.filter((item) => item.id !== id);
+			if (nextItems.length === store.items.length) return false;
+			await fs.writeBytes(
+				webAdkOpfsPath(AX_WORK_LEDGER_REL_PATH),
+				JSON.stringify(
+					{
+						version: 1,
+						updatedAt: new Date().toISOString(),
+						items: nextItems,
+					} satisfies AxWorkLedgerStore,
+					null,
+					2,
+				),
+			);
+			notifyAxWorkspaceChanged({
+				scope: "work",
+				path: AX_WORK_LEDGER_REL_PATH,
+				action: "delete",
+			});
+			return true;
+		}),
+	);
 }
 
 // ─── Decisions (`opfs://naia-adk/ax/decisions.json`) ─────────────────────────

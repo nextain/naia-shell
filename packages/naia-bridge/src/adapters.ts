@@ -1007,6 +1007,7 @@ export function createAgyJsonlLineParser(
 			const eventName = parsed.event;
 			if (eventName === "init") {
 				emittedThinkingStatus = false;
+				accumulatedStepText = "";
 				const initObj = isPlainObject(parsed.init) ? parsed.init : null;
 				const cwd =
 					typeof initObj?.cwd === "string" && initObj.cwd.trim().length > 0
@@ -1033,6 +1034,7 @@ export function createAgyJsonlLineParser(
 				const stepType = rawStepType.trim().toLowerCase();
 
 				if (stepType === "thought" || stepType === "thinking" || stepType === "reasoning") {
+					accumulatedStepText = "";
 					if (
 						!emittedThinkingStatus &&
 						typeof step.text_delta === "string" &&
@@ -1050,6 +1052,7 @@ export function createAgyJsonlLineParser(
 
 				if (stepType === "tool") {
 					emittedThinkingStatus = false;
+					accumulatedStepText = "";
 					const toolInfo = isPlainObject(step.tool_info) ? step.tool_info : null;
 					const rawToolName =
 						typeof step.tool_name === "string" && step.tool_name.trim().length > 0
@@ -1081,27 +1084,34 @@ export function createAgyJsonlLineParser(
 					emittedThinkingStatus = false;
 					const stepState =
 						typeof step.state === "string" ? step.state.trim().toUpperCase() : "";
-					if (
-						accumulatedStepText.trim().length > 0 &&
-						step.text_delta.trim() === accumulatedStepText.trim()
-					) {
-						return;
-					}
-					if (
-						stepState === "DONE" &&
-						accumulatedStepText.length > 0 &&
-						step.text_delta.startsWith(accumulatedStepText)
-					) {
-						const suffix = step.text_delta.slice(accumulatedStepText.length);
-						if (suffix.length > 0) {
-							emittedAssistantText = true;
-							accumulatedStepText = step.text_delta;
-							callbacks.onDelta(suffix);
+					const isTerminalStep =
+						stepState === "DONE" ||
+						stepState === "COMPLETED" ||
+						step.is_final === true;
+					if (isTerminalStep && accumulatedStepText.length > 0) {
+						if (
+							step.text_delta === accumulatedStepText ||
+							step.text_delta.trim() === accumulatedStepText.trim()
+						) {
+							accumulatedStepText = "";
+							return;
 						}
-						return;
+						if (step.text_delta.startsWith(accumulatedStepText)) {
+							const suffix = step.text_delta.slice(accumulatedStepText.length);
+							if (suffix.length > 0) {
+								emittedAssistantText = true;
+								callbacks.onDelta(suffix);
+							}
+							accumulatedStepText = "";
+							return;
+						}
 					}
 					emittedAssistantText = true;
-					accumulatedStepText += step.text_delta;
+					if (isTerminalStep) {
+						accumulatedStepText = "";
+					} else {
+						accumulatedStepText += step.text_delta;
+					}
 					callbacks.onDelta(step.text_delta);
 					return;
 				}
@@ -1110,6 +1120,7 @@ export function createAgyJsonlLineParser(
 
 			if (eventName === "result") {
 				emittedThinkingStatus = false;
+				accumulatedStepText = "";
 				const resObj = isPlainObject(parsed.result) ? parsed.result : parsed;
 				const responseText =
 					typeof resObj.response === "string"

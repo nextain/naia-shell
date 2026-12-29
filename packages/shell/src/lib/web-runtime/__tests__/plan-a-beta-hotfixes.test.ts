@@ -1,10 +1,20 @@
 // @vitest-environment jsdom
 import { createHash } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { render } from "@testing-library/react";
+import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { upsertScheduleItem } from "../../../apps/ax-dashboard/ax-store";
+import { LocalBridgeApp } from "../../../apps/local-bridge/LocalBridgeApp";
+import { LOCAL_BRIDGE_ICON_SVG } from "../../../apps/local-bridge/index";
 import {
 	resolveVoiceBargeInEnabled,
 	syncWebSttOnSpeakingChange,
 } from "../../../components/ChatArea";
+import defaultIconPack from "../../default-icon-pack.json";
 import {
 	buildApiSttAudioConstraints,
 	isWebKitGtkUserAgent,
@@ -191,15 +201,158 @@ describe("Plan A live beta hotfixes — naia-shell", () => {
 			expect(writeBodies[1].ifNoneMatch).toBeUndefined();
 			expect(writeBodies[1].expectedSha256).toMatch(/^[a-f0-9]{64}$/);
 
-			// 3) External modification creates stale SHA -> 409 -> refreshes currentSha256 & retries once -> 200
-			const externalBytes = new TextEncoder().encode(JSON.stringify({ items: [{ id: "ext" }] }));
+			// 3) External modification creates stale SHA -> 409 conflict surfaced (NO blind overwrite),
+			//    cached SHA is refreshed so a subsequent caller merge-write succeeds with 200
+			const externalPayload = JSON.stringify({ items: [{ id: "ext" }] });
+			const externalBytes = new TextEncoder().encode(externalPayload);
 			store.set(".ax/schedule.json", externalBytes);
 			const externalSha = sha256Hex(externalBytes);
-			await fs.writeBytes(".ax/schedule.json", JSON.stringify({ items: [{ id: "ext" }, { id: "3" }] }));
+
+			let conflictErr: (Error & { code?: string; status?: number }) | null = null;
+			try {
+				await fs.writeBytes(
+					".ax/schedule.json",
+					JSON.stringify({ items: [{ id: "stale-only" }] }),
+				);
+			} catch (err) {
+				conflictErr = err as Error & { code?: string; status?: number };
+			}
+			expect(conflictErr).toBeInstanceOf(Error);
+			expect(conflictErr?.message).toBe("local_bridge_fs_http_409");
+			expect(conflictErr?.code).toBe("local_bridge_fs_cas_conflict");
+			expect(conflictErr?.status).toBe(409);
+			// External bytes must NOT have been overwritten
+			expect(new TextDecoder().decode(store.get(".ax/schedule.json"))).toBe(externalPayload);
+
+			// Subsequent write uses refreshed externalSha -> 200
+			await fs.writeBytes(
+				".ax/schedule.json",
+				JSON.stringify({ items: [{ id: "ext" }, { id: "3" }] }),
+			);
 			expect(writeBodies[3].expectedSha256).toBe(externalSha);
 			expect(statuses).not.toContain(428);
 			expect(statuses.filter((s) => s === 409)).toHaveLength(1);
 			expect(statuses[statuses.length - 1]).toBe(200);
+		});
+
+		it("recovers from concurrent external .ax/schedule.json edit via upsertScheduleItem CAS re-read/merge against real createBridgeServer", async () => {
+			const bridgeServerPath = path.resolve(
+				__dirname,
+				"../../../../../naia-bridge/dist/server.js",
+			);
+			const bridgeMod = (await import(
+				pathToFileURL(bridgeServerPath).href
+			)) as {
+				createBridgeServer: (opts: {
+					host: string;
+					port: number;
+					stateDir: string;
+					workspaceDir: string;
+					workspaceSource?: "explicit" | "default";
+					requireApproval?: boolean;
+				}) => Promise<{
+					port: number;
+					pairingCode: string;
+					close: () => Promise<void>;
+				}>;
+			};
+
+			const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "naia-plan-a-cas-"));
+			const stateDir = path.join(tmpRoot, "state");
+			const workspaceDir = path.join(tmpRoot, "workspace");
+			fs.mkdirSync(stateDir, { recursive: true });
+			fs.mkdirSync(workspaceDir, { recursive: true });
+
+			const srv = await bridgeMod.createBridgeServer({
+				host: "127.0.0.1",
+				port: 0,
+				stateDir,
+				workspaceDir,
+				workspaceSource: "explicit",
+				requireApproval: false,
+			});
+
+			try {
+				const baseUrl = `http://127.0.0.1:${srv.port}`;
+				const pairRes = await fetch(`${baseUrl}/v1/pair/exchange`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ code: srv.pairingCode }),
+				});
+				expect(pairRes.status).toBe(200);
+				const { token } = (await pairRes.json()) as { token: string };
+
+				const writeStatuses: number[] = [];
+				let injectedConcurrentEdit = false;
+				const scheduleDiskPath = path.join(workspaceDir, ".ax", "schedule.json");
+
+				const interceptFetch: typeof fetch = async (input, init) => {
+					const url = new URL(String(input));
+					// After the 1st item is created, right before the 2nd upsert's first write,
+					// simulate an external process appending an item directly on disk so the
+					// cached SHA becomes stale and the real bridge returns HTTP 409.
+					if (
+						url.pathname === "/v1/fs/write" &&
+						init?.method === "POST" &&
+						writeStatuses.length === 1 &&
+						!injectedConcurrentEdit
+					) {
+						injectedConcurrentEdit = true;
+						const current = JSON.parse(fs.readFileSync(scheduleDiskPath, "utf8")) as {
+							version: 1;
+							agentId: "naia";
+							updatedAt: string;
+							items: Array<Record<string, unknown>>;
+						};
+						current.items.push({
+							id: "ext-concurrent-1",
+							title: "외부 동시 추가 일정",
+							kind: "schedule",
+							status: "todo",
+							start: "2026-12-30T11:00",
+							repeat: "none",
+							updatedAt: "2026-12-29T12:00:00.000Z",
+						});
+						fs.writeFileSync(scheduleDiskPath, `${JSON.stringify(current, null, 2)}\n`, "utf8");
+					}
+					const res = await fetch(input, init);
+					if (url.pathname === "/v1/fs/write") {
+						writeStatuses.push(res.status);
+					}
+					return res;
+				};
+
+				const bridgeFs = createLocalBridgeWebFs({
+					baseUrl: () => baseUrl,
+					getToken: () => token,
+					fetchImpl: interceptFetch,
+				});
+
+				// 1st upsert creates .ax/schedule.json (201)
+				await upsertScheduleItem(
+					{ title: "기존 일정", start: "2026-12-30T09:00" },
+					bridgeFs,
+				);
+				expect(writeStatuses).toEqual([201]);
+
+				// 2nd upsert hits 409 from external edit -> re-reads -> merges -> retries -> 200
+				await upsertScheduleItem(
+					{ title: "신규 병합 일정", start: "2026-12-30T15:00" },
+					bridgeFs,
+				);
+				expect(writeStatuses).toEqual([201, 409, 200]);
+
+				const persisted = JSON.parse(fs.readFileSync(scheduleDiskPath, "utf8")) as {
+					items: Array<{ title: string }>;
+				};
+				const titles = persisted.items.map((item) => item.title);
+				expect(titles).toContain("기존 일정");
+				expect(titles).toContain("외부 동시 추가 일정");
+				expect(titles).toContain("신규 병합 일정");
+			} finally {
+				await srv.close();
+				fs.rmSync(tmpRoot, { recursive: true, force: true });
+			}
 		});
 
 		it("builds shell tools catalog with riskTier none for 6 non-destructive AX tools and keeps gated tools protected", () => {
@@ -403,6 +556,41 @@ describe("Plan A live beta hotfixes — naia-shell", () => {
 			expect(textChunk).toBeDefined();
 			expect(textChunk?.text).toBe("재작성된 응답입니다.");
 			expect(textChunk?.reset).toBe(true);
+		});
+	});
+
+	describe("CEO Naia Bridge icon & direct-open CSS polish", () => {
+		it("registers app-local-bridge.svg in default-icon-pack.json and provides a bright non-currentColor AppBar iconSvg", () => {
+			expect(
+				(defaultIconPack.apps as Record<string, string>)["local-bridge"],
+			).toBe("app-local-bridge.svg");
+
+			const svgPath = path.resolve(
+				__dirname,
+				"../../../../public/brand/home/app-local-bridge.svg",
+			);
+			expect(fs.existsSync(svgPath)).toBe(true);
+			const svgContent = fs.readFileSync(svgPath, "utf8");
+			expect(svgContent).toContain('viewBox="0 0 128 128"');
+			expect(svgContent).toContain('rx="30"');
+
+			expect(LOCAL_BRIDGE_ICON_SVG).not.toContain("currentColor");
+			expect(LOCAL_BRIDGE_ICON_SVG).toContain("<svg");
+			expect(LOCAL_BRIDGE_ICON_SVG).toContain("#ffffff");
+		});
+
+		it("renders LocalBridgeApp with .settings-redesign and .settings-redesign__content classes", () => {
+			const { container, unmount } = render(React.createElement(LocalBridgeApp));
+			try {
+				const root = container.querySelector("section.local-bridge-app.settings-redesign");
+				expect(root).not.toBeNull();
+				const body = container.querySelector(
+					"div.local-bridge-app__body.settings-redesign__content",
+				);
+				expect(body).not.toBeNull();
+			} finally {
+				unmount();
+			}
 		});
 	});
 });

@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import "../../components/SettingsRedesign1219.css";
 import { LocalBridgeSettingsSection } from "../../components/LocalBridgeSettingsSection";
 import { getLocale, t } from "../../lib/i18n";
 import { useAppStore } from "../../stores/app";
@@ -30,7 +31,7 @@ export function LocalBridgeApp() {
 
 	return (
 		<section
-			className="local-bridge-app"
+			className="local-bridge-app settings-redesign"
 			data-testid="local-bridge-app"
 			aria-label={title}
 			style={{
@@ -39,7 +40,7 @@ export function LocalBridgeApp() {
 				width: "100%",
 				height: "100%",
 				minHeight: 0,
-				background: "var(--bg-base, #141824)",
+				background: "var(--bg-primary, #141824)",
 				color: "var(--text-primary, #f1f5f9)",
 			}}
 		>
@@ -93,7 +94,7 @@ export function LocalBridgeApp() {
 				</button>
 			</header>
 			<div
-				className="local-bridge-app__body"
+				className="local-bridge-app__body settings-redesign__content"
 				style={{
 					flex: "1 1 auto",
 					minHeight: 0,
@@ -101,7 +102,9 @@ export function LocalBridgeApp() {
 					padding: "16px 20px 28px",
 				}}
 			>
-				<LocalBridgeSettingsSection viewMode="full" />
+				<div style={{ maxWidth: 880, width: "100%", margin: "0 auto" }}>
+					<LocalBridgeSettingsSection viewMode="full" />
+				</div>
 			</div>
 		</section>
 	);
