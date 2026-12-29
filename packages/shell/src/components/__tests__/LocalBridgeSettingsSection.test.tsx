@@ -2394,5 +2394,25 @@ describe("LocalBridgeSettingsSection", () => {
 			expect(scrubbedRow.textContent).not.toContain("tok_secret_raw_123456");
 			expect(scrubbedRow.textContent).not.toContain("Bearer leak-secret-token");
 		});
+
+		it("keeps local-openai endpoint placeholder free of 127.0.0.1 and 11434", async () => {
+			await setLocale("en");
+			localStorage.setItem(
+				LOCAL_BRIDGE_CONFIG_KEY,
+				JSON.stringify({
+					baseUrl: "http://127.0.0.1:3940",
+					adapter: "local-openai",
+					persistToken: true,
+					transportMode: "http",
+				}),
+			);
+			render(<LocalBridgeSettingsSection />);
+			const endpointInput = screen.getByTestId(
+				"local-bridge-endpoint",
+			) as HTMLInputElement;
+			expect(endpointInput.placeholder).toBeTruthy();
+			expect(endpointInput.placeholder).not.toContain("127.0.0.1");
+			expect(endpointInput.placeholder).not.toContain("11434");
+		});
 	});
 });
