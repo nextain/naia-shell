@@ -118,6 +118,12 @@ describe("scripts/oss-readiness.mjs", () => {
         expectPattern: /\[windows-home\]/,
       },
       {
+        name: "forward-slash Windows tester home path in non-test JSON file",
+        file: ".agents/context/status.json",
+        content: `{"path": "${["C:", "Users", "tester", "AppData", "Local"].join("/")}"}\n`,
+        expectPattern: /\[windows-home\]/,
+      },
+      {
         name: "truncated Cloud Run URL with ellipsis (...run.app)",
         file: "src/app.ts",
         content: `export const u = "${["https://naia-gateway-dev-181404717065", "run.app"].join("...")}";\n`,
