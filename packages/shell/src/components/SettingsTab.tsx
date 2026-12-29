@@ -5692,6 +5692,14 @@ export function SettingsTab() {
 		speakerIdx: number,
 		emotionOverride?: CustomBrowserVoiceEmotionPresetId,
 	): Promise<void> {
+		if (
+			isPreviewing ||
+			previewActiveRef.current ||
+			previewSpeechSynthesisActiveRef.current ||
+			previewAudioRef.current
+		) {
+			stopVoicePreview();
+		}
 		const runId = ++previewRunIdRef.current;
 		previewActiveRef.current = true;
 		setCustomVoiceError("");
@@ -5961,6 +5969,13 @@ export function SettingsTab() {
 		if (isPreviewing) {
 			stopVoicePreview();
 			return;
+		}
+		if (
+			previewActiveRef.current ||
+			previewSpeechSynthesisActiveRef.current ||
+			previewAudioRef.current
+		) {
+			stopVoicePreview();
 		}
 		const runId = ++previewRunIdRef.current;
 		previewActiveRef.current = true;

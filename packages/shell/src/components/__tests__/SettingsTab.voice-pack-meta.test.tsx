@@ -579,6 +579,97 @@ describe("SettingsTab custom browser voice pack metadata UX", () => {
 		}
 	});
 
+	it("immediately resets main preview button to idle when a custom voice preview supersedes an active main preview", async () => {
+		const fs = createMemoryWebFs();
+		const relDir = webAdkOpfsPath("naia-settings/voice-models");
+		await fs.ensureDir(relDir);
+
+		await fs.writeBytes(
+			`${relDir}/solo-pack.onnx.gz`,
+			new Uint8Array([0x1f, 0x8b, 1]),
+		);
+		await fs.writeBytes(
+			`${relDir}/solo-pack.meta.json`,
+			JSON.stringify({
+				id: "solo-pack",
+				displayName: "솔로 보이스",
+				packName: "솔로 보이스",
+				fileName: "solo-pack.onnx.gz",
+				sizeBytes: 1024 * 1024,
+				supportsEmotion: true,
+				voiceCount: 1,
+				defaultSpeakerIndex: 0,
+				speakers: [{ id: 0, name: "솔로 화자" }],
+				emotions: ["neutral", "joy"],
+				sha256Prefix: "111111111111",
+				createdAt: 2000,
+			}),
+		);
+
+		setWebFsForTests(fs);
+		vi.spyOn(pulipTts, "isPulipRuntimeSupported").mockReturnValue(true);
+		vi.spyOn(pulipTts, "getPulipStatus").mockReturnValue({
+			phase: "ready",
+			progress: 1,
+		});
+		vi.spyOn(pulipTts, "subscribePulipStatus").mockReturnValue(() => {});
+
+		const pendingResolvers: Array<(res: { played: boolean }) => void> = [];
+		const previewSpy = vi
+			.spyOn(pulipPreviewLipSync, "speakPulipPreviewWithLipSync")
+			.mockImplementation(
+				() =>
+					new Promise<{ played: boolean }>((resolve) => {
+						pendingResolvers.push(resolve);
+					}),
+			);
+		const cancelSpy = vi
+			.spyOn(pulipPreviewLipSync, "cancelPulipPreviewLipSync")
+			.mockImplementation(() => {});
+
+		render(<SettingsTab />);
+		fireEvent.click(
+			document.querySelector<HTMLButtonElement>('[data-settings-tab="voice"]')!,
+		);
+
+		const mainPreviewBtn = (await screen.findByTestId(
+			"browser-tts-preview-btn",
+		)) as HTMLButtonElement;
+		const customPreviewBtn = (await screen.findByTestId(
+			"custom-browser-voice-preview-solo-pack",
+		)) as HTMLButtonElement;
+
+		expect(mainPreviewBtn.getAttribute("data-preview-state")).toBe("idle");
+
+		// Start main voice preview -> main button switches to Stop ("playing")
+		fireEvent.click(mainPreviewBtn);
+		await waitFor(() => {
+			expect(mainPreviewBtn.getAttribute("data-preview-state")).toBe("playing");
+			expect(mainPreviewBtn.textContent).toBe("중단");
+		});
+		expect(previewSpy).toHaveBeenCalledTimes(1);
+
+		// Start custom voice preview while main preview is active ->
+		// must cancel superseded main preview and immediately reset main button to idle
+		fireEvent.click(customPreviewBtn);
+		await waitFor(() => {
+			expect(mainPreviewBtn.getAttribute("data-preview-state")).toBe("idle");
+			expect(mainPreviewBtn.textContent).toBe("미리 듣기");
+		});
+		expect(cancelSpy).toHaveBeenCalledTimes(1);
+		expect(previewSpy).toHaveBeenCalledTimes(2);
+		expect(customPreviewBtn.disabled).toBe(true);
+
+		// Resolve stale main preview promise and then custom preview promise
+		pendingResolvers[0]?.({ played: false });
+		pendingResolvers[1]?.({ played: true });
+		await waitFor(() => {
+			expect(customPreviewBtn.disabled).toBe(false);
+		});
+		expect(mainPreviewBtn.getAttribute("data-preview-state")).toBe("idle");
+		expect(mainPreviewBtn.textContent).toBe("미리 듣기");
+	});
+
 	it('defines a non-empty "settings.voicePreviewStop" label across all 14 locale tables', async () => {
 		const locales = [
 			"ko",
