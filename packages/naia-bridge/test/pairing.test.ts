@@ -341,6 +341,13 @@ describe("PairingStore [H3]", () => {
 			["Office /home/alice/work", "Office"],
 			["Office C:\\Users\\alice\\work", "Office"],
 			["Office Bearer secret-tok-123", undefined],
+			['Office {"password":"s3cr3t"}', 'Office {"password":[REDACTED]}'],
+			['Office password="my secret"', "Office password=[REDACTED]"],
+			["Office password='my secret'", "Office password=[REDACTED]"],
+			['Office {"token": "abc def"}', 'Office {"token": [REDACTED]}'],
+			['Office {"authorization":"Basic dXNlcjpwYXNz"}', 'Office {"authorization":[REDACTED]}'],
+			['Office {"cookie":"sid=abc; path=/"}', 'Office {"cookie":[REDACTED]}'],
+			["Office token=[REDACTED]", "Office token=[REDACTED]"],
 		];
 
 		for (let i = 0; i < vectors.length; i++) {

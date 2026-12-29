@@ -282,6 +282,27 @@ describe("AccountMasterRegistry sanitization & ordering", () => {
 		expect(sanitizeDeviceName("Officebr_abcdefghijklmnop", "br_fallback")).toBe("Office");
 		expect(sanitizeDeviceName("Office /home/alice/work", "br_fallback")).toBe("Office");
 		expect(sanitizeDeviceName("Office C:\\Users\\alice\\work", "br_fallback")).toBe("Office");
+		expect(sanitizeDeviceName('Office {"password":"s3cr3t"}', "br_fallback")).toBe(
+			'Office {"password":[REDACTED]}',
+		);
+		expect(sanitizeDeviceName('Office password="my secret"', "br_fallback")).toBe(
+			"Office password=[REDACTED]",
+		);
+		expect(sanitizeDeviceName("Office password='my secret'", "br_fallback")).toBe(
+			"Office password=[REDACTED]",
+		);
+		expect(sanitizeDeviceName('Office {"token": "abc def"}', "br_fallback")).toBe(
+			'Office {"token": [REDACTED]}',
+		);
+		expect(
+			sanitizeDeviceName('Office {"authorization":"Basic dXNlcjpwYXNz"}', "br_fallback"),
+		).toBe('Office {"authorization":[REDACTED]}');
+		expect(sanitizeDeviceName('Office {"cookie":"sid=abc; path=/"}', "br_fallback")).toBe(
+			'Office {"cookie":[REDACTED]}',
+		);
+		expect(sanitizeDeviceName("Office token=[REDACTED]", "br_fallback")).toBe(
+			"Office token=[REDACTED]",
+		);
 		expect(
 			sanitizeLocalUrls([
 				"http://192.168.1.10:31337/v1/health?token=secret",
