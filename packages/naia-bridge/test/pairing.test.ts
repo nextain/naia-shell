@@ -414,6 +414,14 @@ describe("PairingStore [H3]", () => {
 				'Office {"cookie":"sid=1","password":"my secret"}',
 				'Office {"cookie":[REDACTED],"password":[REDACTED]}',
 			],
+			[`Office ${["C:", "Users", "Smith, Alice", "work"].join("\\")}`, "Office"],
+			[`Office ${["C:", "Users", "Alice (Work)", "projects"].join("\\")}`, "Office"],
+			["Office /home/Alice Smith (Work)/projects", "Office"],
+			[`Office (${["C:", "Users", "Alice (Work)", "projects"].join("\\")})`, "Office"],
+			[
+				`Office {"path":${["C:", "Users", "Smith, Alice", "work"].join("\\")},"accountToken":"demo-value"}`,
+				'Office {"path": ,"accountToken":[REDACTED]}',
+			],
 		];
 
 		const expectedByTokenId = new Map<string, string | undefined>();
@@ -453,6 +461,8 @@ describe("PairingStore [H3]", () => {
 		expect(rawPersistedJson).not.toContain("dXNlcjpwYXNz");
 		expect(rawPersistedJson).not.toContain("Alice");
 		expect(rawPersistedJson).not.toContain("Smith");
+		expect(rawPersistedJson).not.toContain("(Work)");
+		expect(rawPersistedJson).not.toContain("projects");
 		expect(rawPersistedJson).not.toContain("O'Connor");
 		expect(rawPersistedJson).not.toContain("Connor");
 		expect(rawPersistedJson).not.toContain("unclosed secret");
@@ -594,6 +604,56 @@ describe("PairingStore [H3]", () => {
 							'Office authorization: Digest username="alice", accountToken="demo-value"',
 						platform: "pc",
 					},
+					{
+						tokenId: "tok_dirty_12",
+						tokenHashHex: dummyHash,
+						hashAlg: "sha512",
+						createdAt: now - 1000,
+						expiresAt: now + 60_000,
+						scopes: DEFAULT_LEGACY_PAIRING_SCOPES,
+						deviceName: `Office ${["C:", "Users", "Smith, Alice", "work"].join("\\")}`,
+						platform: "pc",
+					},
+					{
+						tokenId: "tok_dirty_13",
+						tokenHashHex: dummyHash,
+						hashAlg: "sha512",
+						createdAt: now - 1000,
+						expiresAt: now + 60_000,
+						scopes: DEFAULT_LEGACY_PAIRING_SCOPES,
+						deviceName: `Office ${["C:", "Users", "Alice (Work)", "projects"].join("\\")}`,
+						platform: "pc",
+					},
+					{
+						tokenId: "tok_dirty_14",
+						tokenHashHex: dummyHash,
+						hashAlg: "sha512",
+						createdAt: now - 1000,
+						expiresAt: now + 60_000,
+						scopes: DEFAULT_LEGACY_PAIRING_SCOPES,
+						deviceName: "Office /home/Alice Smith (Work)/projects",
+						platform: "pc",
+					},
+					{
+						tokenId: "tok_dirty_15",
+						tokenHashHex: dummyHash,
+						hashAlg: "sha512",
+						createdAt: now - 1000,
+						expiresAt: now + 60_000,
+						scopes: DEFAULT_LEGACY_PAIRING_SCOPES,
+						deviceName: `Office (${["C:", "Users", "Alice (Work)", "projects"].join("\\")})`,
+						platform: "pc",
+					},
+					{
+						tokenId: "tok_dirty_16",
+						tokenHashHex: dummyHash,
+						hashAlg: "sha512",
+						createdAt: now - 1000,
+						expiresAt: now + 60_000,
+						scopes: DEFAULT_LEGACY_PAIRING_SCOPES,
+						deviceName: `Office {"path":${["C:", "Users", "Smith, Alice", "work"].join("\\")},"accountToken":"demo-value"}`,
+						platform: "pc",
+					},
 				],
 			}),
 			{ encoding: "utf8", mode: 0o600 },
@@ -611,6 +671,11 @@ describe("PairingStore [H3]", () => {
 			["tok_dirty_9", "Office cookie: [REDACTED]"],
 			["tok_dirty_10", "Office authorization: [REDACTED]"],
 			["tok_dirty_11", "Office authorization: [REDACTED], accountToken=[REDACTED]"],
+			["tok_dirty_12", "Office"],
+			["tok_dirty_13", "Office"],
+			["tok_dirty_14", "Office"],
+			["tok_dirty_15", "Office"],
+			["tok_dirty_16", 'Office {"path": ,"accountToken":[REDACTED]}'],
 		]);
 	});
 });

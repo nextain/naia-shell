@@ -81,6 +81,10 @@ export interface MasterBridgeSyncPanelProps {
 		deviceName?: string;
 	}) => void;
 	/**
+	 * Called whenever a fresh `AccountMasterSnapshot` is fetched (discovery or promotion refresh).
+	 */
+	onDiscoverySuccess?: (snapshot: AccountMasterSnapshot) => void;
+	/**
 	 * Optional 1-click promotion handler ("Set this PC as Master").
 	 * If it returns an updated `AccountMasterSnapshot`, the panel reflects it immediately;
 	 * if it resolves to `void`, the panel optimistically updates the Master badge and epoch.
@@ -292,6 +296,7 @@ export function MasterBridgeSyncPanel({
 	accountApiBaseUrl,
 	autoDiscoverMaster,
 	onMasterResolved,
+	onDiscoverySuccess,
 	onPromoteThisPc,
 	initialLanDirectUrl = "",
 	onApplyLanDirectUrl,
@@ -396,6 +401,8 @@ export function MasterBridgeSyncPanel({
 	const lastResolvedMasterKeyRef = useRef<string | null>(null);
 	const onMasterResolvedRef = useRef(onMasterResolved);
 	onMasterResolvedRef.current = onMasterResolved;
+	const onDiscoverySuccessRef = useRef(onDiscoverySuccess);
+	onDiscoverySuccessRef.current = onDiscoverySuccess;
 
 	const notifyMasterResolved = useCallback((snapshot: AccountMasterSnapshot) => {
 		const bridgeId = snapshot.masterBridgeId?.trim();
@@ -456,6 +463,7 @@ export function MasterBridgeSyncPanel({
 				setActiveSnapshot(snapshot);
 				setDiscoveryHint(null);
 				notifyMasterResolved(snapshot);
+				onDiscoverySuccessRef.current?.(snapshot);
 			} catch (err) {
 				if (!mountedRef.current || signal?.aborted) return;
 				const isNotFound =
@@ -616,6 +624,7 @@ export function MasterBridgeSyncPanel({
 				if (updated && typeof updated === "object") {
 					setActiveSnapshot(updated);
 					notifyMasterResolved(updated);
+					onDiscoverySuccessRef.current?.(updated);
 				} else {
 					setActiveSnapshot((prev) =>
 						prev ? applyOptimisticPromotion(prev, trimmedId) : prev,

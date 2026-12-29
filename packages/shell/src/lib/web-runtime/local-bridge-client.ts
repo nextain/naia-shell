@@ -4199,13 +4199,17 @@ function escapeDisplayRegExp(value: string): string {
 
 const MAX_SAFE_BRIDGE_DISPLAY_NAME_LEN = 128;
 
-const QUOTED_SENSITIVE_OS_PATH_RE =
-	/"(?:[a-zA-Z]:[\\/][^"\r\n]*|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/[^"\r\n]*)(?:"|$)|'(?:[a-zA-Z]:[\\/][^'\r\n]*|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/[^'\r\n]*)(?:'|$)/gi;
-const UNQUOTED_SENSITIVE_OS_PATH_RE =
-	/(?:^|(?<=[\s([{"'=,]))(?:[a-zA-Z]:[\\/][^)\]"{}<>,;|\r\n]*|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/[^)\]"{}<>,;|\r\n]*)/gi;
-
 const DISPLAY_SECRET_COMPOUND_KEY =
 	"[A-Za-z0-9_-]*(?:api[_-]?key|secret|token|password|passwd|private[_-]?key|access[_-]?key|auth[_-]?(?:key|header)|authorization|set-cookie|cookie|credential|pairing[_-]?code|approval[_-]?code|bootstrap[_-]?code|session[_-]?id|jwt|naia_ctrl|x-naia-[\\w-]+)[A-Za-z0-9_-]*";
+
+const QUOTED_SENSITIVE_OS_PATH_RE =
+	/"(?:[a-zA-Z]:[\\/][^"\r\n]*|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/[^"\r\n]*)(?:"|$)|'(?:[a-zA-Z]:[\\/][^'\r\n]*|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/[^'\r\n]*)(?:'|$)/gi;
+const WRAPPED_SENSITIVE_OS_PATH_RE =
+	/\(\s*(?:[a-zA-Z]:[\\/]|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/)(?:[^()\r\n]|\([^()\r\n]*\))*\s*\)|\[\s*(?:[a-zA-Z]:[\\/]|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/)(?:[^[\]\r\n]|\[[^[\]\r\n]*\])*\s*\]/gi;
+const UNQUOTED_SENSITIVE_OS_PATH_RE = new RegExp(
+	`(?:^|(?<=[\\s([{"'=,:]))(?:[a-zA-Z]:[\\\\/]|\\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\\/)(?:(?!["}\\r\\n]|[,;]\\s*["']?${DISPLAY_SECRET_COMPOUND_KEY}["']?\\s*[=:])[^\\r\\n])*`,
+	"gi",
+);
 
 const DISPLAY_SECRET_STRING_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
 	[
@@ -4302,6 +4306,7 @@ export function formatSafeBridgeDisplayName(
 		)
 		.replace(/(?<!:):\d{1,5}\b/g, "")
 		.replace(QUOTED_SENSITIVE_OS_PATH_RE, " ")
+		.replace(WRAPPED_SENSITIVE_OS_PATH_RE, " ")
 		.replace(UNQUOTED_SENSITIVE_OS_PATH_RE, " ");
 	cleaned = redactDisplaySecretString(cleaned);
 	cleaned = cleaned

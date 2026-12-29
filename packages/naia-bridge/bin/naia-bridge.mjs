@@ -139,7 +139,10 @@ export function parseArgs(argv, env = process.env) {
 	};
 
 	if (["1", "true", "0", "false"].includes(env?.NAIA_BRIDGE_ALLOW_AUTO_APPROVE)) opts.envOverrides.allowAutoApprove = envAllowAutoApprove;
-	if (["1", "true"].includes(env?.NAIA_BRIDGE_NO_RELAY)) opts.envOverrides.relayEnabled = false;
+	if (["1", "true"].includes(env?.NAIA_BRIDGE_NO_RELAY)) {
+		opts.envOverrides.relayEnabled = false;
+		opts.envOverrides.relayUrl = "";
+	}
 	if (env?.NAIA_BRIDGE_ALLOWED_HOSTS !== undefined && env.NAIA_BRIDGE_ALLOWED_HOSTS !== "") opts.envOverrides.allowedHosts = [...envAllowedHosts];
 	let appUrlExplicit = false;
 	let relayUrlExplicit = false;
@@ -308,11 +311,13 @@ export function parseArgs(argv, env = process.env) {
 				break;
 			case "--relay-url":
 				if (next !== undefined) {
-					opts.relayUrl = next;
-					opts.relayEnabled = true;
-					opts.explicitFlags.relayUrl = next;
-					opts.explicitFlags.relayEnabled = true;
-					relayUrlExplicit = true;
+					if (!envNoRelay) {
+						opts.relayUrl = next;
+						opts.relayEnabled = true;
+						opts.explicitFlags.relayUrl = next;
+						opts.explicitFlags.relayEnabled = true;
+						relayUrlExplicit = true;
+					}
 					i += 1;
 				}
 				break;
@@ -320,6 +325,7 @@ export function parseArgs(argv, env = process.env) {
 				opts.relayEnabled = false;
 				opts.relayUrl = "";
 				opts.explicitFlags.relayEnabled = false;
+				opts.explicitFlags.relayUrl = "";
 				break;
 			case "--account-token":
 				if (!next || next.startsWith("-")) {
@@ -358,7 +364,7 @@ export function parseArgs(argv, env = process.env) {
 				throw new Error(`Unknown argument: ${arg}`);
 		}
 		const field = fields[arg];
-		if (field) {
+		if (field && !(envNoRelay && arg === "--relay-url")) {
 			const value = field === "autoOpenBrowser" ? opts.open : opts[field];
 			const valueFlags = ["--host", "--allow-host", "--port", "--workspace-allow", "--ssh-allow", "--origin-allow", "--allow-browser-loopback-ports", "--browser-cdp-url", "--app-url", "--relay-url", "--adapters-config"];
 			if (!valueFlags.includes(arg) || next !== undefined) opts.explicitFlags[field] = value;
@@ -371,6 +377,8 @@ export function parseArgs(argv, env = process.env) {
 	}
 	if (opts.relayEnabled && !relayUrlExplicit) {
 		opts.relayUrl = opts.dev ? DEFAULT_DEV_RELAY_URL : DEFAULT_PROD_RELAY_URL;
+	} else if (!opts.relayEnabled) {
+		opts.relayUrl = "";
 	}
 	if (!opts.stateDir) {
 		// Dev keeps its own identity/pairing state so it never mixes with prod.

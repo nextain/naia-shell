@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { sanitizeDisplayName } from "./display-name-sanitizer.js";
 
 export type AccountBindingPlatform = "pc" | "mobile" | "web";
 
@@ -32,14 +33,9 @@ export function validateAccountToken(raw: unknown): string | null {
 }
 
 export function sanitizeAccountDeviceName(raw: unknown, fallback?: string): string {
-	if (typeof raw === "string") {
-		const trimmed = raw.trim();
-		if (trimmed.length > 0) {
-			return trimmed.length > 128 ? trimmed.slice(0, 128) : trimmed;
-		}
-	}
-	const host = (fallback ?? os.hostname() ?? "naia-bridge").trim();
-	return host.length > 0 ? host.slice(0, 128) : "naia-bridge";
+	const rawHost = (fallback ?? os.hostname() ?? "naia-bridge").trim();
+	const safeFallback = sanitizeDisplayName(rawHost, "naia-bridge");
+	return sanitizeDisplayName(typeof raw === "string" ? raw : undefined, safeFallback);
 }
 
 export function sanitizeAccountPlatform(raw: unknown): AccountBindingPlatform {

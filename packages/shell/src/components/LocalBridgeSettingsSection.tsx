@@ -377,6 +377,26 @@ export function LocalBridgeSettingsSection({
 		null,
 	);
 
+	const handleAccountDiscoverySuccess = useCallback(
+		(snap: AccountMasterSnapshot) => {
+			if (isUnmountedRef.current) return;
+			setAccountSnapshot(snap);
+			setAccountBridgeError(null);
+			setSelectedAccountBridgeId((prev) => {
+				if (prev && snap.bridges.some((b) => b.bridgeId === prev)) {
+					return prev;
+				}
+				return (
+					snap.masterBridgeId ??
+					snap.bridges.find((b) => b.online)?.bridgeId ??
+					snap.bridges[0]?.bridgeId ??
+					""
+				);
+			});
+		},
+		[],
+	);
+
 	const refreshAccountBridges = useCallback(async () => {
 		if (!discoveryClient || !effectiveAccountToken) {
 			setAccountSnapshot(null);
@@ -390,18 +410,7 @@ export function LocalBridgeSettingsSection({
 				baseUrl: effectiveAccountApiBaseUrl,
 			});
 			if (isUnmountedRef.current) return;
-			setAccountSnapshot(snap);
-			setSelectedAccountBridgeId((prev) => {
-				if (prev && snap.bridges.some((b) => b.bridgeId === prev)) {
-					return prev;
-				}
-				return (
-					snap.masterBridgeId ??
-					snap.bridges.find((b) => b.online)?.bridgeId ??
-					snap.bridges[0]?.bridgeId ??
-					""
-				);
-			});
+			handleAccountDiscoverySuccess(snap);
 		} catch {
 			if (!isUnmountedRef.current) {
 				setAccountSnapshot(null);
@@ -411,7 +420,12 @@ export function LocalBridgeSettingsSection({
 				setAccountBridgeLoading(false);
 			}
 		}
-	}, [discoveryClient, effectiveAccountToken, effectiveAccountApiBaseUrl]);
+	}, [
+		discoveryClient,
+		effectiveAccountToken,
+		effectiveAccountApiBaseUrl,
+		handleAccountDiscoverySuccess,
+	]);
 
 	useEffect(() => {
 		if (!discoveryClient || !effectiveAccountToken) {
@@ -2320,6 +2334,7 @@ export function LocalBridgeSettingsSection({
 					}
 					onApplyLanDirectUrl={handleApplyLanDirectUrl}
 					onMasterResolved={handleAccountMasterResolved}
+					onDiscoverySuccess={handleAccountDiscoverySuccess}
 					onDeviceRevoked={() => {
 						setPaired(false);
 						setEnabled(false);

@@ -286,7 +286,21 @@ pub struct NaiaBridgeSidecarManager {
     start_generation: u64,
 }
 
+fn env_no_relay_enabled() -> bool {
+    matches!(
+        std::env::var("NAIA_BRIDGE_NO_RELAY").as_deref(),
+        Ok("1") | Ok("true")
+    )
+}
+
 fn build_sidecar_argv(cfg: &SidecarLaunchConfig) -> Result<Vec<String>, String> {
+    build_sidecar_argv_with_no_relay(cfg, env_no_relay_enabled())
+}
+
+fn build_sidecar_argv_with_no_relay(
+    cfg: &SidecarLaunchConfig,
+    no_relay: bool,
+) -> Result<Vec<String>, String> {
     let mut argv = vec![
         cfg.entry_script.clone(),
         "--host".to_string(),
@@ -340,7 +354,9 @@ fn build_sidecar_argv(cfg: &SidecarLaunchConfig) -> Result<Vec<String>, String> 
         argv.push("--dev".to_string());
     }
 
-    if let Some(relay) = cfg
+    if no_relay {
+        argv.push("--no-relay".to_string());
+    } else if let Some(relay) = cfg
         .relay_url
         .as_deref()
         .map(str::trim)
@@ -1555,6 +1571,46 @@ process.stdin.on("close", shutdown);
         assert!(!disabled_argv.contains(&"--allow-exec".to_string()));
         assert!(!disabled_argv.contains(&"--allow-browser".to_string()));
         assert!(!disabled_argv.contains(&"--relay-url".to_string()));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_sidecar_argv_no_relay_suppresses_saved_relay_url() {
+        let dir = make_temp_dir("argv-no-relay");
+        let state_dir = dir.join("state");
+        let cfg = SidecarLaunchConfig {
+            channel: Channel::Standard,
+            node_bin: "node".to_string(),
+            entry_script: "naia-bridge.mjs".to_string(),
+            state_dir: state_dir.to_string_lossy().to_string(),
+            ready_timeout: DEFAULT_READY_TIMEOUT,
+            workspace_allow: Some(vec!["/tmp/ws-a".to_string()]),
+            allow_exec: Some(false),
+            allow_browser: Some(false),
+            relay_url: Some("wss://api.naia.land/relay".to_string()),
+            dev_mode: false,
+            local_voice_url: None,
+            local_voice_token: None,
+        };
+
+        let suppressed = build_sidecar_argv_with_no_relay(&cfg, true)
+            .expect("no-relay argv should build");
+        assert!(suppressed.contains(&"--no-relay".to_string()));
+        assert!(!suppressed.contains(&"--relay-url".to_string()));
+        assert!(!suppressed.contains(&"wss://api.naia.land/relay".to_string()));
+
+        let normal = build_sidecar_argv_with_no_relay(&cfg, false)
+            .expect("normal argv should build");
+        assert!(!normal.contains(&"--no-relay".to_string()));
+        let relay_idx = normal
+            .iter()
+            .position(|a| a == "--relay-url")
+            .expect("--relay-url must be present when no_relay is false");
+        assert_eq!(
+            normal.get(relay_idx + 1).map(String::as_str),
+            Some("wss://api.naia.land/relay")
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -5,6 +5,7 @@ import net from "node:net";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { formatHelpText, formatHostForUrl, parseArgs } from "../bin/naia-bridge.mjs";
+import { resolveEffectiveConfig } from "../src/config.js";
 
 describe("naia-bridge CLI parseArgs", () => {
 	it("parses daemon lifecycle commands and options with bounded log lines", () => {
@@ -111,6 +112,34 @@ describe("naia-bridge CLI parseArgs", () => {
 		);
 		expect(parseArgs(["--no-relay"], {})).toMatchObject({ relayEnabled: false, relayUrl: "" });
 		expect(parseArgs([], { NAIA_BRIDGE_NO_RELAY: "1" })).toMatchObject({ relayEnabled: false, relayUrl: "" });
+		const noRelayWithFlag = parseArgs(
+			["--relay-url", "wss://relay.example.test"],
+			{ NAIA_BRIDGE_NO_RELAY: "1" },
+		);
+		expect(noRelayWithFlag).toMatchObject({
+			relayEnabled: false,
+			relayUrl: "",
+			envOverrides: { relayEnabled: false, relayUrl: "" },
+		});
+		expect(noRelayWithFlag.explicitFlags.relayEnabled).toBeUndefined();
+		expect(noRelayWithFlag.explicitFlags.relayUrl).toBeUndefined();
+		const effectiveNoRelay = resolveEffectiveConfig({
+			mode: "console",
+			cliOverrides: noRelayWithFlag.explicitFlags,
+			envOverrides: noRelayWithFlag.envOverrides,
+			savedConfig: {
+				relayEnabled: true,
+				relayUrl: "wss://relay.example.test",
+			},
+			defaults: {
+				relayEnabled: noRelayWithFlag.relayEnabled,
+				relayUrl: noRelayWithFlag.relayUrl,
+			},
+		});
+		expect(effectiveNoRelay).toMatchObject({
+			relayEnabled: false,
+			relayUrl: "",
+		});
 		expect(parseArgs(["--account-token", "tok-123", "--device-name", "AI-PC"], {})).toMatchObject({
 			accountToken: "tok-123",
 			deviceName: "AI-PC",

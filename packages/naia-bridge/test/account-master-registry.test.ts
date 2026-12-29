@@ -15,6 +15,7 @@ import {
 	PairingStore,
 	type RelayBridgeClientHandle,
 	type RelayServerHandle,
+	sanitizeAccountDeviceName,
 	sanitizeDeviceName,
 	sanitizeLocalUrls,
 	signBridgeChallenge,
@@ -421,6 +422,29 @@ describe("AccountMasterRegistry sanitization & ordering", () => {
 		expect(
 			sanitizeDeviceName('Office {"cookie":"sid=1","password":"my secret"}', "br_fallback"),
 		).toBe('Office {"cookie":[REDACTED],"password":[REDACTED]}');
+		// Round 6 Astra B1: punctuation-containing unquoted and nested-wrapped OS paths
+		const commaWinPath = ["C:", "Users", "Smith, Alice", "work"].join("\\");
+		const parenWinPath = ["C:", "Users", "Alice (Work)", "projects"].join("\\");
+		expect(sanitizeDeviceName(`Office ${commaWinPath}`, "br_fallback")).toBe("Office");
+		expect(sanitizeDeviceName(`Office ${parenWinPath}`, "br_fallback")).toBe("Office");
+		expect(
+			sanitizeDeviceName("Office /home/Alice Smith (Work)/projects", "br_fallback"),
+		).toBe("Office");
+		expect(sanitizeDeviceName(`Office (${parenWinPath})`, "br_fallback")).toBe("Office");
+		const unquotedCommaJsonPathToken = sanitizeDeviceName(
+			`Office {"path":${commaWinPath},"accountToken":"demo-value"}`,
+			"br_fallback",
+		);
+		expect(unquotedCommaJsonPathToken).toBe('Office {"path": ,"accountToken":[REDACTED]}');
+		expect(unquotedCommaJsonPathToken).not.toContain("Smith");
+		expect(unquotedCommaJsonPathToken).not.toContain("Alice");
+		expect(unquotedCommaJsonPathToken).not.toContain("demo-value");
+		expect(
+			sanitizeAccountDeviceName(`Office ${commaWinPath}`, "safe-host"),
+		).toBe("Office");
+		expect(
+			sanitizeAccountDeviceName("Office Bearer secret-tok-123", "safe-host"),
+		).toBe("safe-host");
 		expect(
 			sanitizeLocalUrls([
 				"http://192.168.1.10:31337/v1/health?token=secret",

@@ -2,11 +2,16 @@
 
 Local bridge daemon for `naia-shell` — **embedded and auto-started locally in
 Windows (`.exe`/`.msi`), Direct macOS (`.dmg`), and Linux Native Desktop App
-builds** (supports local/disconnected operation out of the box with zero
-separate Node.js or cloud login required; default startup keeps the outbound
-encrypted relay enabled for optional remote access — set
-`NAIA_BRIDGE_NO_RELAY=1` or pass `--no-relay` for strict local-only /
-zero-egress startup) and also available as a standalone CLI package. Note that the **Mac
+builds** (launch without separate Node.js installation or cloud login and
+continue working when disconnected; default startup keeps the outbound encrypted
+relay enabled for optional remote access — set `NAIA_BRIDGE_NO_RELAY=1` to
+disable the embedded bridge's outbound relay even when a relay URL was
+previously saved, noting that `NAIA_BRIDGE_NO_RELAY=1` controls the bridge relay
+only and is separate from desktop shell online checks such as announcements or
+updates; for standalone CLI, pass `--no-relay --no-open` or set
+`NAIA_BRIDGE_NO_RELAY=1` with `--no-open` to disable both the outbound relay and
+automatic browser launch of the hosted web app `https://www.naia.land/app`) and
+also available as a standalone CLI package. Note that the **Mac
 App Store (MAS)** sandbox build (`packages/shell/src-tauri/tauri.conf.mas.json`,
 `naia_bridge_sidecar.rs`) excludes embedded `naia-bridge` sidecar resources due
 to macOS App Sandbox restrictions and connects to a separately user-launched
@@ -15,8 +20,10 @@ to macOS App Sandbox restrictions and connects to a separately user-launched
 LM Studio), supports account-based **one-Master PC auto-discovery** (`standby`
 + explicit Master promotion with `masterEpoch` fencing and outbound encrypted
 `wss://` relay), serves paired workspace filesystem (`/v1/fs/*`, including
-writes within the active workspace scope — default `Documents/Naia` or
-`--workspace-allow <dir>` — governed by approval policies), and exposes opt-in
+writes within the active workspace scope — standalone CLI defaults to
+`Documents/Naia` and embedded Desktop App defaults to `<state-dir>/workspace`
+when no `--workspace-allow <dir>` is supplied — governed by approval policies),
+and exposes opt-in
 terminal (`/v1/exec`, `--allow-exec`, off by default) and browser CDP
 (`/v1/browser/*`, `--allow-browser`, off by default) APIs to a paired
 `naia-shell` over loopback HTTP or relay.
@@ -66,12 +73,13 @@ manual IP configuration or port forwarding needed.
 
 Useful flags:
 
-- `--workspace-allow <dir>` (repeatable): workspace roots the bridge may serve.
+- `--workspace-allow <dir>` (repeatable): workspace roots the bridge may serve (standalone CLI defaults to `Documents/Naia`; embedded Desktop App defaults to `<state-dir>/workspace` when no workspace is supplied).
 - `--allow-exec`: opt in to `POST /v1/exec` (local terminal, off by default).
 - `--allow-browser`: opt in to `/v1/browser/*` (local CDP control, off by default).
-- `--state-dir <dir>`: daemon state directory (default: `$XDG_STATE_HOME/naia-bridge` or `~/.local/state/naia-bridge`; uses `naia-bridge-dev` when `--dev` is passed).
-- `--relay-url <url>`: custom outbound encrypted `wss://` relay endpoint (non-interactive CLI startup enables the outbound encrypted relay by default — disable with `--no-relay` — whereas the first-run interactive setup wizard prompts `Enable relay? [y/N]`, off by default until confirmed).
-- `--no-relay`: disable the outbound encrypted relay and serve over local-only loopback HTTP.
+- `--state-dir <dir>`: daemon state directory (standalone CLI defaults to `$XDG_STATE_HOME/naia-bridge` or `~/.local/state/naia-bridge`, or `naia-bridge-dev` when `--dev` is passed; embedded Desktop App defaults to the platform-local application data directory).
+- `--relay-url <url>`: custom outbound encrypted `wss://` relay endpoint (non-interactive CLI startup enables the outbound encrypted relay by default — disable with `--no-relay` or `NAIA_BRIDGE_NO_RELAY=1` — whereas the first-run interactive setup wizard prompts `Enable relay? [y/N]`, off by default until confirmed).
+- `--no-relay`: disable the outbound encrypted relay and serve over local-only loopback HTTP (setting `NAIA_BRIDGE_NO_RELAY=1` enforces this even when `--relay-url` or a saved relay URL is present).
+- `--no-open`: disable automatic browser launch of the hosted web app (`https://www.naia.land/app`); combine with `--no-relay` (`--no-relay --no-open`, or `NAIA_BRIDGE_NO_RELAY=1` with `--no-open`) for standalone CLI startup without outbound relay or browser launch.
 
 See `naia-bridge --help` for the full flag list.
 

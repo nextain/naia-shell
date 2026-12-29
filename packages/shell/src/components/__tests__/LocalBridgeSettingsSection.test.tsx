@@ -3279,6 +3279,46 @@ describe("LocalBridgeSettingsSection", () => {
 								online: true,
 								relayUrl: "wss://api.naia.land/relay",
 							},
+							{
+								bridgeId: "br_r6_win_comma",
+								deviceName: `Office ${["C:", "Users", "Smith, Alice", "work"].join("\\")}`,
+								platform: "windows",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r6_win_paren",
+								deviceName: `Office ${["C:", "Users", "Alice (Work)", "projects"].join("\\")}`,
+								platform: "windows",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r6_unix_paren",
+								deviceName: "Office /home/Alice Smith (Work)/projects",
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r6_win_wrapped_paren",
+								deviceName: `Office (${["C:", "Users", "Alice (Work)", "projects"].join("\\")})`,
+								platform: "windows",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r6_json_unquoted_comma_tok",
+								deviceName: `Office {"path":${["C:", "Users", "Smith, Alice", "work"].join("\\")},"accountToken":"demo-value"}`,
+								platform: "windows",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
 						],
 					});
 				}
@@ -3455,6 +3495,24 @@ describe("LocalBridgeSettingsSection", () => {
 					"br_r5f2_json_cookie_pwd",
 					'Office {"cookie":[REDACTED],"password":[REDACTED]}',
 					"my secret",
+				],
+				["br_r6_win_comma", "Office", "Smith"],
+				["br_r6_win_comma", "Office", "Alice"],
+				["br_r6_win_paren", "Office", "(Work)"],
+				["br_r6_win_paren", "Office", "projects"],
+				["br_r6_unix_paren", "Office", "(Work)"],
+				["br_r6_unix_paren", "Office", "Alice"],
+				["br_r6_win_wrapped_paren", "Office", "(Work)"],
+				["br_r6_win_wrapped_paren", "Office", "projects"],
+				[
+					"br_r6_json_unquoted_comma_tok",
+					'Office {"path": ,"accountToken":[REDACTED]}',
+					"Smith",
+				],
+				[
+					"br_r6_json_unquoted_comma_tok",
+					'Office {"path": ,"accountToken":[REDACTED]}',
+					"demo-value",
 				],
 			] as const) {
 				const acctItem = await screen.findByTestId(`account-bridge-item-${id}`);
@@ -3884,6 +3942,41 @@ describe("LocalBridgeSettingsSection", () => {
 										lastSeenAt: "2026-12-29T10:00:00.000Z",
 										revoked: false,
 									},
+									{
+										tokenId: "tok_r6_win_comma",
+										deviceName: `Office ${["C:", "Users", "Smith, Alice", "work"].join("\\")}`,
+										platform: "windows",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r6_win_paren",
+										deviceName: `Office ${["C:", "Users", "Alice (Work)", "projects"].join("\\")}`,
+										platform: "windows",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r6_unix_paren",
+										deviceName: "Office /home/Alice Smith (Work)/projects",
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r6_win_wrapped_paren",
+										deviceName: `Office (${["C:", "Users", "Alice (Work)", "projects"].join("\\")})`,
+										platform: "windows",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r6_json_unquoted_comma_tok",
+										deviceName: `Office {"path":${["C:", "Users", "Smith, Alice", "work"].join("\\")},"accountToken":"demo-value"}`,
+										platform: "windows",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
 								],
 							},
 						};
@@ -4068,6 +4161,24 @@ describe("LocalBridgeSettingsSection", () => {
 					"tok_r5f2_json_cookie_pwd",
 					'Office {"cookie":[REDACTED],"password":[REDACTED]}',
 					"my secret",
+				],
+				["tok_r6_win_comma", "Office", "Smith"],
+				["tok_r6_win_comma", "Office", "Alice"],
+				["tok_r6_win_paren", "Office", "(Work)"],
+				["tok_r6_win_paren", "Office", "projects"],
+				["tok_r6_unix_paren", "Office", "(Work)"],
+				["tok_r6_unix_paren", "Office", "Alice"],
+				["tok_r6_win_wrapped_paren", "Office", "(Work)"],
+				["tok_r6_win_wrapped_paren", "Office", "projects"],
+				[
+					"tok_r6_json_unquoted_comma_tok",
+					'Office {"path": ,"accountToken":[REDACTED]}',
+					"Smith",
+				],
+				[
+					"tok_r6_json_unquoted_comma_tok",
+					'Office {"path": ,"accountToken":[REDACTED]}',
+					"demo-value",
 				],
 			] as const) {
 				const pairedRow = await screen.findByTestId(
@@ -4261,6 +4372,93 @@ describe("LocalBridgeSettingsSection", () => {
 			fireEvent.keyDown(r1, { key: "End" });
 			expect(r3.getAttribute("aria-checked")).toBe("true");
 			expect(document.activeElement).toBe(r3);
+		});
+
+		it("syncs successful Master panel discovery retry after 503 back to Quick Connect radios and Connect button", async () => {
+			await setLocale("en");
+			let shouldFail = true;
+			const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.includes("/v1/account/master-bridge")) {
+					if (shouldFail) {
+						return new Response(JSON.stringify({ error: "unavailable" }), {
+							status: 503,
+							headers: { "content-type": "application/json" },
+						});
+					}
+					return jsonResponse({
+						accountId: "acct_retry_sync",
+						masterBridgeId: "br_retry_1",
+						masterEpoch: 4,
+						relayUrl: "wss://api.naia.land/relay",
+						bridges: [
+							{
+								bridgeId: "br_retry_1",
+								deviceName: "Desk PC",
+								platform: "win32",
+								role: "master",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_retry_2",
+								deviceName: "Studio Mac",
+								platform: "darwin",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+						],
+					});
+				}
+				return jsonResponse({ ok: true, adapters: [], models: [] });
+			}) as unknown as typeof fetch;
+
+			render(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchMock}
+					accountTokenOverride="gw_live_retry_sync_1229"
+					accountApiBaseUrlOverride="https://api.example.test"
+				/>,
+			);
+
+			const alertHint = await screen.findByTestId(
+				"master-account-discovery-hint",
+			);
+			expect(alertHint.getAttribute("role")).toBe("alert");
+			expect(
+				screen.queryByTestId("account-bridge-connect-btn"),
+			).toBeNull();
+			expect(
+				screen.queryByTestId("account-bridge-item-br_retry_1"),
+			).toBeNull();
+
+			shouldFail = false;
+			const refreshBtn = await screen.findByTestId(
+				"master-account-refresh-btn",
+			);
+			fireEvent.click(refreshBtn);
+
+			// Both Master panel list AND Quick Connect radios + Connect button recover together
+			const masterRow = await screen.findByTestId(
+				"master-account-bridge-br_retry_1",
+			);
+			expect(masterRow.textContent).toContain("Desk PC");
+
+			const quickRadio1 = await screen.findByTestId(
+				"account-bridge-item-br_retry_1",
+			);
+			const quickRadio2 = await screen.findByTestId(
+				"account-bridge-item-br_retry_2",
+			);
+			expect(quickRadio1.textContent).toContain("Desk PC");
+			expect(quickRadio1.getAttribute("aria-checked")).toBe("true");
+			expect(quickRadio2.textContent).toContain("Studio Mac");
+
+			const connectBtn = await screen.findByTestId(
+				"account-bridge-connect-btn",
+			);
+			expect(connectBtn).toBeTruthy();
 		});
 	});
 });

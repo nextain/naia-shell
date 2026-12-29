@@ -16,13 +16,17 @@ const LOCALHOST_RE = /\blocalhost(?::\d{1,5})?\b/gi;
 const MULTI_LABEL_HOST_PORT_RE =
 	/\b[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+:\d{1,5}\b/gi;
 const ATTACHED_OR_STANDALONE_PORT_RE = /(?<!:):\d{1,5}\b/g;
-const QUOTED_SENSITIVE_OS_PATH_RE =
-	/"(?:[a-zA-Z]:[\\/][^"\r\n]*|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/[^"\r\n]*)(?:"|$)|'(?:[a-zA-Z]:[\\/][^'\r\n]*|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/[^'\r\n]*)(?:'|$)/gi;
-const UNQUOTED_SENSITIVE_OS_PATH_RE =
-	/(?:^|(?<=[\s([{"'=,]))(?:[a-zA-Z]:[\\/][^)\]"{}<>,;|\r\n]*|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/[^)\]"{}<>,;|\r\n]*)/gi;
-
 const DISPLAY_SECRET_COMPOUND_KEY =
 	"[A-Za-z0-9_-]*(?:api[_-]?key|secret|token|password|passwd|private[_-]?key|access[_-]?key|auth[_-]?(?:key|header)|authorization|set-cookie|cookie|credential|pairing[_-]?code|approval[_-]?code|bootstrap[_-]?code|session[_-]?id|jwt|naia_ctrl|x-naia-[\\w-]+)[A-Za-z0-9_-]*";
+
+const QUOTED_SENSITIVE_OS_PATH_RE =
+	/"(?:[a-zA-Z]:[\\/][^"\r\n]*|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/[^"\r\n]*)(?:"|$)|'(?:[a-zA-Z]:[\\/][^'\r\n]*|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/[^'\r\n]*)(?:'|$)/gi;
+const WRAPPED_SENSITIVE_OS_PATH_RE =
+	/\(\s*(?:[a-zA-Z]:[\\/]|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/)(?:[^()\r\n]|\([^()\r\n]*\))*\s*\)|\[\s*(?:[a-zA-Z]:[\\/]|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/)(?:[^[\]\r\n]|\[[^[\]\r\n]*\])*\s*\]/gi;
+const UNQUOTED_SENSITIVE_OS_PATH_RE = new RegExp(
+	`(?:^|(?<=[\\s([{"'=,:]))(?:[a-zA-Z]:[\\\\/]|\\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\\/)(?:(?!["}\\r\\n]|[,;]\\s*["']?${DISPLAY_SECRET_COMPOUND_KEY}["']?\\s*[=:])[^\\r\\n])*`,
+	"gi",
+);
 
 const DISPLAY_SECRET_STRING_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
 	[
@@ -117,6 +121,7 @@ export function sanitizeDisplayName(
 		.replace(MULTI_LABEL_HOST_PORT_RE, " ")
 		.replace(ATTACHED_OR_STANDALONE_PORT_RE, "")
 		.replace(QUOTED_SENSITIVE_OS_PATH_RE, " ")
+		.replace(WRAPPED_SENSITIVE_OS_PATH_RE, " ")
 		.replace(UNQUOTED_SENSITIVE_OS_PATH_RE, " ");
 
 	// Apply browser-safe secret-assignment & token-prefix redaction.
