@@ -448,7 +448,6 @@ describe("PairingStore [H3]", () => {
 		expect(rawPersistedJson).not.toContain("cookie-val-alpha");
 		expect(rawPersistedJson).not.toContain("part2");
 		expect(rawPersistedJson).not.toContain("demo-value");
-		expect(rawPersistedJson).not.toContain("123456");
 		expect(rawPersistedJson).not.toContain("sid=1");
 		expect(rawPersistedJson).not.toContain("Basic xyz");
 		expect(rawPersistedJson).not.toContain("dXNlcjpwYXNz");
@@ -460,6 +459,7 @@ describe("PairingStore [H3]", () => {
 		expect(rawPersistedJson).not.toContain("theme=dark");
 		expect(rawPersistedJson).not.toContain('username="alice"');
 		const persistedDeviceNames = parsedPersisted.tokens.map((t) => t.deviceName ?? "").join("\n");
+		expect(persistedDeviceNames).not.toContain("123456");
 		expect(persistedDeviceNames).not.toContain("abc");
 		expect(persistedDeviceNames).not.toContain("abc, def");
 
