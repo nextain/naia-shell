@@ -304,6 +304,24 @@ describe("AccountMasterRegistry sanitization & ordering", () => {
 			"Office token=[REDACTED]",
 		);
 		expect(
+			sanitizeDeviceName(
+				'Office {"url":"https://example.com","password":"my secret"}',
+				"br_fallback",
+			),
+		).toBe('Office {"url":" ","password":[REDACTED]}');
+		expect(
+			sanitizeDeviceName(
+				'Office {url:https://example.com,password:"my secret"}',
+				"br_fallback",
+			),
+		).toBe("Office {url: ,password:[REDACTED]}");
+		expect(
+			sanitizeDeviceName(
+				'Office {"path":"/home/alice/work","password":"my secret"}',
+				"br_fallback",
+			),
+		).toBe('Office {"path":" ","password":[REDACTED]}');
+		expect(
 			sanitizeLocalUrls([
 				"http://192.168.1.10:31337/v1/health?token=secret",
 				"http://user:pass@192.168.1.10:31337",

@@ -348,6 +348,18 @@ describe("PairingStore [H3]", () => {
 			['Office {"authorization":"Basic dXNlcjpwYXNz"}', 'Office {"authorization":[REDACTED]}'],
 			['Office {"cookie":"sid=abc; path=/"}', 'Office {"cookie":[REDACTED]}'],
 			["Office token=[REDACTED]", "Office token=[REDACTED]"],
+			[
+				'Office {"url":"https://example.com","password":"my secret"}',
+				'Office {"url":" ","password":[REDACTED]}',
+			],
+			[
+				'Office {url:https://example.com,password:"my secret"}',
+				"Office {url: ,password:[REDACTED]}",
+			],
+			[
+				'Office {"path":"/home/alice/work","password":"my secret"}',
+				'Office {"path":" ","password":[REDACTED]}',
+			],
 		];
 
 		for (let i = 0; i < vectors.length; i++) {

@@ -4277,7 +4277,7 @@ export function formatSafeBridgeDisplayName(
 	const escapedId = trimmedId ? escapeDisplayRegExp(trimmedId) : "";
 	let cleaned = stripped
 		.replace(
-			/\b[a-z][a-z0-9+.-]{1,15}:\/\/(?:\[[0-9a-fA-F:]+\](?::\d{1,5})?[^\s)\]]*|[^\s)\]]+)/gi,
+			/\b[a-z][a-z0-9+.-]{1,15}:\/\/(?:\[[0-9a-fA-F:]+\](?::\d{1,5})?[^\s)\]"'{}<>,]*|[^\s)\]"'{}<>,]+)/gi,
 			" ",
 		)
 		.replace(/\[[0-9a-fA-F]*:[0-9a-fA-F:]+\](?::\d{1,5})?/g, " ")
@@ -4289,7 +4289,7 @@ export function formatSafeBridgeDisplayName(
 		)
 		.replace(/(?<!:):\d{1,5}\b/g, "")
 		.replace(
-			/(?:^|(?<=[\s([{"'=,]))(?:[a-zA-Z]:[\\/][^\s)\]"']+|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/[^\s)\]"']+)/gi,
+			/(?:^|(?<=[\s([{"'=,]))(?:[a-zA-Z]:[\\/][^\s)\]"'{}<>,]+|\/(?:home|Users|root|etc|var|tmp|private|opt|srv|mnt)\/[^\s)\]"'{}<>,]+)/gi,
 			" ",
 		);
 	cleaned = redactDisplaySecretString(cleaned);

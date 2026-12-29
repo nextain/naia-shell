@@ -2611,6 +2611,27 @@ describe("LocalBridgeSettingsSection", () => {
 			expect(
 				formatSafeBridgeDisplayName("Office token=[REDACTED]", "br_123", "Unnamed"),
 			).toBe("Office token=[REDACTED]");
+			expect(
+				formatSafeBridgeDisplayName(
+					'Office {"url":"https://example.com","password":"my secret"}',
+					"br_123",
+					"Unnamed",
+				),
+			).toBe('Office {"url":" ","password":[REDACTED]}');
+			expect(
+				formatSafeBridgeDisplayName(
+					'Office {url:https://example.com,password:"my secret"}',
+					"br_123",
+					"Unnamed",
+				),
+			).toBe("Office {url: ,password:[REDACTED]}");
+			expect(
+				formatSafeBridgeDisplayName(
+					'Office {"path":"/home/alice/work","password":"my secret"}',
+					"br_123",
+					"Unnamed",
+				),
+			).toBe('Office {"path":" ","password":[REDACTED]}');
 
 			await setLocale("en");
 			const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -2870,6 +2891,30 @@ describe("LocalBridgeSettingsSection", () => {
 								online: true,
 								relayUrl: "wss://api.naia.land/relay",
 							},
+							{
+								bridgeId: "br_r4_json_url_pwd",
+								deviceName: 'Office {"url":"https://example.com","password":"my secret"}',
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r4_unquoted_url_pwd",
+								deviceName: 'Office {url:https://example.com,password:"my secret"}',
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_r4_json_path_pwd",
+								deviceName: 'Office {"path":"/home/alice/work","password":"my secret"}',
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
 						],
 					});
 				}
@@ -2956,6 +3001,12 @@ describe("LocalBridgeSettingsSection", () => {
 				["br_r4_json_auth", 'Office {"authorization":[REDACTED]}', "dXNlcjpwYXNz"],
 				["br_r4_json_cookie", 'Office {"cookie":[REDACTED]}', "sid=abc"],
 				["br_r4_redacted_idemp", "Office token=[REDACTED]", "demo-value"],
+				["br_r4_json_url_pwd", 'Office {"url":" ","password":[REDACTED]}', "example.com"],
+				["br_r4_json_url_pwd", 'Office {"url":" ","password":[REDACTED]}', "my secret"],
+				["br_r4_unquoted_url_pwd", "Office {url: ,password:[REDACTED]}", "example.com"],
+				["br_r4_unquoted_url_pwd", "Office {url: ,password:[REDACTED]}", "my secret"],
+				["br_r4_json_path_pwd", 'Office {"path":" ","password":[REDACTED]}', "/home/alice"],
+				["br_r4_json_path_pwd", 'Office {"path":" ","password":[REDACTED]}', "my secret"],
 			] as const) {
 				const acctItem = await screen.findByTestId(`account-bridge-item-${id}`);
 				expect(acctItem.textContent, `acct:${id}`).toContain(expected);
@@ -3205,6 +3256,27 @@ describe("LocalBridgeSettingsSection", () => {
 										lastSeenAt: "2026-12-29T10:00:00.000Z",
 										revoked: false,
 									},
+									{
+										tokenId: "tok_r4_json_url_pwd",
+										deviceName: 'Office {"url":"https://example.com","password":"my secret"}',
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r4_unquoted_url_pwd",
+										deviceName: 'Office {url:https://example.com,password:"my secret"}',
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
+									{
+										tokenId: "tok_r4_json_path_pwd",
+										deviceName: 'Office {"path":"/home/alice/work","password":"my secret"}',
+										platform: "linux",
+										lastSeenAt: "2026-12-29T10:00:00.000Z",
+										revoked: false,
+									},
 								],
 							},
 						};
@@ -3299,6 +3371,12 @@ describe("LocalBridgeSettingsSection", () => {
 				["tok_r4_json_auth", 'Office {"authorization":[REDACTED]}', "dXNlcjpwYXNz"],
 				["tok_r4_json_cookie", 'Office {"cookie":[REDACTED]}', "sid=abc"],
 				["tok_r4_redacted_idemp", "Office token=[REDACTED]", "demo-value"],
+				["tok_r4_json_url_pwd", 'Office {"url":" ","password":[REDACTED]}', "example.com"],
+				["tok_r4_json_url_pwd", 'Office {"url":" ","password":[REDACTED]}', "my secret"],
+				["tok_r4_unquoted_url_pwd", "Office {url: ,password:[REDACTED]}", "example.com"],
+				["tok_r4_unquoted_url_pwd", "Office {url: ,password:[REDACTED]}", "my secret"],
+				["tok_r4_json_path_pwd", 'Office {"path":" ","password":[REDACTED]}', "/home/alice"],
+				["tok_r4_json_path_pwd", 'Office {"path":" ","password":[REDACTED]}', "my secret"],
 			] as const) {
 				const pairedRow = await screen.findByTestId(
 					`master-sync-device-${tokId}`,
