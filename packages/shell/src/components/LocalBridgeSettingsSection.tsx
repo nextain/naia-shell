@@ -201,36 +201,41 @@ export function formatAccountBridgeLabel(
 ): string {
 	const raw = bridge.deviceName?.trim() ?? "";
 	const trimmedBridgeId = bridge.bridgeId.trim();
-	if (!raw || raw === trimmedBridgeId) {
+	if (
+		!raw ||
+		(trimmedBridgeId && raw.toLowerCase() === trimmedBridgeId.toLowerCase())
+	) {
 		return unnamedLabel;
 	}
-	let cleaned = raw;
-	if (trimmedBridgeId) {
-		const escapedId = escapeRegExp(trimmedBridgeId);
+	const escapedId = trimmedBridgeId ? escapeRegExp(trimmedBridgeId) : "";
+	let cleaned = raw
+		.replace(/\(\s*br_[A-Za-z0-9_-]+\s*\)/gi, " ")
+		.replace(/\[\s*br_[A-Za-z0-9_-]+\s*\]/gi, " ");
+	if (escapedId) {
 		cleaned = cleaned
 			.replace(new RegExp(`\\(\\s*${escapedId}\\s*\\)`, "gi"), " ")
-			.replace(new RegExp(`\\[\\s*${escapedId}\\s*\\]`, "gi"), " ")
-			.replace(
-				new RegExp(
-					`(^|[\\s_\\-–—:|/·,(\\[])(${escapedId})(?=$|[\\s_\\-–—:|/·,)\\]])`,
-					"gi",
-				),
-				(_match, sep: string) => (sep === "(" || sep === "[" ? sep : " "),
-			);
+			.replace(new RegExp(`\\[\\s*${escapedId}\\s*\\]`, "gi"), " ");
+	}
+	cleaned = cleaned.replace(
+		/(?<![A-Za-z0-9])br_[A-Za-z0-9_-]+(?![A-Za-z0-9_-])/gi,
+		" ",
+	);
+	if (escapedId) {
+		cleaned = cleaned.replace(
+			new RegExp(`(?<![A-Za-z0-9])${escapedId}(?![A-Za-z0-9])`, "gi"),
+			" ",
+		);
 	}
 	cleaned = cleaned
-		.replace(/\(\s*br_[A-Za-z0-9_-]+\s*\)/gi, " ")
-		.replace(/\[\s*br_[A-Za-z0-9_-]+\s*\]/gi, " ")
-		.replace(
-			/(^|[\s_\-–—:|/·,(\[])br_[A-Za-z0-9_-]+/gi,
-			(_match, sep: string) => (sep === "(" || sep === "[" ? sep : " "),
-		)
-		.replace(/\(\s*[_\-–—:|/·,\s]*\)/g, " ")
-		.replace(/\[\s*[_\-–—:|/·,\s]*\]/g, " ")
-		.replace(/\s+/g, " ")
-		.replace(/^[\s_\-–—:|/·,]+|[\s_\-–—:|/·,]+$/g, "")
+		.replace(/\(\s*[\s\-–—:|/·,_.;!?]*\)/g, " ")
+		.replace(/\[\s*[\s\-–—:|/·,_.;!?]*\]/g, " ")
+		.replace(/\s{2,}/g, " ")
+		.replace(/^[\s\-–—:|/·,_.;!?]+|[\s\-–—:|/·,_.;!?]+$/g, "")
 		.trim();
-	if (!cleaned || cleaned === trimmedBridgeId) {
+	if (
+		!cleaned ||
+		(trimmedBridgeId && cleaned.toLowerCase() === trimmedBridgeId.toLowerCase())
+	) {
 		return unnamedLabel;
 	}
 	return cleaned;

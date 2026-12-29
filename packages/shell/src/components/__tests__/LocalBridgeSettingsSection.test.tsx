@@ -2104,6 +2104,18 @@ describe("LocalBridgeSettingsSection", () => {
 			).toBe("Studio");
 			expect(
 				formatAccountBridgeLabel(
+					{ bridgeId: "br_hidden_999", deviceName: "Studio.br_hidden_999" },
+					"This PC",
+				),
+			).toBe("Studio");
+			expect(
+				formatAccountBridgeLabel(
+					{ bridgeId: "custom_bridge_77", deviceName: "Studio custom_bridge_77." },
+					"This PC",
+				),
+			).toBe("Studio");
+			expect(
+				formatAccountBridgeLabel(
 					{ bridgeId: "custom_bridge_77", deviceName: "Studio_custom_bridge_77" },
 					"This PC",
 				),
@@ -2116,10 +2128,22 @@ describe("LocalBridgeSettingsSection", () => {
 			).toBe("This PC");
 			expect(
 				formatAccountBridgeLabel(
+					{ bridgeId: "br_hidden_999", deviceName: "br_hidden_999." },
+					"This PC",
+				),
+			).toBe("This PC");
+			expect(
+				formatAccountBridgeLabel(
 					{ bridgeId: "br_hidden_999", deviceName: "_br_hidden_999_" },
 					"This PC",
 				),
 			).toBe("This PC");
+			expect(
+				formatAccountBridgeLabel(
+					{ bridgeId: "br_hidden_999", deviceName: "Umbrella PC" },
+					"This PC",
+				),
+			).toBe("Umbrella PC");
 
 			await setLocale("en");
 			const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -2148,9 +2172,41 @@ describe("LocalBridgeSettingsSection", () => {
 								relayUrl: "wss://api.naia.land/relay",
 							},
 							{
+								bridgeId: "br_hidden_666",
+								deviceName: "Studio.br_hidden_999",
+								platform: "linux",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "custom_bridge_77",
+								deviceName: "Studio custom_bridge_77.",
+								platform: "windows",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_hidden_555",
+								deviceName: "br_hidden_999.",
+								platform: "macos",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
 								bridgeId: "br_hidden_888",
 								deviceName: "br_hidden_888",
 								platform: "macos",
+								role: "standby",
+								online: true,
+								relayUrl: "wss://api.naia.land/relay",
+							},
+							{
+								bridgeId: "br_umbrella_1",
+								deviceName: "Umbrella PC",
+								platform: "linux",
 								role: "standby",
 								online: true,
 								relayUrl: "wss://api.naia.land/relay",
@@ -2183,11 +2239,38 @@ describe("LocalBridgeSettingsSection", () => {
 			expect(underscoreItem.textContent).not.toContain("br_hidden_999");
 			expect(underscoreItem.textContent).not.toContain("br_hidden_777");
 
+			const dotItem = await screen.findByTestId(
+				"account-bridge-item-br_hidden_666",
+			);
+			expect(dotItem.textContent).toContain("Studio");
+			expect(dotItem.textContent).not.toContain("Studio.");
+			expect(dotItem.textContent).not.toContain("br_hidden_999");
+			expect(dotItem.textContent).not.toContain("br_hidden_666");
+
+			const customDotItem = await screen.findByTestId(
+				"account-bridge-item-custom_bridge_77",
+			);
+			expect(customDotItem.textContent).toContain("Studio");
+			expect(customDotItem.textContent).not.toContain("custom_bridge_77");
+
+			const trailingDotUnnamedItem = await screen.findByTestId(
+				"account-bridge-item-br_hidden_555",
+			);
+			expect(trailingDotUnnamedItem.textContent).toContain("My PC Bridge");
+			expect(trailingDotUnnamedItem.textContent).not.toContain("br_hidden_999");
+			expect(trailingDotUnnamedItem.textContent).not.toContain("br_hidden_555");
+
 			const standbyItem = await screen.findByTestId(
 				"account-bridge-item-br_hidden_888",
 			);
 			expect(standbyItem.textContent).toContain("My PC Bridge");
 			expect(standbyItem.textContent).not.toContain("br_hidden_888");
+
+			const umbrellaItem = await screen.findByTestId(
+				"account-bridge-item-br_umbrella_1",
+			);
+			expect(umbrellaItem.textContent).toContain("Umbrella PC");
+			expect(umbrellaItem.textContent).not.toContain("br_umbrella_1");
 
 			const panelMasterItem = await screen.findByTestId(
 				"master-account-bridge-br_hidden_999",
@@ -2203,11 +2286,38 @@ describe("LocalBridgeSettingsSection", () => {
 			expect(panelUnderscoreItem.textContent).not.toContain("br_hidden_999");
 			expect(panelUnderscoreItem.textContent).not.toContain("br_hidden_777");
 
+			const panelDotItem = await screen.findByTestId(
+				"master-account-bridge-br_hidden_666",
+			);
+			expect(panelDotItem.textContent).toContain("Studio");
+			expect(panelDotItem.textContent).not.toContain("Studio.");
+			expect(panelDotItem.textContent).not.toContain("br_hidden_999");
+			expect(panelDotItem.textContent).not.toContain("br_hidden_666");
+
+			const panelCustomDotItem = await screen.findByTestId(
+				"master-account-bridge-custom_bridge_77",
+			);
+			expect(panelCustomDotItem.textContent).toContain("Studio");
+			expect(panelCustomDotItem.textContent).not.toContain("custom_bridge_77");
+
+			const panelTrailingDotUnnamedItem = await screen.findByTestId(
+				"master-account-bridge-br_hidden_555",
+			);
+			expect(panelTrailingDotUnnamedItem.textContent).toContain("My PC Bridge");
+			expect(panelTrailingDotUnnamedItem.textContent).not.toContain("br_hidden_999");
+			expect(panelTrailingDotUnnamedItem.textContent).not.toContain("br_hidden_555");
+
 			const panelStandbyItem = await screen.findByTestId(
 				"master-account-bridge-br_hidden_888",
 			);
 			expect(panelStandbyItem.textContent).toContain("My PC Bridge");
 			expect(panelStandbyItem.textContent).not.toContain("br_hidden_888");
+
+			const panelUmbrellaItem = await screen.findByTestId(
+				"master-account-bridge-br_umbrella_1",
+			);
+			expect(panelUmbrellaItem.textContent).toContain("Umbrella PC");
+			expect(panelUmbrellaItem.textContent).not.toContain("br_umbrella_1");
 		});
 
 		it("uses localized unnamedBridgeDevice fallback instead of raw tokenId in MasterBridgeSyncPanel paired-devices list", async () => {
