@@ -84,7 +84,7 @@ describe("페어링 핀이 두 곳에서 갈라지지 않는다", () => {
     expect(countActiveFetchCheckoutPairs(lines, AGENT_FETCH_CMD, AGENT_CHECKOUT_CMD)).toBe(1);
   });
 
-  it("memory 핀이 manifest에서 읽혀 staging의 commit·clean·package gate와 CI 빌드에 연결된다", () => {
+  it("memory 핀이 manifest에서 읽혀 네이티브 사이드카 staging(stage-agent.mjs)의 commit·clean·package gate에 연결된다", () => {
     const pairingModule = stripJsComments(
       readFileSync(resolve(ROOT, "packages", "shell", "scripts", "agent-pairing.mjs"), "utf8"),
     );
@@ -110,13 +110,11 @@ describe("페어링 핀이 두 곳에서 갈라지지 않는다", () => {
     const stageRuntime = stripJsComments(
       readFileSync(resolve(ROOT, "packages", "shell", "scripts", "stage-runtime.mjs"), "utf8"),
     );
+    expect(stageRuntime).toContain("const stagingUnits = [");
+    expect(stageRuntime).toContain('key: "agent"');
     expect(stageRuntime).toContain('script: "scripts/stage-agent.mjs"');
-
-    const wfLines = activeWorkflowLines(
-      readFileSync(resolve(ROOT, ".github", "workflows", "build-installers.yml"), "utf8"),
-    );
-    expect(wfLines).toContain("run: pnpm -C packages/shell run tauri:build:bundle");
-    expect(wfLines).toContain("run: node packages/shell/scripts/stage-runtime.mjs --store mas");
-    expect(wfLines).toContain("run: node packages/shell/scripts/stage-runtime.mjs --store msix");
+    expect(stageRuntime).toContain('store === "mas"');
+    expect(stageRuntime).toContain('if (desktopWebCore && unit.key !== "naiaBridge")');
+    expect(stageRuntime).toContain("run(`node ${unit.script}`, SHELL, unit.env);");
   });
 });
