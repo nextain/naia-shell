@@ -228,6 +228,12 @@ export function LocalBridgeSettingsSection({
 	const [config, setConfig] = useState<LocalBridgeConfig>(() =>
 		loadLocalBridgeConfig(),
 	);
+	const [pendingDiscoveryDraft, setPendingDiscoveryDraft] =
+		useState<LocalBridgeConfig | null>(null);
+	const pendingDiscoveryDraftRef = useRef<LocalBridgeConfig | null>(null);
+	const lastCommittedEndpointRef = useRef<string>(
+		normalizeLoopbackEndpointInput(loadLocalBridgeConfig().endpoint) ?? "",
+	);
 	const [customModelMode, setCustomModelMode] = useState<boolean>(() => {
 		const initial = loadLocalBridgeConfig();
 		const adapterKey = (
@@ -1384,38 +1390,46 @@ export function LocalBridgeSettingsSection({
 		if (
 			requireRemoteRelay &&
 			(Boolean(discovered.baseUrl) ||
-				(discovered.relayUrl && !isRemoteWssRelayUrl(discovered.relayUrl)) ||
-				(!discovered.relayUrl &&
-					discovered.bridgeId &&
-					!isRemoteWssRelayUrl(configRef.current.relayUrl)))
+				!isRemoteWssRelayUrl(discovered.relayUrl) ||
+				!(discovered.bridgeId?.trim()))
 		) {
 			setStatusMessage(t("localBridge.mobileRemoteWssRequired"));
 			return;
 		}
+		const existingCfg = loadLocalBridgeConfig();
+		let candidateNext: LocalBridgeConfig | null = null;
 		if (discovered.baseUrl) {
-			setConfig((prev) => {
-				const next: LocalBridgeConfig = {
-					...prev,
-					transportMode: "http",
-					baseUrl: discovered.baseUrl as string,
-					embeddedSidecar: false,
-					bridgeId: undefined,
-				};
-				saveLocalBridgeConfig(next);
-				return next;
-			});
+			candidateNext = {
+				...existingCfg,
+				transportMode: "http",
+				baseUrl: discovered.baseUrl,
+				embeddedSidecar: false,
+				bridgeId: undefined,
+			};
 		} else if (discovered.relayUrl || discovered.bridgeId) {
-			setConfig((prev) => {
-				const next: LocalBridgeConfig = {
-					...prev,
-					transportMode: "relay",
-					embeddedSidecar: undefined,
-					...(discovered.relayUrl ? { relayUrl: discovered.relayUrl } : {}),
-					...(discovered.bridgeId ? { bridgeId: discovered.bridgeId } : {}),
-				};
-				saveLocalBridgeConfig(next);
-				return next;
-			});
+			candidateNext = {
+				...existingCfg,
+				transportMode: "relay",
+				embeddedSidecar: undefined,
+				...(discovered.relayUrl ? { relayUrl: discovered.relayUrl } : {}),
+				...(discovered.bridgeId ? { bridgeId: discovered.bridgeId } : {}),
+			};
+		}
+		if (candidateNext) {
+			const existingTargetKey = getLocalBridgeTargetKey(existingCfg);
+			const hasActivePairedSession =
+				getLocalBridgeToken(existingTargetKey) !== null;
+			const candidateTargetKey = getLocalBridgeTargetKey(candidateNext);
+			if (!hasActivePairedSession || candidateTargetKey === existingTargetKey) {
+				pendingDiscoveryDraftRef.current = null;
+				setPendingDiscoveryDraft(null);
+				saveLocalBridgeConfig(candidateNext);
+				configRef.current = candidateNext;
+				setConfig(candidateNext);
+			} else {
+				pendingDiscoveryDraftRef.current = candidateNext;
+				setPendingDiscoveryDraft(candidateNext);
+			}
 		}
 		if (discovered.pairingCode) {
 			setPairCode(discovered.pairingCode);
@@ -1670,6 +1684,8 @@ export function LocalBridgeSettingsSection({
 		}).then((synced) => {
 			if (!isEffectStillCurrent() || !synced) return;
 			adapterIsUntouchedDefaultRef.current = false;
+			lastCommittedEndpointRef.current =
+				normalizeLoopbackEndpointInput(synced.endpoint) ?? "";
 			setConfig((prev) => {
 				if (
 					prev.adapter === synced.adapter &&
@@ -1684,7 +1700,7 @@ export function LocalBridgeSettingsSection({
 					adapter: synced.adapter,
 					model: synced.model,
 					reasoningEffort: synced.reasoningEffort,
-					...(synced.endpoint ? { endpoint: synced.endpoint } : {}),
+					endpoint: synced.endpoint,
 				};
 			});
 		});
@@ -2034,19 +2050,27 @@ export function LocalBridgeSettingsSection({
 
 	const applyManualTargetConfigPatch = useCallback(
 		(patch: Partial<LocalBridgeConfig>): LocalBridgeConfig => {
+			const draftBase = pendingDiscoveryDraftRef.current;
+			if (draftBase) {
+				pendingDiscoveryDraftRef.current = null;
+				setPendingDiscoveryDraft(null);
+			}
 			const prevTargetKey = getLocalBridgeTargetKey(configRef.current);
 			const storedTokenTarget = getLocalBridgeTokenTargetKey();
+			const mergedBase = draftBase ?? loadLocalBridgeConfig();
 			const nextTransportMode =
 				patch.transportMode ??
-				loadLocalBridgeConfig().transportMode ??
+				mergedBase.transportMode ??
 				configRef.current.transportMode;
 			const nextCfg = updateConfig({
+				...(draftBase ? draftBase : {}),
 				...patch,
 				...(nextTransportMode === "relay"
 					? { embeddedSidecar: undefined }
 					: {
 							embeddedSidecar: false,
-							bridgeId: patch.bridgeId?.trim() || undefined,
+							bridgeId:
+								(patch.bridgeId ?? draftBase?.bridgeId)?.trim() || undefined,
 						}),
 			});
 			const nextTargetKey = getLocalBridgeTargetKey(nextCfg);
@@ -2644,7 +2668,7 @@ export function LocalBridgeSettingsSection({
 	};
 
 	const handleProbe = async () => {
-		const targetCfg = configRef.current;
+		const targetCfg = pendingDiscoveryDraftRef.current ?? configRef.current;
 		if (
 			requireRemoteRelay &&
 			(!isRemoteWssRelayUrl(targetCfg.relayUrl) ||
@@ -2657,22 +2681,26 @@ export function LocalBridgeSettingsSection({
 		probeBusySeqRef.current = probeSeq;
 		setBusy(true);
 		const probeAccountEpoch = accountEpochRef.current;
-		const currentCfg = configRef.current;
+		const currentCfg = targetCfg;
 		const currentTargetKey = getLocalBridgeTargetKey(currentCfg);
+		const isProbingActiveConfig =
+			currentTargetKey === getLocalBridgeTargetKey(configRef.current);
 		const activeToken = getLocalBridgeToken(currentTargetKey);
 		const isProbeStillCurrent = (): boolean =>
 			!isUnmountedRef.current &&
 			probeSeq === probeSeqRef.current &&
 			accountEpochRef.current === probeAccountEpoch &&
-			getLocalBridgeTargetKey(configRef.current) === currentTargetKey &&
+			getLocalBridgeTargetKey(
+				pendingDiscoveryDraftRef.current ?? configRef.current,
+			) === currentTargetKey &&
 			(!activeToken || getLocalBridgeToken(currentTargetKey) === activeToken);
 		setStatusMessage(null);
 		try {
-			if (paired && !activeToken) {
+			if (paired && isProbingActiveConfig && !activeToken) {
 				invalidateLocalBridgeSession();
 				return;
 			}
-			if (paired && activeToken) {
+			if (paired && isProbingActiveConfig && activeToken) {
 				const [res, adaptersRes] = await Promise.all([
 					probeLocalBridge(currentCfg.baseUrl, fetchImpl, {
 						transportMode: currentCfg.transportMode,
@@ -3085,7 +3113,7 @@ export function LocalBridgeSettingsSection({
 	const handlePair = async () => {
 		const trimmed = pairCode.trim();
 		if (!trimmed) return;
-		const targetCfg = configRef.current;
+		const targetCfg = pendingDiscoveryDraftRef.current ?? configRef.current;
 		if (
 			requireRemoteRelay &&
 			(!isRemoteWssRelayUrl(targetCfg.relayUrl) ||
@@ -3100,7 +3128,7 @@ export function LocalBridgeSettingsSection({
 		const startEpoch = accountEpochRef.current;
 		const startTargetChangeSeq = targetChangeSeqRef.current;
 		const startAccountToken = effectiveAccountToken;
-		const pairCfg = configRef.current;
+		const pairCfg = targetCfg;
 		const pairTargetKey = getLocalBridgeTargetKey(pairCfg);
 		manualPairAbortRef.current?.abort();
 		const controller = new AbortController();
@@ -3146,6 +3174,8 @@ export function LocalBridgeSettingsSection({
 				setLastLocalBridgeHealth(null);
 				setHealth(null);
 				setAuthReadyTargetKey(null);
+				pendingDiscoveryDraftRef.current = null;
+				setPendingDiscoveryDraft(null);
 				configRef.current = commitCfg;
 				setConfig(commitCfg);
 				setPaired(true);
@@ -3846,107 +3876,127 @@ export function LocalBridgeSettingsSection({
 						{t("localBridge.advancedConnectionSummary")}
 					</summary>
 					<div className="local-bridge-advanced-body">
-						<div className="settings-field">
-							<label htmlFor="local-bridge-transport-mode">
-								{t("localBridge.transportMode")}
-							</label>
-							<select
-								id="local-bridge-transport-mode"
-								data-testid="local-bridge-transport-mode"
-								value={
-									requireRemoteRelay || config.transportMode === "relay"
-										? "relay"
-										: "http"
-								}
-								onChange={(e) => {
-									const nextMode =
-										requireRemoteRelay || e.target.value === "relay"
-											? "relay"
-											: "http";
-									applyManualTargetConfigPatch({
-										transportMode: nextMode,
-									});
-									persistDesktopPermissions(
-										desktopWorkspaceAllow,
-										desktopAllowExec,
-										desktopAllowBrowser,
-										{ transportMode: nextMode },
-									);
-								}}
-							>
-								{!requireRemoteRelay && (
-									<option value="http">{t("localBridge.transportHttp")}</option>
-								)}
-								<option value="relay">{t("localBridge.transportRelay")}</option>
-							</select>
-						</div>
+						{(() => {
+							const connectionFormConfig = pendingDiscoveryDraft ?? config;
+							return (
+								<>
+									<div className="settings-field">
+										<label htmlFor="local-bridge-transport-mode">
+											{t("localBridge.transportMode")}
+										</label>
+										<select
+											id="local-bridge-transport-mode"
+											data-testid="local-bridge-transport-mode"
+											value={
+												requireRemoteRelay ||
+												connectionFormConfig.transportMode === "relay"
+													? "relay"
+													: "http"
+											}
+											onChange={(e) => {
+												const nextMode =
+													requireRemoteRelay || e.target.value === "relay"
+														? "relay"
+														: "http";
+												applyManualTargetConfigPatch({
+													transportMode: nextMode,
+												});
+												persistDesktopPermissions(
+													desktopWorkspaceAllow,
+													desktopAllowExec,
+													desktopAllowBrowser,
+													{ transportMode: nextMode },
+												);
+											}}
+										>
+											{!requireRemoteRelay && (
+												<option value="http">
+													{t("localBridge.transportHttp")}
+												</option>
+											)}
+											<option value="relay">
+												{t("localBridge.transportRelay")}
+											</option>
+										</select>
+									</div>
 
-						{(requireRemoteRelay || config.transportMode === "relay") && (
-							<>
-								<div className="settings-field">
-									<label htmlFor="local-bridge-relay-url">
-										{t("localBridge.relayUrl")}
-									</label>
-									<input
-										id="local-bridge-relay-url"
-										type="text"
-										data-testid="local-bridge-relay-url"
-										value={config.relayUrl ?? ""}
-										onChange={(e) => {
-											const nextRelayUrl = e.target.value;
-											applyManualTargetConfigPatch({ relayUrl: nextRelayUrl });
-											persistDesktopPermissions(
-												desktopWorkspaceAllow,
-												desktopAllowExec,
-												desktopAllowBrowser,
-												{ relayUrl: nextRelayUrl },
-											);
-										}}
-										placeholder={t("localBridge.relayUrlPlaceholder")}
-									/>
-								</div>
-								<div className="settings-field">
-									<label htmlFor="local-bridge-bridge-id">
-										{t("localBridge.bridgeId")}
-									</label>
-									<input
-										id="local-bridge-bridge-id"
-										type="text"
-										data-testid="local-bridge-bridge-id"
-										value={config.bridgeId ?? ""}
-										onChange={(e) => {
-											const nextBridgeId = e.target.value;
-											applyManualTargetConfigPatch({ bridgeId: nextBridgeId });
-											persistDesktopPermissions(
-												desktopWorkspaceAllow,
-												desktopAllowExec,
-												desktopAllowBrowser,
-												{ bridgeId: nextBridgeId },
-											);
-										}}
-										placeholder={t("localBridge.bridgeId")}
-									/>
-								</div>
-							</>
-						)}
+									{(requireRemoteRelay ||
+										connectionFormConfig.transportMode === "relay") && (
+										<>
+											<div className="settings-field">
+												<label htmlFor="local-bridge-relay-url">
+													{t("localBridge.relayUrl")}
+												</label>
+												<input
+													id="local-bridge-relay-url"
+													type="text"
+													data-testid="local-bridge-relay-url"
+													value={connectionFormConfig.relayUrl ?? ""}
+													onChange={(e) => {
+														const nextRelayUrl = e.target.value;
+														applyManualTargetConfigPatch({
+															relayUrl: nextRelayUrl,
+														});
+														persistDesktopPermissions(
+															desktopWorkspaceAllow,
+															desktopAllowExec,
+															desktopAllowBrowser,
+															{ relayUrl: nextRelayUrl },
+														);
+													}}
+													placeholder={t("localBridge.relayUrlPlaceholder")}
+												/>
+											</div>
+											<div className="settings-field">
+												<label htmlFor="local-bridge-bridge-id">
+													{t("localBridge.bridgeId")}
+												</label>
+												<input
+													id="local-bridge-bridge-id"
+													type="text"
+													data-testid="local-bridge-bridge-id"
+													value={connectionFormConfig.bridgeId ?? ""}
+													onChange={(e) => {
+														const nextBridgeId = e.target.value;
+														applyManualTargetConfigPatch({
+															bridgeId: nextBridgeId,
+														});
+														persistDesktopPermissions(
+															desktopWorkspaceAllow,
+															desktopAllowExec,
+															desktopAllowBrowser,
+															{ bridgeId: nextBridgeId },
+														);
+													}}
+													placeholder={t("localBridge.bridgeId")}
+												/>
+											</div>
+										</>
+									)}
 
-						{!requireRemoteRelay && config.transportMode !== "relay" && (
-							<div className="settings-field">
-								<label htmlFor="local-bridge-url">
-									{t("localBridge.bridgeUrlLabel")}
-								</label>
-								<input
-									id="local-bridge-url"
-									type="text"
-									data-testid="local-bridge-url"
-									value={config.baseUrl}
-									onChange={(e) =>
-										applyManualTargetConfigPatch({ baseUrl: e.target.value })
-									}
-									placeholder={t("localBridge.bridgeUrlPlaceholder")}
-								/>
-							</div>
-						)}
+									{!requireRemoteRelay &&
+										connectionFormConfig.transportMode !== "relay" && (
+											<div className="settings-field">
+												<label htmlFor="local-bridge-url">
+													{t("localBridge.bridgeUrlLabel")}
+												</label>
+												<input
+													id="local-bridge-url"
+													type="text"
+													data-testid="local-bridge-url"
+													value={connectionFormConfig.baseUrl}
+													onChange={(e) =>
+														applyManualTargetConfigPatch({
+															baseUrl: e.target.value,
+														})
+													}
+													placeholder={t("localBridge.bridgeUrlPlaceholder")}
+												/>
+											</div>
+										)}
+								</>
+							);
+						})()}
 					</div>
 				</details>
 
@@ -4352,7 +4402,8 @@ export function LocalBridgeSettingsSection({
 														const normalized =
 															normalizeLoopbackEndpointInput(e.target.value) ??
 															"";
-														if (normalized !== (config.endpoint ?? "")) {
+														if (normalized !== lastCommittedEndpointRef.current) {
+															lastCommittedEndpointRef.current = normalized;
 															updateBrainRoutingConfig({
 																endpoint: normalized || undefined,
 															});

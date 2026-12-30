@@ -627,6 +627,38 @@ for term in ('xterm', 'dumb'):
   expect(
    resolveConsoleLeaseMode({
     bridgeId: "br_1",
+    relayClient: {
+     getMasterLeaseStatus: () => ({
+      state: "active_master",
+      masterEpoch: 2,
+      expiresAt: Date.now() + 30_000,
+      lastRenewedAt: Date.now(),
+      leaseExpiresInMs: 12_000,
+     }),
+    },
+    leaseManager,
+   }),
+  ).toBe("active");
+
+  expect(
+   resolveConsoleLeaseMode({
+    bridgeId: "br_1",
+    relayClient: {
+     getMasterLeaseStatus: () => ({
+      state: "active_master",
+      masterEpoch: 2,
+      expiresAt: Date.now() - 1000,
+      lastRenewedAt: Date.now() - 10_000,
+      leaseExpiresInMs: 0,
+     }),
+    },
+    leaseManager,
+   }),
+  ).toBe("fenced");
+
+  expect(
+   resolveConsoleLeaseMode({
+    bridgeId: "br_1",
     relayClient: null,
     leaseManager,
    }),
@@ -635,5 +667,71 @@ for term in ('xterm', 'dumb'):
    selfOwnerId: "br_1",
    remoteAuthority: false,
   });
+ });
+
+ it("R24 Fix4 (Astra NB4): [s] and [p] dynamically reflect updated listener host/port getters and connectUrl", async () => {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  let out = "";
+  stdout.on("data", (chunk) => { out += chunk.toString("utf8"); });
+  let currentHost = "127.0.0.1";
+  let currentPort = 3940;
+  const askAnswers = [""];
+  const handle = startLiveConsole({
+   stdin,
+   stdout,
+   ask: async () => askAnswers.shift() ?? "",
+   config: {
+    version: 1,
+    host: "127.0.0.1",
+    port: 3940,
+    allowNonLoopbackBind: false,
+    workspaceAllow: ["/tmp"],
+    sshAllow: [],
+    originAllow: [],
+    requireApproval: true,
+    allowAutoApprove: false,
+    allowExec: false,
+    allowBrowser: false,
+    allowBrowserLoopbackPorts: [],
+    allowLanOpenAi: false,
+    voiceEnabled: false,
+    allowLanVoice: false,
+    relayEnabled: false,
+    appUrl: "https://www.naia.land/app",
+    autoOpenBrowser: false,
+    updatedAt: "2026-12-30T00:00:00.000Z",
+   },
+   configPath: "/tmp/config.json",
+   stateDir: "/tmp/state",
+   baseUrl: "http://127.0.0.1:3940",
+   version: "2.0.0",
+   listenHost: currentHost,
+   listenPort: currentPort,
+   getListenHost: () => currentHost,
+   getListenPort: () => currentPort,
+   updateRuntimeConfig: () => {},
+   pairingStore: { generateCode: () => ({ code: "654321", expiresAt: Date.now() + 60_000 }) },
+   pairingCode: "123456",
+   connectUrl: "https://www.naia.land/app#naia-bridge?url=http%3A%2F%2F127.0.0.1%3A3940&code=123456",
+   buildConnectUrl: (code) => `https://www.naia.land/app#naia-bridge?url=${encodeURIComponent(`http://${currentHost}:${currentPort}`)}&code=${code}`,
+   detectGpus: async () => [],
+   probeVoice: async () => ({ reachable: false, ttsReady: false, url: "" }),
+   onQuit: () => {},
+  });
+
+  try {
+   currentHost = "127.0.0.1";
+   currentPort = 4999;
+   stdin.write("s\n");
+   await new Promise((r) => setTimeout(r, 30));
+   expect(out).toContain("host: 127.0.0.1:4999");
+
+   stdin.write("p\n");
+   await new Promise((r) => setTimeout(r, 30));
+   expect(out).toContain(encodeURIComponent("http://127.0.0.1:4999"));
+  } finally {
+   handle.dispose();
+  }
  });
 });

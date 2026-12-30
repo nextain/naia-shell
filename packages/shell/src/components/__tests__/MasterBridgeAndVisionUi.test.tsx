@@ -1660,6 +1660,8 @@ describe("Wave 2 B3 UI Components", () => {
 
 		let phase: "sync_a" | "fail_b" = "sync_a";
 		let failBSnapshotCalls = 0;
+		let deviceListCalls = 0;
+		let resolveDelayedBridgeADevices: ((res: MasterBridgeRpcResponse) => void) | null = null;
 		const transport: MasterBridgeRpcTransport = {
 			targetKey: "http|http://127.0.0.1:47222",
 			async request(req: MasterBridgeRpcRequest): Promise<MasterBridgeRpcResponse> {
@@ -1728,6 +1730,28 @@ describe("Wave 2 B3 UI Components", () => {
 						body: { error: "internal_error" },
 					};
 				}
+				if (req.path.startsWith("/v1/master-state/devices")) {
+					deviceListCalls += 1;
+					if (deviceListCalls === 1) {
+						return {
+							status: 200,
+							body: {
+								devices: [
+									{
+										tokenId: "tok-a1",
+										deviceName: "Bridge A Laptop",
+										platform: "web",
+										lastSeenAt: "2026-12-30T09:00:00Z",
+										revoked: false,
+									},
+								],
+							},
+						};
+					}
+					return await new Promise<MasterBridgeRpcResponse>((resolve) => {
+						resolveDelayedBridgeADevices = resolve;
+					});
+				}
 				return { status: 200, body: { devices: [] } };
 			},
 		};
@@ -1747,7 +1771,7 @@ describe("Wave 2 B3 UI Components", () => {
 			/>,
 		);
 
-		// First sync succeeds against br_A at v42 -> status badge is "synced"
+		// First sync succeeds against br_A at v42 -> status badge is "synced" and Bridge A's device appears
 		fireEvent.click(screen.getByTestId("master-sync-now-btn"));
 		await waitFor(() => {
 			expect(
@@ -1755,10 +1779,21 @@ describe("Wave 2 B3 UI Components", () => {
 					.getByTestId("master-sync-status-badge")
 					.getAttribute("data-sync-status"),
 			).toBe("synced");
+			expect(screen.getByText("Bridge A Laptop")).toBeDefined();
 		});
 		expect(screen.getByTestId("master-sync-state-rev").textContent).toContain(
 			"v42",
 		);
+		expect(
+			(screen.getByTestId("master-sync-revoke-tok-a1") as HTMLButtonElement)
+				.disabled,
+		).toBe(false);
+
+		// Start an in-flight delayed listPairedDevices() request for Bridge A
+		fireEvent.click(screen.getByTestId("master-sync-refresh-devices-btn"));
+		await waitFor(() => {
+			expect(resolveDelayedBridgeADevices).not.toBeNull();
+		});
 
 		// Second sync switches to br_B (unchanged:true), then forced forceFull retry returns HTTP 500
 		phase = "fail_b";
@@ -1774,6 +1809,27 @@ describe("Wave 2 B3 UI Components", () => {
 				"v9",
 			);
 			expect(screen.getByTestId("master-sync-error")).toBeDefined();
+			expect(screen.queryByText("Bridge A Laptop")).toBeNull();
+			expect(screen.queryByTestId("master-sync-revoke-tok-a1")).toBeNull();
 		});
+
+		// Resolving the delayed Bridge A device response afterwards must NOT re-populate Bridge A's devices
+		resolveDelayedBridgeADevices!({
+			status: 200,
+			body: {
+				devices: [
+					{
+						tokenId: "tok-a1",
+						deviceName: "Bridge A Laptop",
+						platform: "web",
+						lastSeenAt: "2026-12-30T09:05:00Z",
+						revoked: false,
+					},
+				],
+			},
+		});
+		await new Promise((r) => setTimeout(r, 30));
+		expect(screen.queryByText("Bridge A Laptop")).toBeNull();
+		expect(screen.queryByTestId("master-sync-revoke-tok-a1")).toBeNull();
 	});
 });

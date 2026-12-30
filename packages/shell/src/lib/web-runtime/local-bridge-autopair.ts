@@ -1,4 +1,5 @@
 import { isKioskDemo } from "../kiosk-demo/flag";
+import { getMobileBridgeTransportPolicy } from "../mobile/capacitor-runtime";
 import { getWebAuthKey, isWebAuthenticated } from "./web-auth";
 import {
 	activateLocalBridgeEngine,
@@ -66,6 +67,12 @@ async function runPendingLocalBridgeAutoPairOnce(
 	const isLoopbackHttpCandidate = Boolean(peeked.baseUrl && !peeked.relayUrl);
 
 	if (!isTrustedRelayCandidate && !isLoopbackHttpCandidate) {
+		return false;
+	}
+	if (
+		getMobileBridgeTransportPolicy().requireRemoteRelay &&
+		!isTrustedRelayCandidate
+	) {
 		return false;
 	}
 

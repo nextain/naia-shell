@@ -645,6 +645,10 @@ export class MasterBridgeSyncClient {
 		this.shouldCommitCache = options.shouldCommitCache;
 	}
 
+	getCanonicalBridgeId(): string {
+		return this.cacheBridgeId;
+	}
+
 	private adoptCanonicalBridgeId(rawBridgeId: unknown): string {
 		if (typeof rawBridgeId === "string") {
 			const trimmed = rawBridgeId.trim();
@@ -1793,7 +1797,7 @@ export async function pullAndApplyMasterBrainRouting(opts?: {
 			adapter: routing.bridgeAdapter,
 			model: nextModel,
 			reasoningEffort: routing.bridgeReasoningEffort,
-			...(routing.bridgeEndpoint ? { endpoint: routing.bridgeEndpoint } : {}),
+			endpoint: routing.bridgeEndpoint,
 		};
 		if (!isStillCurrent()) {
 			return null;

@@ -66,7 +66,7 @@ Store(MAS)** 샌드박스 빌드(`packages/shell/src-tauri/tauri.conf.mas.json`,
 | 패키지 | 설명 |
 |---|---|
 | `packages/shell` (`naia-shell`) | 단일 소스 웹 + 네이티브 데스크톱 비주얼 셸 — 채팅 UI, 아바타, 음성 I/O, OPFS 로컬 작업 공간, 내장 `나이아 브릿지` 앱 및 최상위 `설정 > 로컬 연결` |
-| `packages/naia-bridge` (`@nextain/naia-bridge` `2.0.0`) | 로컬 브릿지 (네이티브 데스크톱 앱 내장 및 npm 단독 실행 지원): 구독 CLI, 로컬 OpenAI 호환 엔드포인트, SSH 릴레이, 계정 기반 1-마스터 PC 자동 발견(`standby` + `masterEpoch` 펜싱) 및 암호화 아웃바운드 릴레이 |
+| `packages/naia-bridge` (`@nextain/naia-bridge` `2.0.0`) | 로컬 브릿지 (네이티브 데스크톱 앱 내장 및 npm 단독 실행 지원): 구독 CLI, 로컬 OpenAI 호환 엔드포인트, SSH 릴레이, 계정 기반 1-마스터 PC 자동 발견(`standby` + 새 마스터 승격 시 이전 마스터의 권한을 무효화하는 `masterEpoch` 펜싱) 및 암호화 아웃바운드 릴레이 |
 | `packages/naia-mcp` (`@nextain/naia-mcp` `0.2.0`) | 메모리·지식 베이스 MCP 서버 (개인 네임스페이스, 브라우저 게이트 도구) |
 | `packages/character-player` (`@naia/character-player`) | 캐릭터 카드 + `.nva` 아바타용 무의존 브라우저 플레이어 |
 | `packages/bgm-sidecar` (`@naia/bgm-sidecar`) | 환경 사이드카 (BGM) — 뇌가 죽어도 살아남음 |
@@ -144,8 +144,9 @@ NAIA_WEB_ADK_REPO="$(pwd)/../naia-adk" \
 NAIA_WEB_NVA_ATLAS_SOURCE="/abs/path/to/nva-atlas-source" \
 pnpm -C packages/shell run build:web
 
-# 단독 데스크톱 코어 번들 빌드 (NAIA_WEB_ADK_REPO 미지정 시 자동 폴백,
-# 인프로세스 브라우저 에이전트 워커에는 NAIA_WEB_AGENT_DIR 필요)
+# 단독 데스크톱 코어 번들 빌드 (NAIA_WEB_ADK_REPO 미지정 시 형제 ../naia-adk 체크아웃을
+# 먼저 확인하고 해당 대시보드 에셋이 없으면 자동 폴백, 인프로세스 브라우저 에이전트 워커에는
+# NAIA_WEB_AGENT_DIR 필요)
 VITE_NAIA_DESKTOP_WEB_CORE=1 \
 NAIA_WEB_AGENT_DIR="$(pwd)/../naia-agent" \
 pnpm -C packages/shell build
@@ -189,13 +190,13 @@ npx -y @nextain/naia-mcp
 
 - 내장 **`나이아 브릿지`** 앱 아이콘 또는 최상위 **설정 > `로컬 연결`**에서 웹과 데스크톱이 동일한 단일 브릿지 관리 UI를 제공합니다.
 - 터미널에 출력된 **`Connect URL`** 원클릭으로 바로 연결하거나, 로그인한 **`내 계정의 AI PC 브릿지`** 목록에서 원하는 PC를 선택할 수 있습니다.
-- 같은 나이아 계정으로 여러 PC를 로그인하면 **1-마스터 PC 자동 발견**이 동작합니다. 추가 PC는 안전하게 `standby` 모드로 합류하며, 필요 시 **"이 PC를 마스터로 지정"**으로 명시적 승격(`masterEpoch` 펜싱)하고 수동 IP·포트 포워딩 없이 암호화 아웃바운드 릴레이로 연결됩니다.
+- 같은 나이아 계정으로 여러 PC를 로그인하면 **1-마스터 PC 자동 발견**이 동작합니다. 추가 PC는 안전하게 `standby` 모드로 합류하며, 필요 시 **"이 PC를 마스터로 지정"**으로 명시적 승격(`masterEpoch` 펜싱으로 새 마스터 승격 시 이전 마스터의 권한 무효화)하고 수동 IP·포트 포워딩 없이 암호화 아웃바운드 릴레이로 연결됩니다.
 
 **어댑터 권한과 샌드박스 기본값 (최소 권한 원칙):**
 
 - Claude Code: 브릿지 승인 카드(PreToolUse) 확인을 거쳐 실행하며 OS 샌드박스를 별도로 두지 않는다. 호스트 Bash 동작은 `--allow-exec` 설정 뒤 사용자 승인 뒤에 실행된다.
 - Codex: 기본값으로 `-s workspace-write` OS 샌드박스 안에서 실행된다. 작업공간 바깥 OS 프로세스 제어는 기본값에서 차단된다.
-- AGY: 비대화형 `stream-json` 실행을 사용하며, 외부 권한은 `--allow-auto-approve` 직접 전달 시에만 적용된다.
+- Antigravity(AGY): 비대화형 `stream-json` 실행을 사용하며, 외부 권한은 `--allow-auto-approve` 직접 전달 시에만 적용된다.
 - 실행 모드: 기본 `npx @nextain/naia-bridge` 실행은 로컬 명령 실행(`--allow-exec`)과 브라우저 CDP 제어(`--allow-browser`)를 기본 비활성 상태로 유지하며, 페어링된 작업공간 파일 작업(쓰기 포함)은 활성 작업공간 범위(기본 `Documents/Naia`, 사용자 지정 폴더는 `--workspace-allow <폴더>`)와 승인 정책에 따라 제어된다.
 
 `naia-bridge`는 구독 CLI, 로컬 OpenAI 호환 엔드포인트, SSH 릴레이를 연결하고,

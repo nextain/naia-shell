@@ -15,10 +15,11 @@ also available as a standalone CLI package. Note that the **Mac
 App Store (MAS)** sandbox build (`packages/shell/src-tauri/tauri.conf.mas.json`,
 `naia_bridge_sidecar.rs`) excludes embedded `naia-bridge` sidecar resources due
 to macOS App Sandbox restrictions and connects to a separately user-launched
-`naia-bridge` over local-only loopback (or an encrypted outbound relay). Relays subscription CLI agents (`claude`, `codex`, `agy`, `grok`,
+`naia-bridge` over local-only loopback (or an encrypted outbound relay). Relays subscription CLI agents (`claude`, `codex`, Antigravity (`agy`), `grok`,
 `muse`, `gemini`), proxies local LLM runtimes (Ollama, vLLM, llama.cpp,
 LM Studio), supports account-based **one-Master PC auto-discovery** (`standby`
-+ explicit Master promotion with `masterEpoch` fencing and outbound encrypted
++ explicit Master promotion with `masterEpoch` fencing, where promoting a new
+Master invalidates the previous Master's authority, and outbound encrypted
 `wss://` relay), serves paired workspace filesystem (`/v1/fs/*`, including
 writes within the active workspace scope — standalone CLI defaults to
 `Documents/Naia` and embedded Desktop App defaults to `<state-dir>/workspace`
@@ -68,7 +69,8 @@ is separated across three boundaries:
 
 For multi-PC setups on the same Naia account, additional PCs join in `standby`
 mode automatically and can be promoted explicitly (**"Set this PC as Master"**)
-with `masterEpoch` fencing over the outbound encrypted `wss://` relay — no
+with `masterEpoch` fencing (promoting a new Master invalidates the previous
+Master's authority) over the outbound encrypted `wss://` relay — no
 manual IP configuration or port forwarding needed.
 
 Useful flags:

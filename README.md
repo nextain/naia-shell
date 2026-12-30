@@ -65,7 +65,7 @@ flagship public surface of the Naia Visual Agent stack.
 | Package | What it is |
 |---|---|
 | `packages/shell` (`naia-shell`) | Unified single-source Web + Native Desktop visual shell — chat UI, avatar, voice I/O, OPFS local workspace, built-in `Naia Bridge` app & standalone `Settings > Local Connection` |
-| `packages/naia-bridge` (`@nextain/naia-bridge` `2.0.0`) | Local bridge (embedded in the Native Desktop App and available standalone via npm): subscription CLIs, local OpenAI-compatible endpoints, SSH relay, account-based 1-Master PC auto-discovery (`standby` + `masterEpoch` fencing) & encrypted outbound relay |
+| `packages/naia-bridge` (`@nextain/naia-bridge` `2.0.0`) | Local bridge (embedded in the Native Desktop App and available standalone via npm): subscription CLIs, local OpenAI-compatible endpoints, SSH relay, account-based 1-Master PC auto-discovery (`standby` + `masterEpoch` fencing, where promoting a new Master invalidates the previous Master's authority) & encrypted outbound relay |
 | `packages/naia-mcp` (`@nextain/naia-mcp` `0.2.0`) | Memory & knowledge-base MCP server (personal namespaces, browser-gated tools) |
 | `packages/character-player` (`@naia/character-player`) | Zero-dependency browser player for Character Cards + `.nva` avatars |
 | `packages/bgm-sidecar` (`@naia/bgm-sidecar`) | Environment sidecar (BGM) — survives even if the brain dies |
@@ -145,8 +145,9 @@ NAIA_WEB_ADK_REPO="$(pwd)/../naia-adk" \
 NAIA_WEB_NVA_ATLAS_SOURCE="/abs/path/to/nva-atlas-source" \
 pnpm -C packages/shell run build:web
 
-# Standalone desktop-core bundle (falls back automatically when NAIA_WEB_ADK_REPO is unset;
-# NAIA_WEB_AGENT_DIR is required for the in-process browser agent worker)
+# Standalone desktop-core bundle (checks a sibling ../naia-adk checkout first when
+# NAIA_WEB_ADK_REPO is unset and falls back automatically when those dashboard assets
+# are unavailable; NAIA_WEB_AGENT_DIR is required for the in-process browser agent worker)
 VITE_NAIA_DESKTOP_WEB_CORE=1 \
 NAIA_WEB_AGENT_DIR="$(pwd)/../naia-agent" \
 pnpm -C packages/shell build
@@ -191,13 +192,13 @@ npx -y @nextain/naia-mcp
 
 - Open the built-in **`Naia Bridge`** app icon or standalone top-level **Settings > `Local Connection`** — both share one unified Bridge management UI across Web and Native Desktop.
 - Connect in one click via the printed **`Connect URL`**, or pick any signed-in machine under **`My Account AI PC Bridges`**.
-- Sign in on multiple PCs with the same Naia account for **one-Master PC auto-discovery**: additional PCs join safely in `standby` mode and can be explicitly promoted via **"Set this PC as Master"** with `masterEpoch` fencing, connecting over an encrypted outbound relay with no manual IP configuration or port forwarding.
+- Sign in on multiple PCs with the same Naia account for **one-Master PC auto-discovery**: additional PCs join safely in `standby` mode and can be explicitly promoted via **"Set this PC as Master"** with `masterEpoch` fencing (promoting a new Master invalidates the previous Master's authority), connecting over an encrypted outbound relay with no manual IP configuration or port forwarding.
 
 **Adapter permissions & sandbox defaults (least privilege):**
 
 - Claude Code: runs through Bridge approval cards (PreToolUse) for each action, with no extra OS sandbox. Host Bash actions run after user approval once `--allow-exec` is set.
 - Codex: runs inside the `-s workspace-write` OS sandbox by default. OS process control outside the workspace (for example closing the browser) stays blocked by default.
-- AGY: uses non-interactive `stream-json` execution. External permissions apply only when the user passes `--allow-auto-approve` explicitly.
+- Antigravity (AGY): uses non-interactive `stream-json` execution. External permissions apply only when the user passes `--allow-auto-approve` explicitly.
 - Run mode: a bare `npx @nextain/naia-bridge` run keeps local command execution (`--allow-exec`) and browser CDP control (`--allow-browser`) disabled by default; paired workspace file operations (including writes) are governed by the active workspace scope (default `Documents/Naia`; pass `--workspace-allow <dir>` for custom folders) and approval policies.
 
 `naia-bridge` connects subscription CLIs, local OpenAI-compatible endpoints,

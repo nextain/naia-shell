@@ -2772,4 +2772,50 @@ describe("MasterBridgeSyncClient", () => {
 			}),
 		).toBe("br_relay");
 	});
+
+	it("R24 Fix3 (Astra NB1): pullAndApplyMasterBrainRouting clears stale local endpoint when master omits bridgeEndpoint", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		const cfg = {
+			baseUrl: "http://127.0.0.1:41979",
+			adapter: "local-openai" as const,
+			model: "qwen2.5:14b",
+			endpoint: "http://127.0.0.1:11434/v1",
+			persistToken: true,
+			transportMode: "http" as const,
+			bridgeId: "br_r24_nb1",
+		};
+		saveLocalBridgeConfig(cfg);
+		setLocalBridgeToken("tok_r24_nb1", true, getLocalBridgeTargetKey(cfg));
+
+		const fetchImpl = vi.fn(async () =>
+			new Response(
+				JSON.stringify({
+					protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+					schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+					bridgeId: "br_r24_nb1",
+					masterEpoch: 1,
+					stateRev: 5,
+					unchanged: false,
+					data: {
+						settings: {
+							bridgeAdapter: "local-openai",
+							bridgeLocalOpenAiModel: "llama3.1:8b",
+						},
+					},
+					updatedAt: "2026-12-30T11:00:00Z",
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			),
+		);
+
+		const result = await pullAndApplyMasterBrainRouting({
+			fetchImpl: fetchImpl as unknown as typeof fetch,
+		});
+		expect(result).not.toBeNull();
+		expect(result?.adapter).toBe("local-openai");
+		expect(result?.model).toBe("llama3.1:8b");
+		expect(result?.endpoint).toBeUndefined();
+		expect(loadLocalBridgeConfig().endpoint).toBeUndefined();
+	});
 });

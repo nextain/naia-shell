@@ -463,6 +463,26 @@ export function MasterBridgeSyncPanel({
 	const activeDiscoveryAbortRef = useRef<AbortController | null>(null);
 	const promoteAbortRef = useRef<AbortController | null>(null);
 	const syncTargetSeqRef = useRef<number>(0);
+	const readCanonicalBridgeId = useCallback(
+		(): string =>
+			typeof client.getCanonicalBridgeId === "function"
+				? client.getCanonicalBridgeId()
+				: "",
+		[client],
+	);
+	const devicesBridgeIdRef = useRef<string>(readCanonicalBridgeId());
+	const reconcileCanonicalBridgeId = useCallback((): string => {
+		const currentId = readCanonicalBridgeId();
+		if (currentId !== devicesBridgeIdRef.current) {
+			devicesBridgeIdRef.current = currentId;
+			syncTargetSeqRef.current += 1;
+			setDevices([]);
+			setDevicesLoaded(false);
+			setDevicesBusy(false);
+			setRevokingTokenId(null);
+		}
+		return currentId;
+	}, [readCanonicalBridgeId]);
 	const accountEpochRef = useRef(0);
 	const prevAccountContextRef = useRef<{
 		client: AccountMasterDiscoveryClient | undefined;
@@ -757,6 +777,7 @@ export function MasterBridgeSyncPanel({
 
 	// Re-hydrate cached metadata if client instance changes.
 	useEffect(() => {
+		devicesBridgeIdRef.current = readCanonicalBridgeId();
 		const cached = client.getCachedState();
 		const statusFromClient = client.getStatus();
 		setSyncStatus(
@@ -817,6 +838,7 @@ export function MasterBridgeSyncPanel({
 			pairingGeneration,
 		};
 		if (targetChanged || becameUnpaired || generationChanged) {
+			devicesBridgeIdRef.current = readCanonicalBridgeId();
 			syncTargetSeqRef.current += 1;
 			setDevices([]);
 			setDevicesLoaded(false);
@@ -1043,6 +1065,7 @@ export function MasterBridgeSyncPanel({
 	const handleSyncError = useCallback(
 		(err: unknown) => {
 			if (!mountedRef.current) return;
+			reconcileCanonicalBridgeId();
 			const latestCached = client.getCachedState();
 			setStateRev(latestCached?.stateRev ?? null);
 			setLastSyncedAt(latestCached?.updatedAt || latestCached?.cachedAt || "");
@@ -1076,7 +1099,7 @@ export function MasterBridgeSyncPanel({
 			Logger.warn("MasterBridgeSyncPanel", "unexpected sync error");
 			setErrorMessage(t("masterBridgeSync.syncFailed"));
 		},
-		[client, onDeviceRevoked],
+		[client, onDeviceRevoked, reconcileCanonicalBridgeId],
 	);
 
 	const loadDevices = useCallback(async () => {
@@ -1084,11 +1107,13 @@ export function MasterBridgeSyncPanel({
 		const reqSeq = syncTargetSeqRef.current;
 		const reqAccountEpoch = accountEpochRef.current;
 		const reqTokenGen = getLocalBridgeTokenGeneration();
+		const reqCanonicalId = readCanonicalBridgeId();
 		const isStale = () =>
 			!mountedRef.current ||
 			syncTargetSeqRef.current !== reqSeq ||
 			accountEpochRef.current !== reqAccountEpoch ||
-			getLocalBridgeTokenGeneration() !== reqTokenGen;
+			getLocalBridgeTokenGeneration() !== reqTokenGen ||
+			readCanonicalBridgeId() !== reqCanonicalId;
 		setDevicesBusy(true);
 		Logger.debug("MasterBridgeSyncPanel", "listPairedDevices start");
 		try {
@@ -1112,7 +1137,7 @@ export function MasterBridgeSyncPanel({
 
 	const handleSyncNow = useCallback(async () => {
 		if (!paired || syncBusy) return;
-		const reqSeq = syncTargetSeqRef.current;
+		let reqSeq = syncTargetSeqRef.current;
 		const reqAccountEpoch = accountEpochRef.current;
 		const reqTokenGen = getLocalBridgeTokenGeneration();
 		const isStale = () =>
@@ -1130,27 +1155,43 @@ export function MasterBridgeSyncPanel({
 				shouldCommit: () => !isStale(),
 			});
 			if (isStale()) return;
+			reconcileCanonicalBridgeId();
+			reqSeq = syncTargetSeqRef.current;
 			setSyncStatus(snapshot.status);
 			setStateRev(snapshot.stateRev);
 			setLastSyncedAt(snapshot.updatedAt || snapshot.cachedAt || "");
 			if (snapshot.status === "synced") {
+				const reqCanonicalId = readCanonicalBridgeId();
 				try {
 					const list = await client.listPairedDevices();
-					if (isStale()) return;
+					if (isStale() || readCanonicalBridgeId() !== reqCanonicalId) {
+						return;
+					}
 					setDevices(list);
 					setDevicesLoaded(true);
 				} catch (listErr) {
-					if (isStale()) return;
+					if (isStale() || readCanonicalBridgeId() !== reqCanonicalId) {
+						return;
+					}
 					handleSyncError(listErr);
+					reqSeq = syncTargetSeqRef.current;
 				}
 			}
 		} catch (err) {
 			if (isStale()) return;
 			handleSyncError(err);
+			reqSeq = syncTargetSeqRef.current;
 		} finally {
 			if (!isStale()) setSyncBusy(false);
 		}
-	}, [client, paired, syncBusy, isRemoteWssMode, handleSyncError]);
+	}, [
+		client,
+		paired,
+		syncBusy,
+		isRemoteWssMode,
+		handleSyncError,
+		reconcileCanonicalBridgeId,
+	]);
 
 	const handleRevokeDevice = useCallback(
 		async (tokenId: string) => {
@@ -1158,11 +1199,13 @@ export function MasterBridgeSyncPanel({
 			const reqSeq = syncTargetSeqRef.current;
 			const reqAccountEpoch = accountEpochRef.current;
 			const reqTokenGen = getLocalBridgeTokenGeneration();
+			const reqCanonicalId = client.getCanonicalBridgeId();
 			const isStale = () =>
 				!mountedRef.current ||
 				syncTargetSeqRef.current !== reqSeq ||
 				accountEpochRef.current !== reqAccountEpoch ||
-				getLocalBridgeTokenGeneration() !== reqTokenGen;
+				getLocalBridgeTokenGeneration() !== reqTokenGen ||
+				client.getCanonicalBridgeId() !== reqCanonicalId;
 			setRevokingTokenId(tokenId);
 			setErrorMessage(null);
 			Logger.debug("MasterBridgeSyncPanel", "revokePairedDevice start", {

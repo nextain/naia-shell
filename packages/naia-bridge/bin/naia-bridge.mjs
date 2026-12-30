@@ -565,7 +565,9 @@ async function main() {
 		{ explicitPort: opts.explicitFlags.port !== undefined },
 	);
 
-	const baseUrl = `http://${formatHostForUrl(handle.host)}:${handle.port}`;
+	const getCurrentBaseUrl = () =>
+		`http://${formatHostForUrl(handle.host)}:${handle.port}`;
+	const baseUrl = getCurrentBaseUrl();
 	const controlBaseUrl = `http://${probeHostForUrl(handle.host)}:${handle.port}`;
 	if (daemonLock) {
 		const startedAt = new Date().toISOString();
@@ -612,7 +614,7 @@ async function main() {
 					}
 				: {
 						appUrl: opts.appUrl,
-						baseUrl,
+						baseUrl: getCurrentBaseUrl(),
 						pairingCode: code,
 					},
 		);
@@ -694,7 +696,7 @@ async function main() {
 	});
 	process.on("SIGTERM", () => void shutdown());
 	if (mode !== "non_interactive") {
-		consoleHandle = startLiveConsole({ config: effective, configPath: targetConfigPath, stateDir: opts.stateDir, baseUrl, version: BRIDGE_VERSION, bridgeId, listenHost: handle.host, listenPort: handle.port, updateRuntimeConfig: handle.updateRuntimeConfig, relayClient: relayClient ?? undefined, pairingStore: handle.pairingStore, pairingCode: handle.pairingCode, connectUrl, buildConnectUrl: buildCurrentConnectUrl, activeTurns: () => handle.executionManager.activeCount(), leaseMode: () => resolveConsoleLeaseMode({ bridgeId, relayClient, leaseManager }), onQuit: shutdown, saveConfig: saveBridgeConfig });
+		consoleHandle = startLiveConsole({ config: effective, configPath: targetConfigPath, stateDir: opts.stateDir, baseUrl, version: BRIDGE_VERSION, bridgeId, listenHost: handle.host, listenPort: handle.port, getListenHost: () => handle.host, getListenPort: () => handle.port, updateRuntimeConfig: handle.updateRuntimeConfig, relayClient: relayClient ?? undefined, pairingStore: handle.pairingStore, pairingCode: handle.pairingCode, connectUrl, buildConnectUrl: buildCurrentConnectUrl, activeTurns: () => handle.executionManager.activeCount(), leaseMode: () => resolveConsoleLeaseMode({ bridgeId, relayClient, leaseManager }), onQuit: shutdown, saveConfig: saveBridgeConfig });
 	}
 
 	// [M8] In sidecar mode (or piped stdin), exit cleanly when stdin reaches EOF

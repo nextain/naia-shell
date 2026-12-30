@@ -1400,4 +1400,37 @@ describe("runPendingLocalBridgeAutoPair adapter fallback", () => {
 		expect(saved.embeddedSidecar).toBe(false);
 		expect(saved.bridgeId).toBeUndefined();
 	});
+
+	it("R24 Fix1 (Astra NB2): skips consuming blocked loopback HTTP discovery on mobile native runtime", async () => {
+		const win = window as unknown as {
+			Capacitor?: { isNativePlatform?: () => boolean };
+		};
+		const prevCapacitor = win.Capacitor;
+		try {
+			win.Capacitor = { isNativePlatform: () => true };
+			bootstrapLocalBridgeHashDiscovery(
+				fakeWindow("#naia-bridge?url=http%3A%2F%2F127.0.0.1%3A3940&code=123456"),
+			);
+			const fetchImpl = vi.fn(async () => jsonResponse({ ok: true }));
+			const ok = await runPendingLocalBridgeAutoPair({
+				fetchImpl: fetchImpl as unknown as typeof fetch,
+				accountTokenOverride: null,
+			});
+			expect(ok).toBe(false);
+			expect(fetchImpl).not.toHaveBeenCalled();
+			const { peekPendingLocalBridgeHashDiscovery } = await import(
+				"../local-bridge-hash"
+			);
+			expect(peekPendingLocalBridgeHashDiscovery()).toMatchObject({
+				baseUrl: "http://127.0.0.1:3940",
+				pairingCode: "123456",
+			});
+		} finally {
+			if (prevCapacitor === undefined) {
+				delete win.Capacitor;
+			} else {
+				win.Capacitor = prevCapacitor;
+			}
+		}
+	});
 });

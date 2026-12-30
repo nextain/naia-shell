@@ -36,13 +36,24 @@ export function shouldLoadAmbientConfig(mode: CliLaunchMode, explicitConfigPath?
 }
 export interface ResolveConsoleLeaseModeInput {
  bridgeId: string;
- relayClient?: Pick<RelayBridgeClientHandle, "getMasterLeaseStatus"> | null;
+ relayClient?: {
+  getMasterLeaseStatus?: () =>
+   | (ReturnType<RelayBridgeClientHandle["getMasterLeaseStatus"]> & {
+      leaseExpiresInMs?: number;
+     })
+   | null
+   | undefined;
+ } | null;
  leaseManager: { getLeaseStatus: (opts: { selfOwnerId: string; remoteAuthority: boolean }) => { mode: string } };
 }
 export function resolveConsoleLeaseMode(input: ResolveConsoleLeaseModeInput): string {
  const snap = input.relayClient?.getMasterLeaseStatus?.();
  if (snap) {
-  if (snap.state === "active_master") return "active";
+  if (snap.state === "active_master") {
+   return typeof snap.leaseExpiresInMs === "number" && snap.leaseExpiresInMs <= 0
+    ? "fenced"
+    : "active";
+  }
   if (snap.state === "lease_expired_fenced") return "fenced";
   return snap.state ?? "standby";
  }
@@ -194,6 +205,7 @@ export interface ConsoleDeps extends InteractiveIo {
  config: BridgeConfigV1; configPath: string; stateDir: string; baseUrl: string; version: string;
  bridgeId?: string;
  listenHost?: string; listenPort?: number;
+ getListenHost?: () => string; getListenPort?: () => number;
  updateRuntimeConfig: (patch: Partial<RuntimeConfigSnapshot>) => unknown;
  onConfigChange?: (config: BridgeConfigV1) => Promise<void> | void;
  onRelayConfigChange?: (config: BridgeConfigV1) => Promise<void> | void;
@@ -253,7 +265,7 @@ export function startLiveConsole(deps: ConsoleDeps): LiveConsoleHandle {
   deps.updateRuntimeConfig({ selectedModel: next.selectedModel?.id, voiceEnabled: next.voiceEnabled, localVoiceBaseUrl: next.localVoiceBaseUrl, allowLanVoice: next.allowLanVoice, allowLanOpenAi: next.allowLanOpenAi });
   config = next;
  };
- const status = () => output.write(`host: ${listenHost}:${listenPort} | uptime: ${deps.uptime?.() ?? process.uptime()}s | turns: ${deps.activeTurns?.() ?? 0} | relay: ${deps.relayClient?.getState() ?? "off"} | bridgeId: ${deps.relayClient?.bridgeId ?? deps.bridgeId ?? "none"} | model: ${config.selectedModel?.id ?? "none"} | voice: ${config.voiceEnabled ? "on" : "off"} | workspaces: ${config.workspaceAllow.join(", ")} | lease: ${deps.leaseMode?.() ?? "none"}\n`);
+ const status = () => output.write(`host: ${deps.getListenHost?.() ?? listenHost}:${deps.getListenPort?.() ?? listenPort} | uptime: ${deps.uptime?.() ?? process.uptime()}s | turns: ${deps.activeTurns?.() ?? 0} | relay: ${deps.relayClient?.getState() ?? "off"} | bridgeId: ${deps.relayClient?.bridgeId ?? deps.bridgeId ?? "none"} | model: ${config.selectedModel?.id ?? "none"} | voice: ${config.voiceEnabled ? "on" : "off"} | workspaces: ${config.workspaceAllow.join(", ")} | lease: ${deps.leaseMode?.() ?? "none"}\n`);
  const action = async (key: string) => {
   switch (key) {
    case "s": { status(); const [gpu, voice] = await Promise.all([bounded(() => (deps.detectGpus ?? detectLocalGpus)(), []), bounded(() => (deps.probeVoice ?? probeLocalVoiceEngine)({ voiceBaseUrl: config.localVoiceBaseUrl, allowLanVoice: config.allowLanVoice }), { reachable: false, ttsReady: false, url: "" })]); output.write(`GPUs: ${gpu.map((g) => `${g.name} ${g.memoryTotalMb}/${g.memoryFreeMb} MiB`).join(", ") || "none"} | voice: ${config.voiceEnabled ? (voice.ttsReady ? "ready" : "down") : "off"}\n`); break; }
@@ -313,7 +325,7 @@ export function startLiveConsole(deps: ConsoleDeps): LiveConsoleHandle {
     const next = { ...config, voiceEnabled: !config.voiceEnabled, updatedAt: new Date().toISOString() }; await apply(next);
     const voice = await (deps.probeVoice ?? probeLocalVoiceEngine)({ voiceBaseUrl: next.localVoiceBaseUrl, allowLanVoice: next.allowLanVoice }); output.write(`Voice: ${next.voiceEnabled ? (voice.ttsReady ? "ready" : "down") : "off"}\n`); await save(); break;
    }
-   case "p": output.write(`Connect: ${connectUrl}\nPairing code: ${pairingCode}\n`); if ((await ask("[n] New pairing code, Enter to return: ")).trim().toLowerCase() === "n") { pairingCode = deps.pairingStore.generateCode().code; deps.relayClient?.updatePairingCode(pairingCode); connectUrl = deps.buildConnectUrl ? deps.buildConnectUrl(pairingCode) : connectUrl.replace(/([?&#]code=)[^&#]*/i, `$1${encodeURIComponent(pairingCode)}`); output.write(`Connect: ${connectUrl}\nPairing code: ${pairingCode}\n`); } break;
+   case "p": { if (deps.buildConnectUrl) connectUrl = deps.buildConnectUrl(pairingCode); output.write(`Connect: ${connectUrl}\nPairing code: ${pairingCode}\n`); if ((await ask("[n] New pairing code, Enter to return: ")).trim().toLowerCase() === "n") { pairingCode = deps.pairingStore.generateCode().code; deps.relayClient?.updatePairingCode(pairingCode); connectUrl = deps.buildConnectUrl ? deps.buildConnectUrl(pairingCode) : connectUrl.replace(/([?&#]code=)[^&#]*/i, `$1${encodeURIComponent(pairingCode)}`); output.write(`Connect: ${connectUrl}\nPairing code: ${pairingCode}\n`); } break; }
    case "h": output.write(`Keys: s status, m model, c config, r relay, v voice, p pairing, h help, q quit. Config: ${deps.configPath}; state: ${deps.stateDir}. Model and voice hot reload; ${deps.onRebindListener ? "host/port rebind; stateDir, adaptersConfig and --dev" : "host/port, stateDir, adaptersConfig and --dev"} require restart.\n`); break;
    case "q": try { await deps.onQuit(); } finally { dispose(); } break;
   }

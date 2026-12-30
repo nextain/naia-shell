@@ -2866,6 +2866,7 @@ export async function fetchLocalBridgeModels(
 	}
 	try {
 		const fetchFn = resolveBridgeFetch(options?.fetchImpl ?? fetch, {
+			config: effectiveCfg,
 			token: activeToken,
 		});
 		const res = await fetchFn(`${root}/v1/models?${params.toString()}`, {
@@ -4298,15 +4299,23 @@ export function createLocalBridgeAgent(
 			controller.abort();
 			activeControllers.delete(requestId);
 		}
-		const cfg = getConfig();
-		const token = getToken(cfg);
-		if (!token) return;
-		const root = normalizeBaseUrl(cfg.baseUrl);
-		const abortFetch = resolveBridgeFetch(fetchImpl, {
-			config: cfg,
-			token,
-			webSocketFactory: deps.webSocketFactory,
-		});
+		let cfg: LocalBridgeConfig;
+		let token: string | null;
+		let root: string;
+		let abortFetch: typeof fetch;
+		try {
+			cfg = getConfig();
+			token = getToken(cfg);
+			if (!token) return;
+			root = normalizeBaseUrl(cfg.baseUrl);
+			abortFetch = resolveBridgeFetch(fetchImpl, {
+				config: cfg,
+				token,
+				webSocketFactory: deps.webSocketFactory,
+			});
+		} catch {
+			return;
+		}
 		void abortFetch(`${root}/v1/chat/abort`, {
 			method: "POST",
 			headers: {

@@ -57,6 +57,7 @@ import {
 	getLocalBridgeTokenTargetKey,
 	loadLocalBridgeConfig,
 	migrateLocalBridgeTokenStorage,
+	onLocalBridgeTokenCleared,
 	pairLocalBridge,
 	probeLocalBridge,
 	resetLocalBridgeRelayTransport,
@@ -67,6 +68,11 @@ import {
 	fetchLocalBridgeExecStatus,
 	probeLocalBridgeCapabilities,
 } from "../../lib/web-runtime/local-bridge-capabilities";
+import { runPendingLocalBridgeAutoPair } from "../../lib/web-runtime/local-bridge-autopair";
+import {
+	bootstrapLocalBridgeHashDiscovery,
+	resetPendingLocalBridgeHashDiscoveryForTests,
+} from "../../lib/web-runtime/local-bridge-hash";
 import { setWebAssetsModeForTests } from "../../lib/web-runtime/web-assets";
 import { WssRelayTransport } from "../../lib/wss-relay-transport";
 import {
@@ -11090,6 +11096,214 @@ describe("LocalBridgeSettingsSection", () => {
 				expect(unhandledRejections).toEqual([]);
 			} finally {
 				process.off("unhandledRejection", onUnhandledRejection);
+				resetLocalBridgeRelayTransport();
+				globalThis.WebSocket = origWebSocket;
+				window.location.hash = origHash;
+				if (prevCapacitor === undefined) {
+					delete win.Capacitor;
+				} else {
+					win.Capacitor = prevCapacitor;
+				}
+			}
+		});
+
+		it("R24 Fix1 (Astra B1 & NB2): preserves existing paired mobile WSS session across partial, unconfirmed, failed-replacement, and blocked-HTTP hash discoveries", async () => {
+			setLocale("en");
+			const win = window as unknown as {
+				Capacitor?: { isNativePlatform?: () => boolean };
+			};
+			const prevCapacitor = win.Capacitor;
+			const origWebSocket = globalThis.WebSocket;
+			const origHash = window.location.hash;
+			const tokenClearedSpy = vi.fn();
+			const unsubCleared = onLocalBridgeTokenCleared(tokenClearedSpy);
+
+			class MockFailingRelayWs {
+				static readonly CONNECTING = 0;
+				static readonly OPEN = 1;
+				static readonly CLOSING = 2;
+				static readonly CLOSED = 3;
+				readyState = MockFailingRelayWs.CONNECTING;
+				private readonly listeners = new Map<string, Set<(ev: unknown) => void>>();
+				constructor(public readonly url: string) {
+					queueMicrotask(() => {
+						this.readyState = MockFailingRelayWs.OPEN;
+						this.emit("open", {});
+					});
+				}
+				addEventListener(type: string, fn: (ev: unknown) => void) {
+					if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+					this.listeners.get(type)!.add(fn);
+				}
+				removeEventListener(type: string, fn: (ev: unknown) => void) {
+					this.listeners.get(type)?.delete(fn);
+				}
+				emit(type: string, ev: unknown) {
+					for (const fn of this.listeners.get(type) ?? []) fn(ev);
+				}
+				send(raw: string) {
+					const msg = JSON.parse(raw) as { type?: string; requestId?: string; path?: string };
+					if (msg.type === "relay_http_request" && msg.requestId) {
+						queueMicrotask(() => {
+							const status = msg.path?.includes("/v1/pair/exchange") ? 401 : 200;
+							const body = msg.path?.includes("/v1/pair/exchange")
+								? JSON.stringify({ error: "invalid_pairing_code" })
+								: JSON.stringify({ ok: true, adapters: [{ id: "agy", available: true }] });
+							this.emit("message", {
+								data: JSON.stringify({
+									type: "relay_http_response",
+									requestId: msg.requestId,
+									status,
+									headers: { "content-type": "application/json" },
+									body,
+								}),
+							});
+						});
+					}
+				}
+				close() {
+					this.readyState = MockFailingRelayWs.CLOSED;
+				}
+			}
+
+			try {
+				win.Capacitor = { isNativePlatform: () => true };
+				globalThis.WebSocket = MockFailingRelayWs as unknown as typeof WebSocket;
+
+				const goodRelayUrl = "wss://relay.example.test/relay/client";
+				const goodBridgeId = "br_good_1";
+				const goodTargetKey = `relay|${goodRelayUrl}|${goodBridgeId}`;
+
+				const seedGoodMobileSession = () => {
+					cleanup();
+					resetPendingLocalBridgeHashDiscoveryForTests();
+					resetLocalBridgeRelayTransport();
+					localStorage.clear();
+					sessionStorage.clear();
+					tokenClearedSpy.mockClear();
+					saveLocalBridgeConfig({
+						baseUrl: "http://127.0.0.1:3940",
+						adapter: "agy",
+						persistToken: true,
+						transportMode: "relay",
+						relayUrl: goodRelayUrl,
+						bridgeId: goodBridgeId,
+					});
+					setLocalBridgeToken("tok_good_1", true, goodTargetKey);
+				};
+
+				const fetchImpl = vi.fn(async () => jsonResponse({ ok: true }));
+
+				// Case 1: Partial remote discovery (different remote wss:// without bridgeId)
+				seedGoodMobileSession();
+				window.location.hash = `#naia-bridge?relay=${encodeURIComponent("wss://other.example.test/relay/client")}`;
+				render(
+					<LocalBridgeSettingsSection
+						viewMode="full"
+						fetchImpl={fetchImpl as unknown as typeof fetch}
+					/>,
+				);
+				await waitFor(() => {
+					expect(
+						screen.getByTestId("local-bridge-pair-status").textContent ?? "",
+					).toContain(t("localBridge.mobileRemoteWssRequired"));
+				});
+				expect(loadLocalBridgeConfig().relayUrl).toBe(goodRelayUrl);
+				expect(loadLocalBridgeConfig().bridgeId).toBe(goodBridgeId);
+				expect(getLocalBridgeToken(goodTargetKey)).toBe("tok_good_1");
+				expect(tokenClearedSpy).toHaveBeenCalledTimes(0);
+
+				// Case 2: Partial remote discovery (different bridgeId without relayUrl)
+				seedGoodMobileSession();
+				window.location.hash = "#naia-bridge?bridge=br_other";
+				render(
+					<LocalBridgeSettingsSection
+						viewMode="full"
+						fetchImpl={fetchImpl as unknown as typeof fetch}
+					/>,
+				);
+				await waitFor(() => {
+					expect(
+						screen.getByTestId("local-bridge-pair-status").textContent ?? "",
+					).toContain(t("localBridge.mobileRemoteWssRequired"));
+				});
+				expect(loadLocalBridgeConfig().relayUrl).toBe(goodRelayUrl);
+				expect(loadLocalBridgeConfig().bridgeId).toBe(goodBridgeId);
+				expect(getLocalBridgeToken(goodTargetKey)).toBe("tok_good_1");
+				expect(tokenClearedSpy).toHaveBeenCalledTimes(0);
+
+				// Case 3: Complete different remote WSS target without code -> draft only; failed pair preserves existing session
+				seedGoodMobileSession();
+				window.location.hash = `#naia-bridge?relay=${encodeURIComponent("wss://other.example.test/relay/client")}&bridge=br_other`;
+				render(
+					<LocalBridgeSettingsSection
+						viewMode="full"
+						fetchImpl={fetchImpl as unknown as typeof fetch}
+					/>,
+				);
+				await waitFor(() => {
+					expect(
+						(screen.getByTestId("local-bridge-relay-url") as HTMLInputElement).value,
+					).toBe("wss://other.example.test/relay/client");
+					expect(
+						(screen.getByTestId("local-bridge-bridge-id") as HTMLInputElement).value,
+					).toBe("br_other");
+				});
+				expect(loadLocalBridgeConfig().relayUrl).toBe(goodRelayUrl);
+				expect(loadLocalBridgeConfig().bridgeId).toBe(goodBridgeId);
+				expect(getLocalBridgeToken(goodTargetKey)).toBe("tok_good_1");
+				expect(tokenClearedSpy).toHaveBeenCalledTimes(0);
+
+				fireEvent.change(screen.getByTestId("local-bridge-pair-code"), {
+					target: { value: "999999" },
+				});
+				fireEvent.click(screen.getByTestId("local-bridge-pair-btn"));
+				await waitFor(() => {
+					expect(
+						screen.getByTestId("local-bridge-pair-status").textContent ?? "",
+					).not.toBe("");
+				});
+				expect(loadLocalBridgeConfig().relayUrl).toBe(goodRelayUrl);
+				expect(loadLocalBridgeConfig().bridgeId).toBe(goodBridgeId);
+				expect(getLocalBridgeToken(goodTargetKey)).toBe("tok_good_1");
+				expect(tokenClearedSpy).toHaveBeenCalledTimes(0);
+
+				// Case 4: Loopback HTTP discovery with 6-digit code run through boot auto-pair -> unconsumed -> settings displays warning
+				seedGoodMobileSession();
+				const loopbackHash = "#naia-bridge?url=http%3A%2F%2F127.0.0.1%3A3940&code=123456";
+				bootstrapLocalBridgeHashDiscovery({
+					location: {
+						hash: loopbackHash,
+						pathname: "/app",
+						search: "",
+					} as Location,
+					history: {
+						replaceState: vi.fn(),
+					} as unknown as History,
+				} as unknown as Window);
+				const autoPaired = await runPendingLocalBridgeAutoPair({
+					fetchImpl: fetchImpl as unknown as typeof fetch,
+					accountTokenOverride: null,
+				});
+				expect(autoPaired).toBe(false);
+				render(
+					<LocalBridgeSettingsSection
+						viewMode="full"
+						fetchImpl={fetchImpl as unknown as typeof fetch}
+					/>,
+				);
+				await waitFor(() => {
+					expect(
+						screen.getByTestId("local-bridge-pair-status").textContent ?? "",
+					).toContain(t("localBridge.mobileRemoteWssRequired"));
+				});
+				expect(loadLocalBridgeConfig().relayUrl).toBe(goodRelayUrl);
+				expect(loadLocalBridgeConfig().bridgeId).toBe(goodBridgeId);
+				expect(getLocalBridgeToken(goodTargetKey)).toBe("tok_good_1");
+				expect(tokenClearedSpy).toHaveBeenCalledTimes(0);
+			} finally {
+				unsubCleared();
+				resetPendingLocalBridgeHashDiscoveryForTests();
 				resetLocalBridgeRelayTransport();
 				globalThis.WebSocket = origWebSocket;
 				window.location.hash = origHash;
