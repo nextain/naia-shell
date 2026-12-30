@@ -1,6 +1,7 @@
 import {
 	type LocalBridgeApprovalHandler,
 	fetchWithLocalBridgeApproval,
+	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
 	loadLocalBridgeConfig,
 	resolveBridgeFetch,
@@ -117,12 +118,21 @@ function normalizeRoot(baseUrl?: string): string {
 	return raw.replace(/\/+$/, "");
 }
 
+function resolveTargetToken(
+	opts?: LocalBridgeCapabilityClientOptions,
+): string | null {
+	if (opts?.token !== undefined) return opts.token;
+	const cfg = loadLocalBridgeConfig();
+	const effectiveCfg = opts?.baseUrl ? { ...cfg, baseUrl: opts.baseUrl } : cfg;
+	return getLocalBridgeToken(getLocalBridgeTargetKey(effectiveCfg));
+}
+
 function resolveAuth(opts?: LocalBridgeCapabilityClientOptions): {
 	root: string;
 	token: string;
 	fetchFn: typeof fetch;
 } {
-	const token = opts?.token !== undefined ? opts.token : getLocalBridgeToken();
+	const token = resolveTargetToken(opts);
 	if (!token) {
 		throw new Error("local_bridge_unpaired");
 	}
@@ -136,7 +146,7 @@ function resolveAuth(opts?: LocalBridgeCapabilityClientOptions): {
 export async function fetchLocalBridgeExecStatus(
 	opts?: LocalBridgeCapabilityClientOptions,
 ): Promise<LocalBridgeExecStatus | null> {
-	const token = opts?.token !== undefined ? opts.token : getLocalBridgeToken();
+	const token = resolveTargetToken(opts);
 	if (!token) return null;
 	const root = normalizeRoot(opts?.baseUrl);
 	const fetchFn = resolveBridgeFetch(opts?.fetchImpl ?? fetch, { token });
@@ -215,7 +225,7 @@ export async function runLocalBridgeExec(
 export async function fetchLocalBridgeLlmProviders(
 	opts?: LocalBridgeCapabilityClientOptions,
 ): Promise<LocalBridgeLlmProvider[]> {
-	const token = opts?.token !== undefined ? opts.token : getLocalBridgeToken();
+	const token = resolveTargetToken(opts);
 	if (!token) return [];
 	const root = normalizeRoot(opts?.baseUrl);
 	const fetchFn = resolveBridgeFetch(opts?.fetchImpl ?? fetch, { token });
@@ -293,7 +303,7 @@ export async function chatLocalBridgeLlm(
 export async function fetchLocalBridgeBrowserStatus(
 	opts?: LocalBridgeCapabilityClientOptions,
 ): Promise<LocalBridgeBrowserStatus | null> {
-	const token = opts?.token !== undefined ? opts.token : getLocalBridgeToken();
+	const token = resolveTargetToken(opts);
 	if (!token) return null;
 	const root = normalizeRoot(opts?.baseUrl);
 	const fetchFn = resolveBridgeFetch(opts?.fetchImpl ?? fetch, { token });

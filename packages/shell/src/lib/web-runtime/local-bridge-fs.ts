@@ -2,6 +2,7 @@ import {
 	type LocalBridgeApprovalHandler,
 	createDefaultBridgeApprovalHandler,
 	fetchWithLocalBridgeApproval,
+	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
 	loadLocalBridgeConfig,
 	resolveBridgeFetch,
@@ -187,8 +188,12 @@ export function createLocalBridgeWebFs(
 			/\/+$/,
 			"",
 		);
-	const getToken = () =>
-		opts.getToken ? opts.getToken() : getLocalBridgeToken();
+	const getToken = () => {
+		if (opts.getToken) return opts.getToken();
+		const cfg = loadLocalBridgeConfig();
+		const effectiveCfg = opts.baseUrl ? { ...cfg, baseUrl: opts.baseUrl() } : cfg;
+		return getLocalBridgeToken(getLocalBridgeTargetKey(effectiveCfg));
+	};
 	const fetchFn = opts.fetchImpl ?? fetch;
 	const knownShaByPath = new Map<string, string | null>();
 

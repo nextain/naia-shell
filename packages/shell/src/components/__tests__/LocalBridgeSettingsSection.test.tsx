@@ -58,8 +58,13 @@ import {
 	pairLocalBridge,
 	probeLocalBridge,
 	resetLocalBridgeRelayTransport,
+	saveLocalBridgeConfig,
 	setLocalBridgeToken,
 } from "../../lib/web-runtime/local-bridge-client";
+import {
+	fetchLocalBridgeExecStatus,
+	probeLocalBridgeCapabilities,
+} from "../../lib/web-runtime/local-bridge-capabilities";
 import { setWebAssetsModeForTests } from "../../lib/web-runtime/web-assets";
 import { WssRelayTransport } from "../../lib/wss-relay-transport";
 import {
@@ -1394,6 +1399,12 @@ describe("LocalBridgeSettingsSection", () => {
 				}
 				return jsonResponse({ ok: true, version: "2.0.0" });
 			}
+			if (url.endsWith("/v1/adapters")) {
+				if (!bridgeReachable) {
+					throw new TypeError("Failed to fetch");
+				}
+				return jsonResponse({ adapters: [] });
+			}
 			return jsonResponse({}, 404);
 		});
 
@@ -1468,10 +1479,76 @@ describe("LocalBridgeSettingsSection", () => {
 	describe("same-account Master Bridge auto-discovery & relay/ADK auto-attach", () => {
 		it("auto-discovers logged-in account Master Bridge, persists relay config without manual IP entry, and never leaks accountToken in DOM", async () => {
 			await setLocale("en");
+			resetLocalBridgeRelayTransport();
 			const secretAccountToken = "gw_live_account_token_never_leak_9911";
 			setLocalBridgeToken("paired-bridge-tok-001", true);
 			setWebChatEngine("local-bridge");
 
+			class AutoAttachRelayWebSocket {
+				static OPEN = 1;
+				static CLOSED = 3;
+				readyState = 0;
+				private listeners = new Map<string, Set<(ev: unknown) => void>>();
+				constructor(public readonly url: string) {
+					queueMicrotask(() => {
+						this.readyState = 1;
+						this.dispatch("open", {});
+					});
+				}
+				addEventListener(type: string, fn: (ev: unknown) => void): void {
+					const set = this.listeners.get(type) ?? new Set();
+					set.add(fn);
+					this.listeners.set(type, set);
+				}
+				removeEventListener(type: string, fn: (ev: unknown) => void): void {
+					this.listeners.get(type)?.delete(fn);
+				}
+				private dispatch(type: string, ev: unknown): void {
+					for (const fn of [...(this.listeners.get(type) ?? [])]) {
+						fn(ev);
+					}
+				}
+				send(data: string): void {
+					const frame = JSON.parse(data) as Record<string, unknown>;
+					if (frame.type === "client_pair") {
+						queueMicrotask(() => {
+							this.dispatch("message", {
+								data: JSON.stringify({
+									type: "client_pair_result",
+									ok: true,
+									token: "paired-relay-tok-001",
+									expiresAt: Date.now() + 60_000,
+								}),
+							});
+						});
+					} else if (
+						frame.type === "rpc_request" &&
+						typeof frame.requestId === "string"
+					) {
+						queueMicrotask(() => {
+							this.dispatch("message", {
+								data: JSON.stringify({
+									type: "rpc_response",
+									requestId: frame.requestId,
+									status: 200,
+									headers: { "content-type": "application/json" },
+									body: { ok: true, adapters: [], models: [] },
+								}),
+							});
+						});
+					}
+				}
+				close(): void {
+					this.readyState = 3;
+					this.dispatch("close", { code: 1000, reason: "" });
+				}
+			}
+			vi.stubGlobal(
+				"WebSocket",
+				AutoAttachRelayWebSocket as unknown as typeof WebSocket,
+			);
+
+			try {
 			const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
 				const url = String(input);
 				if (url === "https://api.example.test/v1/account/master-bridge") {
@@ -1513,6 +1590,10 @@ describe("LocalBridgeSettingsSection", () => {
 				expect(saved.transportMode).toBe("relay");
 				expect(saved.relayUrl).toBe("wss://api.naia.land");
 				expect(saved.bridgeId).toBe("pc-master-home");
+				expect(getWebChatEngine()).toBe("local-bridge");
+				expect(getPendingWorkerBridgeConfigForTests()?.bridgeId).toBe(
+					"pc-master-home",
+				);
 			});
 
 			// UI reflects discovered Master Bridge & auto-relay route with zero manual IP entry
@@ -1559,6 +1640,10 @@ describe("LocalBridgeSettingsSection", () => {
 			expect(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY) ?? "").not.toContain(
 				secretAccountToken,
 			);
+			} finally {
+				resetLocalBridgeRelayTransport();
+				vi.unstubAllGlobals();
+			}
 		});
 
 		it("stays usable with zero unhandled rejection and preserves local config when GET /v1/account/master-bridge returns 404 or fails offline", async () => {
@@ -7498,6 +7583,21 @@ describe("LocalBridgeSettingsSection", () => {
 								body: { ok: true, version: "1.0.0" },
 							});
 						});
+					} else if (
+						frame.type === "rpc_request" &&
+						typeof frame.requestId === "string" &&
+						frame.path === "/v1/adapters" &&
+						frame.token === "tok_A_only"
+					) {
+						queueMicrotask(() => {
+							this.emitMessage({
+								type: "rpc_response",
+								requestId: frame.requestId,
+								status: 200,
+								headers: { "content-type": "application/json" },
+								body: { adapters: [] },
+							});
+						});
 					}
 				}
 			}
@@ -7724,6 +7824,387 @@ describe("LocalBridgeSettingsSection", () => {
 			await waitFor(() => {
 				expect(refreshBtn.getAttribute("aria-busy")).toBe("false");
 			});
+		});
+
+		it("R10 r1 Blocker #1: invalidates legacy unscoped HTTP token on HTTP -> relay Master switch and triggers auto re-pairing", async () => {
+			await setLocale("en");
+			resetLocalBridgeRelayTransport();
+			R9FakeRelayWebSocket.instances = [];
+
+			// Seed legacy unscoped HTTP token (storedTokenTarget === null)
+			setLocalBridgeToken("legacy-unscoped-http-tok", true);
+			setWebChatEngine("local-bridge");
+			expect(getLocalBridgeTokenTargetKey()).toBeNull();
+
+			class R10LegacySwitchWebSocket extends R9FakeRelayWebSocket {
+				override send(data: string): void {
+					super.send(data);
+					const frame = JSON.parse(data) as Record<string, unknown>;
+					if (
+						frame.type === "rpc_request" &&
+						typeof frame.requestId === "string" &&
+						frame.path === "/v1/adapters" &&
+						frame.token === "fresh_relay_tok_A"
+					) {
+						queueMicrotask(() => {
+							this.emitMessage({
+								type: "rpc_response",
+								requestId: frame.requestId,
+								status: 200,
+								headers: { "content-type": "application/json" },
+								body: { adapters: [] },
+							});
+						});
+					}
+				}
+			}
+
+			vi.stubGlobal(
+				"WebSocket",
+				R10LegacySwitchWebSocket as unknown as typeof WebSocket,
+			);
+
+			try {
+				const discoveryClient = {
+					fetchAccountMaster: vi.fn(async () =>
+						makeTwoDeviceSnapshot("br_a", 1),
+					),
+					promotePcAsMaster: vi.fn(async () =>
+						makeTwoDeviceSnapshot("br_a", 1),
+					),
+				} as unknown as AccountMasterDiscoveryClient;
+
+				render(
+					<LocalBridgeSettingsSection
+						accountDiscoveryClient={discoveryClient}
+						accountTokenOverride="tok_r1_b1"
+						accountApiBaseUrlOverride="https://api-dev.naia.land"
+					/>,
+				);
+
+				// Auto re-pairing must open relay WS for br_a and invalidate legacy token first
+				await waitFor(() => {
+					expect(
+						R9FakeRelayWebSocket.instances.some((w) =>
+							w.url.includes("bridgeId=br_a"),
+						),
+					).toBe(true);
+				});
+				expect(getLocalBridgeToken()).toBeNull();
+				expect(screen.queryByTestId("local-bridge-connected-pill")).toBeNull();
+
+				const wsA = R9FakeRelayWebSocket.instances.find((w) =>
+					w.url.includes("bridgeId=br_a"),
+				)!;
+				wsA.open();
+				await waitFor(() => {
+					expect(wsA.sentFrames).toContainEqual(
+						expect.objectContaining({
+							type: "client_pair",
+							bridgeId: "br_a",
+						}),
+					);
+				});
+				// Legacy unscoped token must NEVER be sent on the relay socket
+				expect(
+					wsA.sentFrames.some((f) => f.token === "legacy-unscoped-http-tok"),
+				).toBe(false);
+
+				wsA.emitMessage({
+					type: "client_pair_result",
+					ok: true,
+					token: "fresh_relay_tok_A",
+					expiresAt: Date.now() + 60_000,
+				});
+
+				await waitFor(() => {
+					expect(screen.getByTestId("local-bridge-connected-pill")).toBeDefined();
+					expect(getLocalBridgeToken()).toBe("fresh_relay_tok_A");
+					expect(getLocalBridgeTokenTargetKey()).toBe(
+						"relay|wss://api.naia.land/relay|br_a",
+					);
+				});
+			} finally {
+				resetLocalBridgeRelayTransport();
+				vi.unstubAllGlobals();
+			}
+		});
+
+		it("R10 r1 Blocker #2: does NOT display PC Connected while /v1/adapters is pending or returns 500, and displays it only after /v1/adapters returns 200", async () => {
+			await setLocale("en");
+			const cfg = loadLocalBridgeConfig();
+			setLocalBridgeToken("tok-http-auth-ready", true, getLocalBridgeTargetKey(cfg));
+
+			let resolveInitialAdapters: ((res: Response) => void) | null = null;
+			let adaptersCallCount = 0;
+			const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.endsWith("/health")) {
+					return jsonResponse({ ok: true, version: "2.0.0" });
+				}
+				if (url.endsWith("/v1/adapters")) {
+					adaptersCallCount += 1;
+					if (adaptersCallCount === 1) {
+						return await new Promise<Response>((resolve) => {
+							resolveInitialAdapters = resolve;
+						});
+					}
+					if (adaptersCallCount === 2) {
+						return jsonResponse({ error: "internal_error" }, 500);
+					}
+					return jsonResponse({ adapters: [] }, 200);
+				}
+				return jsonResponse({}, 404);
+			});
+
+			render(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchMock as unknown as typeof fetch}
+				/>,
+			);
+
+			// Wait until initial /v1/adapters is in-flight while /health already resolved 200
+			await waitFor(() => {
+				expect(resolveInitialAdapters).not.toBeNull();
+			});
+			expect(screen.queryByTestId("local-bridge-connected-pill")).toBeNull();
+
+			// Resolve initial /v1/adapters with 500 -> still NOT connected
+			resolveInitialAdapters!(jsonResponse({ error: "boom" }, 500));
+			await waitFor(() => {
+				expect(screen.queryByTestId("local-bridge-connected-pill")).toBeNull();
+				expect(
+					screen.getByTestId("local-bridge-disconnected-pill"),
+				).toBeDefined();
+			});
+
+			// Manual Probe where /health is 200 and /v1/adapters is 500 -> still NOT connected
+			fireEvent.click(screen.getByTestId("local-bridge-probe-btn"));
+			await waitFor(() => {
+				expect(adaptersCallCount).toBe(2);
+			});
+			expect(screen.queryByTestId("local-bridge-connected-pill")).toBeNull();
+
+			// Manual Probe where /health is 200 and /v1/adapters is 200 -> NOW connected
+			fireEvent.click(screen.getByTestId("local-bridge-probe-btn"));
+			await waitFor(() => {
+				expect(adaptersCallCount).toBe(3);
+				expect(screen.getByTestId("local-bridge-connected-pill")).toBeDefined();
+			});
+		});
+
+		it("R10 r1 Blocker #3: probeLocalBridgeCapabilities and fetchLocalBridgeExecStatus do NOT read or forward Bridge A's token when config points to Bridge B", async () => {
+			const baseCfg = loadLocalBridgeConfig();
+			const cfgA = {
+				...baseCfg,
+				transportMode: "relay" as const,
+				relayUrl: "wss://api.naia.land/relay",
+				bridgeId: "br_a",
+			};
+			const cfgB = {
+				...cfgA,
+				bridgeId: "br_b",
+			};
+			saveLocalBridgeConfig(cfgA);
+			setLocalBridgeToken("tok_bridge_A_scoped", true, getLocalBridgeTargetKey(cfgA));
+			// Switch active config to Bridge B without re-pairing
+			saveLocalBridgeConfig(cfgB);
+
+			const fetchMock = vi.fn(async () => jsonResponse({ ok: true }));
+			const execStatus = await fetchLocalBridgeExecStatus({
+				fetchImpl: fetchMock as unknown as typeof fetch,
+			});
+			const caps = await probeLocalBridgeCapabilities({
+				fetchImpl: fetchMock as unknown as typeof fetch,
+			});
+
+			expect(execStatus).toBeNull();
+			expect(caps).toEqual({ exec: null, llmProviders: [], browser: null });
+			expect(fetchMock).not.toHaveBeenCalled();
+		});
+
+		it("R10 r1 Blocker #4: delayed 401 from pending manual Probe on Bridge A never invalidates Bridge B's fresh session", async () => {
+			await setLocale("en");
+			resetLocalBridgeRelayTransport();
+			R9FakeRelayWebSocket.instances = [];
+
+			let bridgeAAdaptersCount = 0;
+			let triggerStaleBridgeA401: (() => void) | null = null;
+
+			class R10StaleProbeWebSocket extends R9FakeRelayWebSocket {
+				override send(data: string): void {
+					super.send(data);
+					const frame = JSON.parse(data) as Record<string, unknown>;
+					if (
+						frame.type !== "rpc_request" ||
+						typeof frame.requestId !== "string"
+					) {
+						return;
+					}
+					const isBridgeA = this.url.includes("bridgeId=br_a");
+					const isBridgeB = this.url.includes("bridgeId=br_b");
+
+					if (frame.path === "/health") {
+						queueMicrotask(() => {
+							this.emitMessage({
+								type: "rpc_response",
+								requestId: frame.requestId,
+								status: 200,
+								headers: { "content-type": "application/json" },
+								body: { ok: true, version: "1.0.0" },
+							});
+						});
+						return;
+					}
+
+					if (frame.path === "/v1/adapters" && isBridgeA) {
+						bridgeAAdaptersCount += 1;
+						if (bridgeAAdaptersCount === 1) {
+							queueMicrotask(() => {
+								this.emitMessage({
+									type: "rpc_response",
+									requestId: frame.requestId,
+									status: 200,
+									headers: { "content-type": "application/json" },
+									body: { adapters: [] },
+								});
+							});
+						} else {
+							const reqId = frame.requestId;
+							triggerStaleBridgeA401 = () => {
+								this.emitMessage({
+									type: "rpc_response",
+									requestId: reqId,
+									status: 401,
+									headers: { "content-type": "application/json" },
+									body: { error: "unauthorized" },
+								});
+							};
+						}
+						return;
+					}
+
+					if (
+						frame.path === "/v1/adapters" &&
+						isBridgeB &&
+						frame.token === "tok_B_fresh"
+					) {
+						queueMicrotask(() => {
+							this.emitMessage({
+								type: "rpc_response",
+								requestId: frame.requestId,
+								status: 200,
+								headers: { "content-type": "application/json" },
+								body: { adapters: [] },
+							});
+						});
+					}
+				}
+			}
+
+			vi.stubGlobal(
+				"WebSocket",
+				R10StaleProbeWebSocket as unknown as typeof WebSocket,
+			);
+
+			try {
+				const discoveryClient = {
+					fetchAccountMaster: vi.fn(async () =>
+						makeTwoDeviceSnapshot("br_a", 1),
+					),
+					promotePcAsMaster: vi.fn(async () =>
+						makeTwoDeviceSnapshot("br_b", 2),
+					),
+				} as unknown as AccountMasterDiscoveryClient;
+
+				render(
+					<LocalBridgeSettingsSection
+						accountDiscoveryClient={discoveryClient}
+						accountTokenOverride="tok_r1_b4"
+						accountApiBaseUrlOverride="https://api-dev.naia.land"
+					/>,
+				);
+
+				// 1. Quick Connect to Bridge A
+				await screen.findByTestId("account-bridge-connect-btn");
+				fireEvent.click(screen.getByTestId("account-bridge-connect-btn"));
+				await waitFor(() => {
+					expect(R9FakeRelayWebSocket.instances.length).toBe(1);
+				});
+				const wsA = R9FakeRelayWebSocket.instances[0]!;
+				wsA.open();
+				await waitFor(() => {
+					expect(wsA.sentFrames.some((f) => f.type === "client_pair")).toBe(
+						true,
+					);
+				});
+				wsA.emitMessage({
+					type: "client_pair_result",
+					ok: true,
+					token: "tok_A_old",
+					expiresAt: Date.now() + 60_000,
+				});
+				await waitFor(() => {
+					expect(screen.getByTestId("local-bridge-connected-pill")).toBeDefined();
+					expect(getLocalBridgeToken()).toBe("tok_A_old");
+				});
+
+				// 2. Start manual Probe on Bridge A (its /v1/adapters stays pending)
+				fireEvent.click(screen.getByTestId("local-bridge-probe-btn"));
+				await waitFor(() => {
+					expect(triggerStaleBridgeA401).not.toBeNull();
+				});
+
+				// 3. Promote Bridge B -> switches Master and pairs fresh tok_B_fresh
+				fireEvent.click(screen.getByTestId("master-promote-bridge-br_b"));
+				await waitFor(() => {
+					expect(
+						R9FakeRelayWebSocket.instances.some((w) =>
+							w.url.includes("bridgeId=br_b"),
+						),
+					).toBe(true);
+				});
+				const wsB = R9FakeRelayWebSocket.instances.find((w) =>
+					w.url.includes("bridgeId=br_b"),
+				)!;
+				wsB.open();
+				await waitFor(() => {
+					expect(wsB.sentFrames).toContainEqual(
+						expect.objectContaining({
+							type: "client_pair",
+							bridgeId: "br_b",
+						}),
+					);
+				});
+				wsB.emitMessage({
+					type: "client_pair_result",
+					ok: true,
+					token: "tok_B_fresh",
+					expiresAt: Date.now() + 60_000,
+				});
+				await waitFor(() => {
+					expect(screen.getByTestId("local-bridge-connected-pill")).toBeDefined();
+					expect(getLocalBridgeToken()).toBe("tok_B_fresh");
+					expect(getLocalBridgeTokenTargetKey()).toBe(
+						"relay|wss://api.naia.land/relay|br_b",
+					);
+				});
+
+				// 4. Delayed 401 from Bridge A's stale Probe arrives now
+				triggerStaleBridgeA401!();
+				await new Promise((r) => setTimeout(r, 30));
+
+				// 5. Bridge B's fresh token, route, and connected pill MUST remain intact!
+				expect(getLocalBridgeToken()).toBe("tok_B_fresh");
+				expect(getLocalBridgeTokenTargetKey()).toBe(
+					"relay|wss://api.naia.land/relay|br_b",
+				);
+				expect(loadLocalBridgeConfig().bridgeId).toBe("br_b");
+				expect(screen.getByTestId("local-bridge-connected-pill")).toBeDefined();
+			} finally {
+				resetLocalBridgeRelayTransport();
+				vi.unstubAllGlobals();
+			}
 		});
 	});
 });

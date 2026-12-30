@@ -1743,17 +1743,26 @@ export async function revokeLocalBridge(
 	},
 ): Promise<void> {
 	const root = normalizeBaseUrl(baseUrl);
-	const activeToken = token ?? getLocalBridgeToken();
+	const effectiveCfg: LocalBridgeConfig = relayOpts
+		? {
+				...loadLocalBridgeConfig(),
+				baseUrl: root,
+				...(relayOpts.transportMode
+					? { transportMode: relayOpts.transportMode }
+					: {}),
+				...(relayOpts.relayUrl !== undefined
+					? { relayUrl: relayOpts.relayUrl }
+					: {}),
+				...(relayOpts.bridgeId !== undefined
+					? { bridgeId: relayOpts.bridgeId }
+					: {}),
+			}
+		: { ...loadLocalBridgeConfig(), baseUrl: root };
+	const activeToken =
+		token ?? getLocalBridgeToken(getLocalBridgeTargetKey(effectiveCfg));
 	const effectiveFetch = resolveBridgeFetch(fetchImpl, {
 		token: activeToken,
-		config: relayOpts
-			? {
-					...loadLocalBridgeConfig(),
-					...(relayOpts.transportMode ? { transportMode: relayOpts.transportMode } : {}),
-					...(relayOpts.relayUrl !== undefined ? { relayUrl: relayOpts.relayUrl } : {}),
-					...(relayOpts.bridgeId !== undefined ? { bridgeId: relayOpts.bridgeId } : {}),
-				}
-			: undefined,
+		config: relayOpts ? effectiveCfg : undefined,
 	});
 	try {
 		if (activeToken) {
@@ -2031,11 +2040,15 @@ function resolveApprovalAuth(opts?: LocalBridgeApprovalClientOptions): {
 	token: string;
 	fetchFn: typeof fetch;
 } {
-	const token = opts?.token !== undefined ? opts.token : getLocalBridgeToken();
+	const cfg = loadLocalBridgeConfig();
+	const effectiveCfg = opts?.baseUrl ? { ...cfg, baseUrl: opts.baseUrl } : cfg;
+	const token =
+		opts?.token !== undefined
+			? opts.token
+			: getLocalBridgeToken(getLocalBridgeTargetKey(effectiveCfg));
 	if (!token) {
 		throw new Error("local_bridge_unpaired");
 	}
-	const cfg = loadLocalBridgeConfig();
 	return {
 		root: normalizeBaseUrl(opts?.baseUrl ?? cfg.baseUrl),
 		token,
@@ -2385,7 +2398,9 @@ export async function fetchLocalBridgeModels(
 	models: LocalBridgeModelOption[];
 }> {
 	const root = normalizeBaseUrl(baseUrl);
-	const activeToken = options?.token ?? getLocalBridgeToken();
+	const effectiveCfg = { ...loadLocalBridgeConfig(), baseUrl: root };
+	const activeToken =
+		options?.token ?? getLocalBridgeToken(getLocalBridgeTargetKey(effectiveCfg));
 	if (!activeToken) return { ok: false, models: [] };
 	const fetchFn = resolveBridgeFetch(options?.fetchImpl ?? fetch, {
 		token: activeToken,
@@ -3788,11 +3803,12 @@ export async function synthesizeViaLocalBridgeVoice(
 	},
 	opts?: { baseUrl?: string; fetchImpl?: typeof fetch },
 ): Promise<Blob> {
-	const token = getLocalBridgeToken();
+	const cfg = loadLocalBridgeConfig();
+	const effectiveCfg = opts?.baseUrl ? { ...cfg, baseUrl: opts.baseUrl } : cfg;
+	const token = getLocalBridgeToken(getLocalBridgeTargetKey(effectiveCfg));
 	if (!token) {
 		throw new Error("local_bridge_unpaired");
 	}
-	const cfg = loadLocalBridgeConfig();
 	const root = normalizeBaseUrl(opts?.baseUrl ?? cfg.baseUrl);
 	const fetchFn = resolveBridgeFetch(opts?.fetchImpl ?? fetch, { config: cfg, token });
 	const res = await fetchFn(`${root}/v1/voice/speech`, {
@@ -4051,11 +4067,13 @@ export async function fetchManagedLocalLlmCatalog(
 	| { ok: true; supported: true; data: ManagedLocalLlmCatalogResponse }
 	| { ok: false; supported: boolean; error?: string }
 > {
-	const token = opts?.token ?? getLocalBridgeToken();
+	const cfg = loadLocalBridgeConfig();
+	const effectiveCfg = baseUrl ? { ...cfg, baseUrl } : cfg;
+	const token =
+		opts?.token ?? getLocalBridgeToken(getLocalBridgeTargetKey(effectiveCfg));
 	if (!token) {
 		return { ok: false, supported: true, error: "local_bridge_unpaired" };
 	}
-	const cfg = loadLocalBridgeConfig();
 	const root = normalizeBaseUrl(baseUrl ?? cfg.baseUrl);
 	const fetchFn = resolveBridgeFetch(opts?.fetchImpl ?? fetch, {
 		config: cfg,
@@ -4115,11 +4133,13 @@ export async function fetchManagedLocalLlmStatus(
 	| { ok: true; supported: true; status: ManagedLocalLlmStatus }
 	| { ok: false; supported: boolean; error?: string }
 > {
-	const token = opts?.token ?? getLocalBridgeToken();
+	const cfg = loadLocalBridgeConfig();
+	const effectiveCfg = baseUrl ? { ...cfg, baseUrl } : cfg;
+	const token =
+		opts?.token ?? getLocalBridgeToken(getLocalBridgeTargetKey(effectiveCfg));
 	if (!token) {
 		return { ok: false, supported: true, error: "local_bridge_unpaired" };
 	}
-	const cfg = loadLocalBridgeConfig();
 	const root = normalizeBaseUrl(baseUrl ?? cfg.baseUrl);
 	const fetchFn = resolveBridgeFetch(opts?.fetchImpl ?? fetch, {
 		config: cfg,
@@ -4164,11 +4184,13 @@ async function postManagedLocalLlmAction(
 		fetchImpl?: typeof fetch;
 	},
 ): Promise<{ ok: boolean; status?: ManagedLocalLlmStatus; error?: string }> {
-	const token = opts?.token ?? getLocalBridgeToken();
+	const cfg = loadLocalBridgeConfig();
+	const effectiveCfg = opts?.baseUrl ? { ...cfg, baseUrl: opts.baseUrl } : cfg;
+	const token =
+		opts?.token ?? getLocalBridgeToken(getLocalBridgeTargetKey(effectiveCfg));
 	if (!token) {
 		return { ok: false, error: "local_bridge_unpaired" };
 	}
-	const cfg = loadLocalBridgeConfig();
 	const root = normalizeBaseUrl(opts?.baseUrl ?? cfg.baseUrl);
 	const fetchFn = resolveBridgeFetch(opts?.fetchImpl ?? fetch, {
 		config: cfg,
@@ -4274,11 +4296,13 @@ export async function deleteManagedLocalLlmModel(
 	status?: ManagedLocalLlmStatus;
 	error?: string;
 }> {
-	const token = opts?.token ?? getLocalBridgeToken();
+	const cfg = loadLocalBridgeConfig();
+	const effectiveCfg = opts?.baseUrl ? { ...cfg, baseUrl: opts.baseUrl } : cfg;
+	const token =
+		opts?.token ?? getLocalBridgeToken(getLocalBridgeTargetKey(effectiveCfg));
 	if (!token) {
 		return { ok: false, supported: true, error: "local_bridge_unpaired" };
 	}
-	const cfg = loadLocalBridgeConfig();
 	const root = normalizeBaseUrl(opts?.baseUrl ?? cfg.baseUrl);
 	const fetchFn = resolveBridgeFetch(opts?.fetchImpl ?? fetch, {
 		config: cfg,

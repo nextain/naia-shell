@@ -261,6 +261,7 @@ export function LocalBridgeSettingsSection({
 	const prevManagedPhaseRef = useRef<string | null>(null);
 	const isUnmountedRef = useRef(false);
 	const refreshSeqRef = useRef(0);
+	const probeSeqRef = useRef(0);
 	const stopRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
 		null,
 	);
@@ -283,6 +284,9 @@ export function LocalBridgeSettingsSection({
 	);
 	const [health, setHealth] = useState<LocalBridgeHealth | null>(() =>
 		getLastLocalBridgeHealth(targetKey),
+	);
+	const [authReadyTargetKey, setAuthReadyTargetKey] = useState<string | null>(
+		null,
 	);
 	const justPairedTargetRef = useRef<string | null>(null);
 	const [hardware, setHardware] = useState<LocalBridgeHardwareInfo | null>(null);
@@ -462,6 +466,7 @@ export function LocalBridgeSettingsSection({
 
 	const invalidateLocalBridgeSession = useCallback(
 		(opts?: { errorHealth?: LocalBridgeHealth | null; targetKey?: string }) => {
+			probeSeqRef.current += 1;
 			clearLocalBridgeToken();
 			resetLocalBridgeRelayTransport();
 			if (opts?.errorHealth) {
@@ -471,6 +476,7 @@ export function LocalBridgeSettingsSection({
 			}
 			setPaired(false);
 			setEnabled(false);
+			setAuthReadyTargetKey(null);
 			setHealth(opts?.errorHealth ?? null);
 			setHardware(null);
 			setCapabilities(null);
@@ -943,6 +949,7 @@ export function LocalBridgeSettingsSection({
 	useEffect(() => {
 		const prevToken = prevAccountTokenForInvalidationRef.current;
 		prevAccountTokenForInvalidationRef.current = effectiveAccountToken;
+		probeSeqRef.current += 1;
 		latestPromotionIntentRef.current += 1;
 		clearPendingQueuedPromotion();
 		activePromotionAbortRef.current?.abort();
@@ -982,6 +989,7 @@ export function LocalBridgeSettingsSection({
 		}
 		void refreshAccountBridges();
 		return () => {
+			probeSeqRef.current += 1;
 			latestPromotionIntentRef.current += 1;
 			clearPendingQueuedPromotion();
 			activePromotionAbortRef.current?.abort();
@@ -1134,8 +1142,10 @@ export function LocalBridgeSettingsSection({
 			if (res.ok && res.config) {
 				const nextCfg = res.config;
 				justPairedTargetRef.current = getLocalBridgeTargetKey(nextCfg);
+				setLastLocalBridgeHealth(null);
 				setConfig(nextCfg);
-				setHealth({ ok: true });
+				setHealth(null);
+				setAuthReadyTargetKey(null);
 				setPaired(true);
 				setEnabled(true);
 				setModelsFetchTick((n) => n + 1);
@@ -1294,6 +1304,7 @@ export function LocalBridgeSettingsSection({
 
 	useEffect(() => {
 		if (!paired) {
+			setAuthReadyTargetKey(null);
 			setHealth(null);
 			setHardware(null);
 			setCapabilities(null);
@@ -1331,11 +1342,27 @@ export function LocalBridgeSettingsSection({
 					});
 					return;
 				}
+				if (!adaptersRes.ok) {
+					setAuthReadyTargetKey(null);
+					const failedHealth: LocalBridgeHealth =
+						!res.ok && !adaptersRes.status && res.error
+							? res
+							: {
+									ok: false,
+									error: adaptersRes.status
+										? `HTTP ${adaptersRes.status}`
+										: "adapters_unavailable",
+								};
+					setLastLocalBridgeHealth(failedHealth, targetKey);
+					setHealth(failedHealth);
+					return;
+				}
 				setHealth(res);
+				setAuthReadyTargetKey(res.ok ? targetKey : null);
 				if (res.ok && Array.isArray(res.adapters) && res.adapters.length > 0) {
 					setDynamicAdapters(res.adapters);
 				}
-				if (adaptersRes.ok && adaptersRes.adapters.length > 0) {
+				if (adaptersRes.adapters.length > 0) {
 					setDynamicAdapters(adaptersRes.adapters);
 					applyAdapterFallback(adaptersRes.adapters);
 				}
@@ -1350,7 +1377,22 @@ export function LocalBridgeSettingsSection({
 					});
 					return;
 				}
-				if (adaptersRes.ok && adaptersRes.adapters.length > 0) {
+				if (!adaptersRes.ok) {
+					setAuthReadyTargetKey(null);
+					const failedHealth: LocalBridgeHealth = {
+						ok: false,
+						error: adaptersRes.status
+							? `HTTP ${adaptersRes.status}`
+							: "adapters_unavailable",
+					};
+					setLastLocalBridgeHealth(failedHealth, targetKey);
+					setHealth(failedHealth);
+					return;
+				}
+				setLastLocalBridgeHealth({ ok: true }, targetKey);
+				setHealth({ ok: true });
+				setAuthReadyTargetKey(targetKey);
+				if (adaptersRes.adapters.length > 0) {
 					setDynamicAdapters(adaptersRes.adapters);
 					applyAdapterFallback(adaptersRes.adapters);
 				}
@@ -1751,8 +1793,10 @@ export function LocalBridgeSettingsSection({
 				if (res.ok && res.config) {
 					const nextCfg = res.config;
 					justPairedTargetRef.current = getLocalBridgeTargetKey(nextCfg);
+					setLastLocalBridgeHealth(null);
 					setConfig(nextCfg);
-					setHealth({ ok: true });
+					setHealth(null);
+					setAuthReadyTargetKey(null);
 					setPaired(true);
 					setEnabled(resolved.wasEnabled);
 					setModelsFetchTick((n) => n + 1);
@@ -1801,6 +1845,7 @@ export function LocalBridgeSettingsSection({
 				current.relayUrl !== resolved.relayUrl ||
 				current.bridgeId !== resolved.bridgeId
 			) {
+				probeSeqRef.current += 1;
 				const wasPaired = pairedRef.current;
 				const wasEnabled = enabledRef.current;
 				const nextTargetKey = getLocalBridgeTargetKey({
@@ -1810,15 +1855,13 @@ export function LocalBridgeSettingsSection({
 					bridgeId: resolved.bridgeId,
 				});
 				const storedTokenTarget = getLocalBridgeTokenTargetKey();
-				const isSwitchingBoundTarget =
-					storedTokenTarget !== null
-						? storedTokenTarget !== nextTargetKey
-						: current.transportMode === "relay" && Boolean(current.bridgeId);
+				const isSwitchingTarget =
+					storedTokenTarget === null || storedTokenTarget !== nextTargetKey;
 				const alreadyQuickConnectingSameTarget =
 					quickConnectInFlightBridgeIdRef.current === resolved.bridgeId &&
 					quickConnectAbortRef.current !== null &&
 					!quickConnectAbortRef.current.signal.aborted;
-				if (!wasPaired || isSwitchingBoundTarget) {
+				if (!wasPaired || isSwitchingTarget) {
 					invalidateLocalBridgeSession();
 				}
 				const nextCfg = updateConfig({
@@ -1828,7 +1871,7 @@ export function LocalBridgeSettingsSection({
 				});
 				if (
 					wasPaired &&
-					isSwitchingBoundTarget &&
+					isSwitchingTarget &&
 					effectiveAccountTokenRef.current &&
 					!alreadyQuickConnectingSameTarget
 				) {
@@ -1838,7 +1881,7 @@ export function LocalBridgeSettingsSection({
 						masterEpoch: resolved.masterEpoch,
 						wasEnabled,
 					});
-				} else if (wasPaired && !isSwitchingBoundTarget && wasEnabled) {
+				} else if (wasPaired && !isSwitchingTarget && wasEnabled) {
 					activateLocalBridgeEngine({
 						baseUrl: nextCfg.baseUrl,
 						fetchImpl,
@@ -1952,8 +1995,9 @@ export function LocalBridgeSettingsSection({
 			};
 			const nextTargetKey = getLocalBridgeTargetKey(nextConfig);
 			justPairedTargetRef.current = nextTargetKey;
-			setLastLocalBridgeHealth({ ok: true }, nextTargetKey);
-			setHealth({ ok: true });
+			setLastLocalBridgeHealth(null);
+			setHealth(null);
+			setAuthReadyTargetKey(null);
 			setConfig(nextConfig);
 			saveLocalBridgeConfig(nextConfig);
 			setDesktopSnapshot(res.snapshot);
@@ -2046,13 +2090,23 @@ export function LocalBridgeSettingsSection({
 	};
 
 	const handleProbe = async () => {
+		const probeSeq = ++probeSeqRef.current;
+		const probeAccountEpoch = accountEpochRef.current;
+		const currentCfg = configRef.current;
+		const currentTargetKey = getLocalBridgeTargetKey(currentCfg);
+		const activeToken = getLocalBridgeToken(currentTargetKey);
+		const isProbeStillCurrent = (): boolean =>
+			!isUnmountedRef.current &&
+			probeSeq === probeSeqRef.current &&
+			accountEpochRef.current === probeAccountEpoch &&
+			getLocalBridgeTargetKey(configRef.current) === currentTargetKey &&
+			(!activeToken || getLocalBridgeToken(currentTargetKey) === activeToken);
+		let invalidatedBySelf = false;
 		setBusy(true);
 		setStatusMessage(null);
 		try {
-			const currentCfg = configRef.current;
-			const currentTargetKey = getLocalBridgeTargetKey(currentCfg);
-			const activeToken = getLocalBridgeToken(currentTargetKey);
 			if (paired && !activeToken) {
+				invalidatedBySelf = true;
 				invalidateLocalBridgeSession();
 				return;
 			}
@@ -2068,7 +2122,9 @@ export function LocalBridgeSettingsSection({
 						token: activeToken,
 					}),
 				]);
+				if (!isProbeStillCurrent()) return;
 				if (adaptersRes.unauthorized) {
+					invalidatedBySelf = true;
 					invalidateLocalBridgeSession({
 						errorHealth: { ok: false, error: "unauthorized" },
 						targetKey: currentTargetKey,
@@ -2082,11 +2138,36 @@ export function LocalBridgeSettingsSection({
 					);
 					return;
 				}
+				if (!adaptersRes.ok) {
+					setAuthReadyTargetKey(null);
+					const failedHealth: LocalBridgeHealth =
+						!res.ok && !adaptersRes.status && res.error
+							? res
+							: {
+									ok: false,
+									error: adaptersRes.status
+										? `HTTP ${adaptersRes.status}`
+										: "adapters_unavailable",
+								};
+					setLastLocalBridgeHealth(failedHealth, currentTargetKey);
+					setHealth(failedHealth);
+					setStatusMessage(
+						failedHealth.error
+							? localizeBridgeError(
+									failedHealth.error,
+									t,
+									"localBridge.statusProbeFailedFallback",
+								)
+							: t("localBridge.statusProbeFailedFallback"),
+					);
+					return;
+				}
 				setHealth(res);
+				setAuthReadyTargetKey(res.ok ? currentTargetKey : null);
 				if (res.ok && Array.isArray(res.adapters) && res.adapters.length > 0) {
 					setDynamicAdapters(res.adapters);
 				}
-				if (adaptersRes.ok && adaptersRes.adapters.length > 0) {
+				if (adaptersRes.adapters.length > 0) {
 					setDynamicAdapters(adaptersRes.adapters);
 					applyAdapterFallback(adaptersRes.adapters);
 				}
@@ -2108,6 +2189,7 @@ export function LocalBridgeSettingsSection({
 							token: activeToken,
 						}),
 					]).then(([hw, caps, catRes, statusRes]) => {
+						if (!isProbeStillCurrent()) return;
 						setHardware(hw);
 						setCapabilities(caps);
 						if (!catRes.supported || !statusRes.supported) {
@@ -2141,6 +2223,7 @@ export function LocalBridgeSettingsSection({
 				relayUrl: currentCfg.relayUrl,
 				bridgeId: currentCfg.bridgeId,
 			});
+			if (!isProbeStillCurrent()) return;
 			setHealth(res);
 			if (res.ok && Array.isArray(res.adapters) && res.adapters.length > 0) {
 				setDynamicAdapters(res.adapters);
@@ -2157,7 +2240,14 @@ export function LocalBridgeSettingsSection({
 				);
 			}
 		} finally {
-			setBusy(false);
+			if (
+				isProbeStillCurrent() ||
+				(invalidatedBySelf &&
+					!isUnmountedRef.current &&
+					accountEpochRef.current === probeAccountEpoch)
+			) {
+				setBusy(false);
+			}
 		}
 	};
 
@@ -2186,7 +2276,7 @@ export function LocalBridgeSettingsSection({
 			llmGpuIndex: nextGpuIndex,
 		});
 		if (paired) {
-			const token = getLocalBridgeToken();
+			const token = getLocalBridgeToken(getLocalBridgeTargetKey(next));
 			if (token && next.baseUrl.trim()) {
 				syncAgentWorkerBridgeConfig({
 					baseUrl: next.baseUrl,
@@ -2354,7 +2444,9 @@ export function LocalBridgeSettingsSection({
 			}
 			if (res.ok) {
 				justPairedTargetRef.current = targetKey;
-				setHealth({ ok: true });
+				setLastLocalBridgeHealth(null);
+				setHealth(null);
+				setAuthReadyTargetKey(null);
 				setPaired(true);
 				setPairCode("");
 				setEnabled(true);
@@ -2523,9 +2615,10 @@ export function LocalBridgeSettingsSection({
 		});
 	};
 
-	const isLiveConnected = paired && health?.ok === true;
+	const isAuthReady = authReadyTargetKey === targetKey;
+	const isLiveConnected = paired && health?.ok === true && isAuthReady;
 	const isLiveUnreachable = paired && health !== null && !health.ok;
-	const isProbingLiveHealth = paired && health === null;
+	const isProbingLiveHealth = paired && !isLiveConnected && !isLiveUnreachable;
 
 	return (
 		<section

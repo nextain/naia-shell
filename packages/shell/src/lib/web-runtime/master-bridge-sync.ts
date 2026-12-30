@@ -20,6 +20,7 @@ import {
 	applyMasterPersonaToLocalConfig,
 	extractMasterBrainRouting,
 	extractMasterPersonaSettings,
+	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
 	loadLocalBridgeConfig,
 	type LocalBridgeConfig,
@@ -1111,7 +1112,9 @@ export function createLocalBridgeMasterSyncTransport(
 		async request(req: MasterBridgeRpcRequest): Promise<MasterBridgeRpcResponse> {
 			const cfg = options?.config ?? loadLocalBridgeConfig();
 			const token =
-				options?.token !== undefined ? options.token : getLocalBridgeToken();
+				options?.token !== undefined
+					? options.token
+					: getLocalBridgeToken(getLocalBridgeTargetKey(cfg));
 			const fetchFn = resolveBridgeFetch(options?.fetchImpl ?? fetch, {
 				config: cfg,
 				token,
@@ -1234,7 +1237,10 @@ async function pushMasterBrainRoutingOnce(
 		webSocketFactory?: (url: string) => WebSocket;
 	},
 ): Promise<boolean> {
-	const token = opts?.token !== undefined ? opts.token : getLocalBridgeToken();
+	const token =
+		opts?.token !== undefined
+			? opts.token
+			: getLocalBridgeToken(getLocalBridgeTargetKey(cfg));
 	if (!token) return false;
 	const bridgeId = cfg.bridgeId?.trim() || "default";
 	const transport = createLocalBridgeMasterSyncTransport({
@@ -1308,7 +1314,10 @@ export async function pullAndApplyMasterBrainRouting(opts?: {
 	webSocketFactory?: (url: string) => WebSocket;
 }): Promise<LocalBridgeConfig | null> {
 	const cfg = opts?.config ?? loadLocalBridgeConfig();
-	const token = opts?.token !== undefined ? opts.token : getLocalBridgeToken();
+	const token =
+		opts?.token !== undefined
+			? opts.token
+			: getLocalBridgeToken(getLocalBridgeTargetKey(cfg));
 	if (!token) return null;
 	const bridgeId = cfg.bridgeId?.trim() || "default";
 	const transport = createLocalBridgeMasterSyncTransport({
@@ -1429,9 +1438,12 @@ async function pushMasterPersonaSettingsOnce(
 		webSocketFactory?: (url: string) => WebSocket;
 	},
 ): Promise<boolean> {
-	const token = opts?.token !== undefined ? opts.token : getLocalBridgeToken();
-	if (!token) return false;
 	const bridgeCfg = opts?.bridgeConfig ?? loadLocalBridgeConfig();
+	const token =
+		opts?.token !== undefined
+			? opts.token
+			: getLocalBridgeToken(getLocalBridgeTargetKey(bridgeCfg));
+	if (!token) return false;
 	const bridgeId = bridgeCfg.bridgeId?.trim() || "default";
 	const transport = createLocalBridgeMasterSyncTransport({
 		config: bridgeCfg,
@@ -1500,7 +1512,10 @@ export async function pullAndApplyMasterPersonaSettings(opts?: {
 	force?: boolean;
 }): Promise<{ applied: boolean; config: AppConfig | null }> {
 	const bridgeCfg = opts?.config ?? loadLocalBridgeConfig();
-	const token = opts?.token !== undefined ? opts.token : getLocalBridgeToken();
+	const token =
+		opts?.token !== undefined
+			? opts.token
+			: getLocalBridgeToken(getLocalBridgeTargetKey(bridgeCfg));
 	if (!token) return { applied: false, config: null };
 	const bridgeId = bridgeCfg.bridgeId?.trim() || "default";
 	const transport = createLocalBridgeMasterSyncTransport({
