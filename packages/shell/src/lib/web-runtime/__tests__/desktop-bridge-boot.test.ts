@@ -6,11 +6,14 @@ import {
 	startDesktopBridgeAutoMasterLifecycle,
 } from "../desktop-bridge-boot";
 import {
+	bindLocalBridgeAccount,
 	clearLocalBridgeToken,
 	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
+	getLocalBridgeTokenTargetKey,
 	LOCAL_BRIDGE_CONFIG_KEY,
 	LOCAL_BRIDGE_TOKEN_KEY,
+	LOCAL_BRIDGE_TOKEN_TARGET_KEY,
 	loadLocalBridgeConfig,
 	saveLocalBridgeConfig,
 	setLocalBridgeToken,
@@ -651,5 +654,443 @@ describe("desktop-bridge-boot (#11 zero-setup auto-master boot)", () => {
 			getAccountToken: () => null,
 		});
 		expect(afterExternalStop).toEqual({ status: "skipped" });
+	});
+
+	it("R15 B2: queued recheck is discarded when Bridge B is paired mid-flight, and later events also preserve Bridge B", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:41991",
+			adapter: "agy",
+			persistToken: true,
+			transportMode: "http",
+		});
+
+		let sidecarStartCalls = 0;
+		let sidecarStopCalls = 0;
+		const invokeFn = vi.fn(async (cmd: string) => {
+			if (cmd === "naia_bridge_sidecar_start") {
+				sidecarStartCalls += 1;
+				return {
+					running: true,
+					mode: "embedded",
+					host: "127.0.0.1",
+					port: 41991,
+					pairingCode: "111222",
+					bridgeId: "br_bridge_a",
+					error: null,
+				};
+			}
+			if (cmd === "naia_bridge_sidecar_stop") {
+				sidecarStopCalls += 1;
+				return true;
+			}
+			return true;
+		});
+
+		let resolveBridgeAExchange!: (res: Response) => void;
+		const bridgeAExchangeReached = new Promise<void>((resolve) => {
+			const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+				if (String(input).endsWith("/v1/pair/exchange")) {
+					resolve();
+					return new Promise<Response>((res) => {
+						resolveBridgeAExchange = res;
+					});
+				}
+				return new Response(JSON.stringify({ ok: true }), { status: 200 });
+			});
+			(globalThis as { __r15B2Fetch?: typeof fetch }).__r15B2Fetch =
+				fetchImpl as unknown as typeof fetch;
+		});
+		const fetchImpl = (globalThis as { __r15B2Fetch?: typeof fetch })
+			.__r15B2Fetch!;
+
+		const activateEngine = vi.fn();
+		const bindAccount = vi.fn();
+		const bootDeps = {
+			isDesktopWebCore: () => true,
+			isMasWebCore: () => false,
+			isDesktopBridgeIpcAvailable: () => true,
+			autoStartAndPair: (deps?: Parameters<typeof autoStartAndPairDesktopBridge>[0]) =>
+				autoStartAndPairDesktopBridge({
+					...deps,
+					workspaceAllow: [],
+					allowExec: false,
+					allowBrowser: false,
+					relayUrl: "",
+					invokeFn,
+					fetchImpl,
+				}),
+			activateEngine,
+			bindAccount,
+			getAccountToken: () => null,
+		};
+
+		const stopLifecycle = startDesktopBridgeAutoMasterLifecycle(bootDeps);
+		try {
+			await bridgeAExchangeReached;
+
+			// Queue a pending recheck while Bridge A exchange is in flight
+			window.dispatchEvent(new Event("naia-config-changed"));
+
+			// User pairs Bridge B at port 4999
+			const bridgeBCfg = {
+				baseUrl: "http://127.0.0.1:4999",
+				adapter: "agy" as const,
+				persistToken: true,
+				transportMode: "http" as const,
+				bridgeId: "br_bridge_b",
+			};
+			saveLocalBridgeConfig(bridgeBCfg);
+			const bridgeBTargetKey = getLocalBridgeTargetKey(bridgeBCfg);
+			expect(
+				setLocalBridgeToken("tok_bridge_b_live", true, bridgeBTargetKey),
+			).toBe(true);
+
+			// Now Bridge A exchange resolves late
+			resolveBridgeAExchange(
+				new Response(
+					JSON.stringify({
+						token: "tok_bridge_a_stale",
+						tokenId: "tid-a",
+						expiresAt: Date.now() + 60_000,
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				),
+			);
+			await new Promise((r) => setTimeout(r, 40));
+
+			expect(sidecarStopCalls).toBe(0);
+			expect(sidecarStartCalls).toBe(1);
+			expect(activateEngine).not.toHaveBeenCalled();
+			expect(loadLocalBridgeConfig().baseUrl).toBe("http://127.0.0.1:4999");
+			expect(getLocalBridgeToken(bridgeBTargetKey)).toBe("tok_bridge_b_live");
+
+			// Subsequent lifecycle events must ALSO preserve Bridge B
+			window.dispatchEvent(new Event("naia-config-changed"));
+			window.dispatchEvent(new Event("naia-web-auth-changed"));
+			await new Promise((r) => setTimeout(r, 40));
+
+			expect(sidecarStopCalls).toBe(0);
+			expect(activateEngine).not.toHaveBeenCalled();
+			expect(loadLocalBridgeConfig().baseUrl).toBe("http://127.0.0.1:4999");
+			expect(getLocalBridgeToken(bridgeBTargetKey)).toBe("tok_bridge_b_live");
+		} finally {
+			stopLifecycle();
+			delete (globalThis as { __r15B2Fetch?: typeof fetch }).__r15B2Fetch;
+		}
+	});
+
+	it("R15 B3: legacy untargeted token reuse handles target-key write failure, working upgrade, and mid-IPC clearLocalBridgeToken abort", async () => {
+		const consumedCodeFetch = vi.fn(async () =>
+			new Response(JSON.stringify({ error: "No active pairing code" }), {
+				status: 400,
+				headers: { "Content-Type": "application/json" },
+			}),
+		);
+		const makeInvoke = (onSetConfig?: () => Promise<void>) =>
+			vi.fn(async (cmd: string) => {
+				if (cmd === "naia_bridge_sidecar_start") {
+					return {
+						running: true,
+						mode: "embedded",
+						host: "127.0.0.1",
+						port: 44612,
+						pairingCode: "999000",
+						bridgeId: "br_r15_b3",
+						error: null,
+					};
+				}
+				if (cmd === "naia_bridge_set_config" && onSetConfig) {
+					await onSetConfig();
+					return true;
+				}
+				return true;
+			});
+
+		// (a) Legacy untargeted token + target-key write failure -> returns { ok: false }, 0 stored token, 0 activations
+		localStorage.clear();
+		sessionStorage.clear();
+		resetDesktopBridgeBootStateForTests();
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:44612",
+			adapter: "agy",
+			persistToken: true,
+			transportMode: "http",
+			bridgeId: "br_r15_b3",
+		});
+		localStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok_legacy_untargeted_a");
+
+		const origSetItem = Storage.prototype.setItem;
+		const failTargetSpy = vi
+			.spyOn(Storage.prototype, "setItem")
+			.mockImplementation(function (this: Storage, key: string, value: string) {
+				if (key === LOCAL_BRIDGE_TOKEN_TARGET_KEY) {
+					throw new DOMException("QuotaExceededError", "QuotaExceededError");
+				}
+				return origSetItem.call(this, key, value);
+			});
+		const activateA = vi.fn();
+		try {
+			const resA = await ensureDesktopBridgeAutoMasterBoot({
+				isDesktopWebCore: () => true,
+				isMasWebCore: () => false,
+				isDesktopBridgeIpcAvailable: () => true,
+				autoStartAndPair: (deps) =>
+					autoStartAndPairDesktopBridge({
+						...deps,
+						workspaceAllow: [],
+						allowExec: false,
+						allowBrowser: false,
+						relayUrl: "",
+						invokeFn: makeInvoke(),
+						fetchImpl: consumedCodeFetch as unknown as typeof fetch,
+					}),
+				activateEngine: activateA,
+				bindAccount: vi.fn(),
+				getAccountToken: () => null,
+			});
+			expect(resA.status).toBe("failed");
+			expect(activateA).not.toHaveBeenCalled();
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+		} finally {
+			failTargetSpy.mockRestore();
+		}
+
+		// (b) Legacy untargeted token + working storage -> succeeds inside ensureDesktopBridgeAutoMasterBoot with 1 activation and upgraded target key
+		localStorage.clear();
+		sessionStorage.clear();
+		resetDesktopBridgeBootStateForTests();
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:44612",
+			adapter: "agy",
+			persistToken: true,
+			transportMode: "http",
+			bridgeId: "br_r15_b3",
+		});
+		localStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok_legacy_untargeted_b");
+		const activateB = vi.fn();
+		const resB = await ensureDesktopBridgeAutoMasterBoot({
+			isDesktopWebCore: () => true,
+			isMasWebCore: () => false,
+			isDesktopBridgeIpcAvailable: () => true,
+			autoStartAndPair: (deps) =>
+				autoStartAndPairDesktopBridge({
+					...deps,
+					workspaceAllow: [],
+					allowExec: false,
+					allowBrowser: false,
+					relayUrl: "",
+					invokeFn: makeInvoke(),
+					fetchImpl: consumedCodeFetch as unknown as typeof fetch,
+				}),
+			activateEngine: activateB,
+			bindAccount: vi.fn(),
+			getAccountToken: () => null,
+		});
+		expect(resB).toEqual({
+			status: "started_unbound",
+			baseUrl: "http://127.0.0.1:44612",
+			bridgeId: "br_r15_b3",
+		});
+		expect(activateB).toHaveBeenCalledTimes(1);
+		const expectedTargetKey = getLocalBridgeTargetKey({
+			...loadLocalBridgeConfig(),
+			transportMode: "http",
+			baseUrl: "http://127.0.0.1:44612",
+		});
+		expect(getLocalBridgeTokenTargetKey()).toBe(expectedTargetKey);
+		expect(getLocalBridgeToken(expectedTargetKey)).toBe(
+			"tok_legacy_untargeted_b",
+		);
+
+		// (c) Legacy token reuse + clearLocalBridgeToken() during persistDesktopHttpConfigBestEffort IPC await -> returns { ok: false, message: "aborted" }
+		localStorage.clear();
+		sessionStorage.clear();
+		resetDesktopBridgeBootStateForTests();
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:44612",
+			adapter: "agy",
+			persistToken: true,
+			transportMode: "http",
+			bridgeId: "br_r15_b3",
+		});
+		localStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok_legacy_untargeted_c");
+		const resC = await autoStartAndPairDesktopBridge({
+			adkPath: "/tmp/test-adk-r15-b3",
+			workspaceAllow: [],
+			allowExec: false,
+			allowBrowser: false,
+			relayUrl: "",
+			invokeFn: makeInvoke(async () => {
+				clearLocalBridgeToken();
+			}),
+			fetchImpl: consumedCodeFetch as unknown as typeof fetch,
+		});
+		expect(resC).toEqual({
+			ok: false,
+			externalLoopbackRequired: false,
+			message: "aborted",
+		});
+	});
+
+	it("R15 B4: failed replacement token write clears cached boot session so sign-in triggers ZERO /v1/account/bind requests", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		resetDesktopBridgeBootStateForTests();
+
+		const invokeFn = vi.fn(async (cmd: string) => {
+			if (cmd === "naia_bridge_sidecar_start") {
+				return {
+					running: true,
+					mode: "embedded",
+					host: "127.0.0.1",
+					port: 44614,
+					pairingCode: "555666",
+					bridgeId: "br_r15_b4",
+					error: null,
+				};
+			}
+			return true;
+		});
+
+		const bindRequests: string[] = [];
+		const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url.endsWith("/v1/pair/exchange")) {
+				return new Response(
+					JSON.stringify({
+						token: "tok_r15_b4_initial",
+						tokenId: "tid-b4",
+						expiresAt: Date.now() + 60_000,
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			if (url.includes("/v1/account/bind")) {
+				bindRequests.push(url);
+				return new Response(
+					JSON.stringify({
+						ok: true,
+						accountId: "acc_b4",
+						bridgeId: "br_r15_b4",
+						isMaster: true,
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			return new Response(JSON.stringify({ ok: true }), { status: 200 });
+		});
+
+		let accountToken: string | null = null;
+		const bootDeps = {
+			isDesktopWebCore: () => true,
+			isMasWebCore: () => false,
+			isDesktopBridgeIpcAvailable: () => true,
+			autoStartAndPair: (deps?: Parameters<typeof autoStartAndPairDesktopBridge>[0]) =>
+				autoStartAndPairDesktopBridge({
+					...deps,
+					workspaceAllow: [],
+					allowExec: false,
+					allowBrowser: false,
+					relayUrl: "",
+					invokeFn,
+					fetchImpl: fetchImpl as unknown as typeof fetch,
+				}),
+			activateEngine: vi.fn(),
+			bindAccount: (opts: Parameters<typeof bindLocalBridgeAccount>[0]) =>
+				bindLocalBridgeAccount({
+					...opts,
+					fetchImpl: fetchImpl as unknown as typeof fetch,
+				}),
+			getAccountToken: () => accountToken,
+		};
+
+		// 1. Real initial boot succeeds while signed out
+		const res1 = await ensureDesktopBridgeAutoMasterBoot(bootDeps);
+		expect(res1.status).toBe("started_unbound");
+
+		// 2. Failed replacement write (target-key write throws) removes prior credential & fires tokenClearedListeners
+		const origSetItem = Storage.prototype.setItem;
+		const setItemSpy = vi
+			.spyOn(Storage.prototype, "setItem")
+			.mockImplementation(function (this: Storage, key: string, value: string) {
+				if (key === LOCAL_BRIDGE_TOKEN_TARGET_KEY) {
+					throw new DOMException("QuotaExceededError", "QuotaExceededError");
+				}
+				return origSetItem.call(this, key, value);
+			});
+		try {
+			const stored = setLocalBridgeToken(
+				"tok_r15_b4_replacement",
+				true,
+				"http|http://127.0.0.1:44614",
+			);
+			expect(stored).toBe(false);
+		} finally {
+			setItemSpy.mockRestore();
+		}
+
+		// 3. User signs in -> boot must skip (not bind the wiped cached token!)
+		accountToken = "naia_acct_tok_b4";
+		const res2 = await ensureDesktopBridgeAutoMasterBoot(bootDeps);
+		expect(res2.status).toBe("skipped");
+		expect(bindRequests).toHaveLength(0);
+	});
+
+	it("R15 Neon Nit#1: stopDesktopSidecar without clearing HTTP token keeps desktopBootDisconnected true until a newer token generation is stored", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		resetDesktopBridgeBootStateForTests();
+
+		const cfg = {
+			baseUrl: "http://127.0.0.1:44615",
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+			bridgeId: "br_r15_nit1",
+		};
+		saveLocalBridgeConfig(cfg);
+		const targetKey = getLocalBridgeTargetKey(cfg);
+		setLocalBridgeToken("tok_before_stop", true, targetKey);
+
+		const invokeFn = vi.fn(async () => true);
+		await stopDesktopSidecar({ invokeFn });
+
+		const autoStartAndPair = vi.fn().mockResolvedValue({
+			ok: true,
+			baseUrl: "http://127.0.0.1:44615",
+			token: "tok_after_new_gen",
+			snapshot: {
+				running: true,
+				mode: "embedded",
+				host: "127.0.0.1",
+				port: 44615,
+				pairingCode: "123456",
+				bridgeId: "br_r15_nit1",
+				error: null,
+			},
+		});
+		const bootDeps = {
+			isDesktopWebCore: () => true,
+			isMasWebCore: () => false,
+			isDesktopBridgeIpcAvailable: () => true,
+			autoStartAndPair,
+			activateEngine: vi.fn(),
+			bindAccount: vi.fn(),
+			getAccountToken: () => null,
+		};
+
+		// Same token generation still in storage -> must stay disconnected & skip
+		expect(await ensureDesktopBridgeAutoMasterBoot(bootDeps)).toEqual({
+			status: "skipped",
+		});
+		expect(autoStartAndPair).not.toHaveBeenCalled();
+
+		// Storing a newer token generation clears desktopBootDisconnected
+		setLocalBridgeToken("tok_after_new_gen", true, targetKey);
+		const resAfterNewToken = await ensureDesktopBridgeAutoMasterBoot(bootDeps);
+		expect(resAfterNewToken.status).toBe("started_unbound");
+		expect(autoStartAndPair).toHaveBeenCalledTimes(1);
 	});
 });

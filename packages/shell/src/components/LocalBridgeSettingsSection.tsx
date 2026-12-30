@@ -4029,16 +4029,12 @@ export function LocalBridgeSettingsSection({
 								const migrated = migrateLocalBridgeTokenStorage(nextPersist);
 								if (!migrated) {
 									if (!nextPersist) {
-										clearLocalBridgeToken();
-										setPaired(false);
-										setStatusMessage(
-											"Failed to move bridge credential to session storage; disconnected for safety.",
-										);
+										invalidateLocalBridgeSession();
+										onBridgeDeactivated?.();
+										setStatusMessage(t("localBridge.persistOptOutFailed"));
 									} else {
 										updateConfig({ persistToken: false });
-										setStatusMessage(
-											"Failed to persist bridge credential in local storage.",
-										);
+										setStatusMessage(t("localBridge.persistOptInFailed"));
 									}
 								} else {
 									setStatusMessage(null);
@@ -4490,6 +4486,7 @@ export function LocalBridgeSettingsSection({
 							<div
 								className="naia-bridge-mode-tabs"
 								role="tablist"
+								aria-label={t("localBridge.modeTabsLabel")}
 								data-testid="local-bridge-mode-tabs"
 							>
 								<button
@@ -4501,6 +4498,7 @@ export function LocalBridgeSettingsSection({
 									tabIndex={brainSubMode === "managed" ? 0 : -1}
 									className="naia-bridge-mode-tab"
 									data-testid="local-bridge-mode-managed-tab"
+									data-track-id="settings.local-bridge.mode-managed-tab"
 									onClick={() => setBrainSubMode("managed")}
 									onKeyDown={handleModeTabKeyDown}
 								>
@@ -4515,6 +4513,7 @@ export function LocalBridgeSettingsSection({
 									tabIndex={brainSubMode === "cli" ? 0 : -1}
 									className="naia-bridge-mode-tab"
 									data-testid="local-bridge-mode-cli-tab"
+									data-track-id="settings.local-bridge.mode-cli-tab"
 									onClick={() => setBrainSubMode("cli")}
 									onKeyDown={handleModeTabKeyDown}
 								>
@@ -4524,26 +4523,32 @@ export function LocalBridgeSettingsSection({
 						)}
 
 						{!showManagedPrimary && legacyBrainControls}
-						{showManagedPrimary && brainSubMode === "cli" && (
+						{showManagedPrimary && (
 							<div
 								role="tabpanel"
 								id="local-bridge-mode-cli-panel"
 								aria-labelledby="local-bridge-mode-cli-tab"
+								hidden={brainSubMode !== "cli"}
 							>
-								{legacyBrainControls}
+								{brainSubMode === "cli" ? legacyBrainControls : null}
 							</div>
 						)}
 
-						{showManagedPrimary &&
-							managedCatalog &&
-							brainSubMode === "managed" && (
-								<div
-									role="tabpanel"
-									id="local-bridge-mode-managed-panel"
-									aria-labelledby="local-bridge-mode-managed-tab"
-									className="naia-managed-panel"
-									data-testid="local-bridge-managed-llm-panel"
-								>
+						{showManagedPrimary && (
+							<div
+								role="tabpanel"
+								id="local-bridge-mode-managed-panel"
+								aria-labelledby="local-bridge-mode-managed-tab"
+								className="naia-managed-panel"
+								data-testid={
+									brainSubMode === "managed" && managedCatalog
+										? "local-bridge-managed-llm-panel"
+										: undefined
+								}
+								hidden={brainSubMode !== "managed"}
+							>
+								{brainSubMode === "managed" && managedCatalog && (
+									<>
 									<div className="naia-managed-header">
 										<div className="naia-managed-title">
 											{t("localBridge.managedLlmTitle")}
@@ -4929,7 +4934,11 @@ export function LocalBridgeSettingsSection({
 
 										return (
 											<>
-												<div className="naia-managed-tiers" role="tablist">
+												<div
+													className="naia-managed-tiers"
+													role="tablist"
+													aria-label={t("localBridge.managedTierTabsLabel")}
+												>
 													{tierOrder.map((tier) => {
 														const isSelected = activeTier === tier;
 														const isRecommended =
@@ -4947,6 +4956,7 @@ export function LocalBridgeSettingsSection({
 																disabled={tierDisabled}
 																tabIndex={isSelected ? 0 : -1}
 																data-testid={`local-bridge-managed-tier-${tier}`}
+																data-track-id={`settings.local-bridge.managed-tier-${tier}`}
 																className="naia-managed-tier-btn"
 																onClick={() => setSelectedTierFilter(tier)}
 																onKeyDown={(e) =>
@@ -5107,8 +5117,10 @@ export function LocalBridgeSettingsSection({
 											</>
 										);
 									})()}
-								</div>
-							)}
+									</>
+								)}
+							</div>
+						)}
 
 						{(!paired || !hardware) && !showManagedPrimary && (
 							<div

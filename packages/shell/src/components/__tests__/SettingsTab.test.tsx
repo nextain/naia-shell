@@ -418,7 +418,11 @@ describe("web provider switch persistence", () => {
 		render(<SettingsTab />);
 		gotoSettingsTab("brain");
 		fireEvent.click(screen.getByRole("button", { name: t("settings.save") }));
-		await screen.findByRole("button", { name: t("settings.saved") });
+		await screen.findByRole(
+			"button",
+			{ name: t("settings.saved") },
+			{ timeout: 5000 },
+		);
 		expect(chatServiceMocks.sendCredsUpdate).toHaveBeenCalledExactlyOnceWith(
 			expect.objectContaining({ keys }),
 			"opfs://naia-adk",
@@ -7648,5 +7652,220 @@ describe("SettingsTab — PulipTTS open-source attribution & live status UX", ()
 		});
 		expect(select).toHaveValue("local-bridge");
 		expect(screen.getByTestId("local-bridge-pair-code")).toBeTruthy();
+	});
+
+	it("R15 B5: switching bridge while write_naia_config is paused blocks /v1/master-state/patch to Bridge B, while unchanged session pushes to Bridge A", async () => {
+		setWebAssetsModeForTests(false);
+		const {
+			getLocalBridgeTargetKey,
+			saveLocalBridgeConfig,
+			setLocalBridgeToken,
+		} = await import("../../lib/web-runtime/local-bridge-client");
+
+		const patchCalls: Array<{ url: string; auth: string | null }> = [];
+		const origFetch = globalThis.fetch;
+		const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url.includes("/v1/master-state/snapshot")) {
+				return new Response(
+					JSON.stringify({
+						protocolVersion: 1,
+						schemaVersion: 1,
+						bridgeId: url.includes("4999") ? "br_b5_b" : "br_b5_a",
+						masterEpoch: 1,
+						stateRev: 1,
+						unchanged: false,
+						data: { settings: {} },
+						updatedAt: "2026-12-30T00:00:00Z",
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			if (url.includes("/v1/master-state/patch")) {
+				const headers = new Headers(init?.headers);
+				patchCalls.push({ url, auth: headers.get("Authorization") });
+				return new Response(
+					JSON.stringify({
+						ok: true,
+						bridgeId: url.includes("4999") ? "br_b5_b" : "br_b5_a",
+						masterEpoch: 1,
+						stateRev: 2,
+						updatedAt: "2026-12-30T00:00:01Z",
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			return new Response(JSON.stringify({ ok: true }), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			});
+		});
+		globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+		try {
+			localStorage.setItem("naia-adk-path", "opfs://naia-adk");
+			// Part 1: Bridge switched during paused write_naia_config -> ZERO patch to Bridge B
+			const bridgeACfg = {
+				baseUrl: "http://127.0.0.1:41951",
+				adapter: "agy" as const,
+				persistToken: true,
+				transportMode: "http" as const,
+				bridgeId: "br_b5_a",
+			};
+			saveLocalBridgeConfig(bridgeACfg);
+			setLocalBridgeToken(
+				"tok_b5_bridge_a",
+				true,
+				getLocalBridgeTargetKey(bridgeACfg),
+			);
+			localStorage.setItem(
+				"naia-config",
+				JSON.stringify({
+					provider: "nextain",
+					model: "gpt-6.1-terra",
+					naiaKey: "test-b5-key",
+					agentName: "Naia-Before",
+				}),
+			);
+			localStorage.setItem("naia-remote-key", "test-b5-key");
+
+			let releaseWrite!: () => void;
+			const pausedWrite = new Promise<void>((resolve) => {
+				releaseWrite = resolve;
+			});
+			mockInvoke.mockImplementation((command: string) => {
+				if (command === "write_naia_config") return pausedWrite;
+				return Promise.resolve([]);
+			});
+
+			const view1 = render(<SettingsTab />);
+			gotoSettingsTab("persona");
+			const nameInput = screen.getByTestId(
+				"persona-user-name",
+			) as HTMLInputElement;
+			fireEvent.change(nameInput, { target: { value: "User-Edited-A" } });
+			gotoSettingsTab("brain");
+			fireEvent.click(screen.getByRole("button", { name: t("settings.save") }));
+
+			await waitFor(() =>
+				expect(mockInvoke).toHaveBeenCalledWith(
+					"write_naia_config",
+					expect.anything(),
+				),
+			);
+
+			// Switch config & pair Bridge B (4999) while write_naia_config is paused
+			const bridgeBCfg = {
+				baseUrl: "http://127.0.0.1:4999",
+				adapter: "agy" as const,
+				persistToken: true,
+				transportMode: "http" as const,
+				bridgeId: "br_b5_b",
+			};
+			saveLocalBridgeConfig(bridgeBCfg);
+			setLocalBridgeToken(
+				"tok_b5_bridge_b",
+				true,
+				getLocalBridgeTargetKey(bridgeBCfg),
+			);
+
+			releaseWrite();
+			await screen.findByRole(
+				"button",
+				{ name: t("settings.saved") },
+				{ timeout: 5000 },
+			);
+			await new Promise((r) => setTimeout(r, 40));
+
+			expect(patchCalls.filter((c) => c.url.includes("4999"))).toHaveLength(0);
+			expect(patchCalls).toHaveLength(0);
+			view1.unmount();
+
+			// Part 2: Unchanged-session control -> Bridge A DOES receive /v1/master-state/patch
+			saveLocalBridgeConfig(bridgeACfg);
+			setLocalBridgeToken(
+				"tok_b5_bridge_a",
+				true,
+				getLocalBridgeTargetKey(bridgeACfg),
+			);
+			localStorage.setItem(
+				"naia-config",
+				JSON.stringify({
+					provider: "nextain",
+					model: "gpt-6.1-terra",
+					naiaKey: "test-b5-key",
+					agentName: "Naia-Control-Before",
+				}),
+			);
+			mockInvoke.mockResolvedValue([]);
+
+			render(<SettingsTab />);
+			gotoSettingsTab("persona");
+			const nameInput2 = screen.getByTestId(
+				"persona-user-name",
+			) as HTMLInputElement;
+			fireEvent.change(nameInput2, { target: { value: "User-Control-After" } });
+			gotoSettingsTab("brain");
+			fireEvent.click(screen.getByRole("button", { name: t("settings.save") }));
+
+			await waitFor(
+				() => {
+					expect(
+						patchCalls.some(
+							(c) =>
+								c.url.includes("127.0.0.1:41951/v1/master-state/patch") &&
+								c.auth === "Bearer tok_b5_bridge_a",
+						),
+					).toBe(true);
+				},
+				{ timeout: 5000 },
+			);
+		} finally {
+			globalThis.fetch = origFetch;
+		}
+	});
+
+	it("R15 NB#5: fetchLabBalance debug log does not include keyPrefix", async () => {
+		setWebAssetsModeForTests(false);
+		const debugSpy = vi.spyOn(Logger, "debug").mockImplementation(() => {});
+		const origFetch = globalThis.fetch;
+		globalThis.fetch = vi.fn(async () =>
+			new Response(JSON.stringify({ credits: 42 }), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			}),
+		) as unknown as typeof fetch;
+
+		try {
+			localStorage.setItem(
+				"naia-config",
+				JSON.stringify({
+					provider: "nextain",
+					model: "gpt-6.1-terra",
+					naiaKey: "secret-lab-key-12345678",
+				}),
+			);
+			localStorage.setItem("naia-remote-key", "secret-lab-key-12345678");
+			render(<SettingsTab />);
+			await waitFor(() => {
+				expect(
+					debugSpy.mock.calls.some(
+						([scope, msg]) =>
+							scope === "SettingsTab" && msg === "fetchLabBalance called",
+					),
+				).toBe(true);
+			});
+			const balanceLogCalls = debugSpy.mock.calls.filter(
+				([scope, msg]) =>
+					scope === "SettingsTab" && msg === "fetchLabBalance called",
+			);
+			for (const [, , meta] of balanceLogCalls) {
+				expect(meta).toEqual({ keyLength: "secret-lab-key-12345678".length });
+				expect(meta).not.toHaveProperty("keyPrefix");
+			}
+		} finally {
+			globalThis.fetch = origFetch;
+			debugSpy.mockRestore();
+		}
 	});
 });

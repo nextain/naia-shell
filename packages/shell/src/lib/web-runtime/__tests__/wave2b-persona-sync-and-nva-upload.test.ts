@@ -1082,4 +1082,92 @@ describe("Wave 2B: Settings asset upload approval bypass & relay >16MB OPFS fall
 			});
 		}
 	});
+
+	it("R15 B7: switching active WebFS while pullAndApplyMasterPersonaSettings is in flight aborts saveConfig and writeback even with unchanged bridge credential", async () => {
+		const webFsMod = await import("../web-fs");
+		setWebAssetsModeForTests(true);
+		const fsA = createMemoryWebFs();
+		const fsB = createMemoryWebFs();
+		try {
+			const bridgeCfg = {
+				baseUrl: "http://127.0.0.1:41977",
+				adapter: "agy" as const,
+				persistToken: true,
+				transportMode: "http" as const,
+				bridgeId: "br_r15_b7",
+			};
+			saveLocalBridgeConfig(bridgeCfg);
+			setLocalBridgeToken(
+				"tok_r15_b7_unchanged",
+				true,
+				getLocalBridgeTargetKey(bridgeCfg),
+			);
+			saveConfig({
+				provider: "nextain",
+				model: "gpt-6.1-terra",
+				agentName: "Initial-Bridge-Name",
+			} as AppConfig);
+
+			// Start pull on Bridge WebFS fsA
+			webFsMod.setLocalBridgeWebFs(fsA);
+			let resolvePull!: (res: Response) => void;
+			const pullStarted = new Promise<void>((resolve) => {
+				const fetchImpl = vi.fn(async () => {
+					resolve();
+					return new Promise<Response>((res) => {
+						resolvePull = res;
+					});
+				});
+				(globalThis as { __r15B7Fetch?: typeof fetch }).__r15B7Fetch =
+					fetchImpl as unknown as typeof fetch;
+			});
+
+			const pullPromise = pullAndApplyMasterPersonaSettings({
+				config: bridgeCfg,
+				fetchImpl: (globalThis as { __r15B7Fetch?: typeof fetch })
+					.__r15B7Fetch!,
+			});
+			await pullStarted;
+
+			// Switch active WebFS to OPFS fsB while bridge credential stays unchanged, and save OPFS config
+			webFsMod.setLocalBridgeWebFs(fsB);
+			saveConfig({
+				provider: "nextain",
+				model: "gpt-6.1-terra",
+				agentName: "OPFS-Live",
+			} as AppConfig);
+
+			// Deliver delayed pull response with stale Bridge persona
+			resolvePull(
+				new Response(
+					JSON.stringify({
+						protocolVersion: 1,
+						schemaVersion: 1,
+						bridgeId: "br_r15_b7",
+						masterEpoch: 1,
+						stateRev: 9,
+						unchanged: false,
+						data: {
+							settings: {
+								personaSync: {
+									agentName: "Bridge-Stale",
+									personaUpdatedAt: Date.now() + 60_000,
+								},
+							},
+						},
+						updatedAt: "2026-12-30T02:00:00Z",
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				),
+			);
+
+			const result = await pullPromise;
+			expect(result).toEqual({ applied: false, config: null });
+			expect(loadConfig()?.agentName).toBe("OPFS-Live");
+		} finally {
+			webFsMod.setLocalBridgeWebFs(null);
+			setWebAssetsModeForTests(null);
+			delete (globalThis as { __r15B7Fetch?: typeof fetch }).__r15B7Fetch;
+		}
+	});
 });

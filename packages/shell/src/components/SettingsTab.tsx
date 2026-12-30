@@ -17,6 +17,7 @@ import { VisionModelSettingsSlot } from "./VisionModelSettingsSlot";
 import {
 	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
+	getLocalBridgeTokenGeneration,
 	loadLocalBridgeConfig,
 	onLocalBridgeTokenCleared,
 	onLocalBridgeTokenSet,
@@ -3788,7 +3789,6 @@ export function SettingsTab() {
 	): Promise<number | null> {
 		if (!mountedRef.current) return null;
 		Logger.debug("SettingsTab", "fetchLabBalance called", {
-			keyPrefix: key.slice(0, 8),
 			keyLength: key.length,
 		});
 		setLabBalanceLoading(true);
@@ -6218,6 +6218,10 @@ export function SettingsTab() {
 		// Capture the selected ADK before the first await. Every persisted secret
 		// and live update below must belong to this Apply operation's workspace.
 		const applyAdkPath = getAdkPath();
+		const applyBridgeCfg = loadLocalBridgeConfig();
+		const applyBridgeTargetKey = getLocalBridgeTargetKey(applyBridgeCfg);
+		const applyBridgeTokenGen = getLocalBridgeTokenGeneration();
+		const applyBridgeToken = getLocalBridgeToken(applyBridgeTargetKey);
 		// Keep previous key when input is empty (password field UX).
 		const resolvedApiKey = apiKey.trim() || existing?.apiKey || "";
 		const isNextainProvider = provider === "nextain";
@@ -6468,8 +6472,18 @@ export function SettingsTab() {
 				newConfig as unknown as Record<string, unknown>,
 				applyAdkPath,
 			);
-			if (personaChanged && getScopedLocalBridgeToken()) {
-				void pushMasterPersonaSettings(newConfig);
+			const bridgeOwnershipStillCurrent =
+				Boolean(applyBridgeToken) &&
+				getAdkPath() === applyAdkPath &&
+				getLocalBridgeTargetKey(loadLocalBridgeConfig()) ===
+					applyBridgeTargetKey &&
+				getLocalBridgeTokenGeneration() === applyBridgeTokenGen &&
+				getLocalBridgeToken(applyBridgeTargetKey) === applyBridgeToken;
+			if (personaChanged && bridgeOwnershipStillCurrent) {
+				void pushMasterPersonaSettings(newConfig, {
+					bridgeConfig: applyBridgeCfg,
+					token: applyBridgeToken,
+				});
 			}
 		} catch (saveError) {
 			setError(

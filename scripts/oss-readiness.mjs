@@ -76,7 +76,7 @@ const SECRET_RULES = [
 const PATH_RULES = [
   ["unix-home", /(?<![A-Za-z0-9_.-])\/(?:var\/)?home\/([A-Za-z][A-Za-z0-9_-]{1,})(?:\/|(?=["'`\s,)\]}]|$))/g],
   ["macos-home", /(?<![A-Za-z0-9_.:-])\/Users\/([A-Za-z][A-Za-z0-9_-]{1,})(?:\/|(?=["'`\s,)\]}]|$))/g],
-  ["windows-home", /[A-Za-z]:(?:\\\\|\\|\/)Users(?:\\\\|\\|\/)(?!Public\b|Default\b)([A-Za-z][A-Za-z0-9_ -]{1,})/g],
+  ["windows-home", /[A-Za-z]:(?:\\\\|\\|\/)Users(?:\\\\|\\|\/)(?!Public\b|Default\b)([A-Za-z0-9][A-Za-z0-9_ -]{1,})/g],
 ];
 const LEAK_RULES = [
   ["cloud-run-url", /\bhttps?:\/\/[^\s"'`<>]*\.run\.app\b/gi],

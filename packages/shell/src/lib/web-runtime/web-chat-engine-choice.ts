@@ -289,10 +289,7 @@ async function hydrateStoredLocalBridge(
 							baseUrl: result.baseUrl,
 						});
 						const liveToken = getLocalBridgeToken(committedTargetKey);
-						if (
-							myEpoch !== installEpoch ||
-							(liveToken !== null && liveToken !== result.token)
-						) {
+						if (myEpoch !== installEpoch || liveToken !== result.token) {
 							return { ok: false };
 						}
 					}

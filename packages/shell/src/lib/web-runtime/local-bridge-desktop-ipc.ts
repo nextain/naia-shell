@@ -61,6 +61,7 @@ export interface DesktopBridgeIpcDeps {
 	relayUrl?: string;
 	signal?: AbortSignal;
 	shouldCommit?: () => boolean;
+	preserveDifferentLiveSession?: boolean;
 }
 
 export type AutoStartAndPairResult =
@@ -406,6 +407,22 @@ export async function autoStartAndPairDesktopBridge(
 			message: "aborted",
 		};
 	}
+	const hasActiveRelaySession = (): boolean => {
+		if (!deps?.preserveDifferentLiveSession) return false;
+		const liveCfg = loadLocalBridgeConfig();
+		return (
+			liveCfg.transportMode === "relay" &&
+			getLocalBridgeToken(getLocalBridgeTargetKey(liveCfg)) !== null
+		);
+	};
+	if (hasActiveRelaySession()) {
+		return {
+			ok: false,
+			externalLoopbackRequired: false,
+			message: "external_session_active",
+		};
+	}
+
 	const resolvePersistToken = (): boolean =>
 		deps?.getPersistToken
 			? deps.getPersistToken()
@@ -497,17 +514,6 @@ export async function autoStartAndPairDesktopBridge(
 		if (!existingToken || !canReuseExistingToken) {
 			return null;
 		}
-		const effectivePersistToken = resolvePersistToken();
-		if (storedTokenTarget === null) {
-			setLocalBridgeToken(existingToken, effectivePersistToken, httpTargetKey);
-		}
-		const commitCfg: LocalBridgeConfig = {
-			...loadLocalBridgeConfig(),
-			transportMode: "http",
-			baseUrl,
-			persistToken: effectivePersistToken,
-			...(activeSnapshot.bridgeId ? { bridgeId: activeSnapshot.bridgeId } : {}),
-		};
 		if (isAborted()) {
 			return {
 				ok: false,
@@ -515,8 +521,59 @@ export async function autoStartAndPairDesktopBridge(
 				message: "aborted",
 			};
 		}
+		const effectivePersistToken = resolvePersistToken();
+		if (storedTokenTarget === null) {
+			const stored = setLocalBridgeToken(
+				existingToken,
+				effectivePersistToken,
+				httpTargetKey,
+			);
+			if (!stored) {
+				return {
+					ok: false,
+					externalLoopbackRequired: false,
+					message: "Failed to store bridge credential in browser storage",
+				};
+			}
+		}
+		const reusedTokenGen = getLocalBridgeTokenGeneration();
+		const canCommitPostReuse = (checkTarget = false): boolean =>
+			!deps?.signal?.aborted &&
+			getLocalBridgeTokenGeneration() === reusedTokenGen &&
+			getLocalBridgeToken(httpTargetKey) === existingToken &&
+			(!checkTarget ||
+				getLocalBridgeTargetKey(loadLocalBridgeConfig()) === httpTargetKey) &&
+			(storedTokenTarget === null || !isAborted());
+		const commitCfg: LocalBridgeConfig = {
+			...loadLocalBridgeConfig(),
+			transportMode: "http",
+			baseUrl,
+			persistToken: effectivePersistToken,
+			...(activeSnapshot.bridgeId ? { bridgeId: activeSnapshot.bridgeId } : {}),
+		};
+		if (!canCommitPostReuse(false)) {
+			return {
+				ok: false,
+				externalLoopbackRequired: false,
+				message: "aborted",
+			};
+		}
 		saveLocalBridgeConfig(commitCfg);
+		if (!canCommitPostReuse(true)) {
+			return {
+				ok: false,
+				externalLoopbackRequired: false,
+				message: "aborted",
+			};
+		}
 		await persistDesktopHttpConfigBestEffort(commitCfg);
+		if (!canCommitPostReuse(true)) {
+			return {
+				ok: false,
+				externalLoopbackRequired: false,
+				message: "aborted",
+			};
+		}
 		return {
 			ok: true,
 			baseUrl,
@@ -639,12 +696,14 @@ export async function autoStartAndPairDesktopBridge(
 		};
 		const commitTargetKey = getLocalBridgeTargetKey(commitCfg);
 		const pairedToken = getLocalBridgeToken(commitTargetKey);
-		const canCommitPostPair = (): boolean =>
+		const canCommitPostPair = (checkTarget = false): boolean =>
 			!deps?.signal?.aborted &&
 			Boolean(pairedToken) &&
 			getLocalBridgeTokenGeneration() === pairedTokenGen &&
-			getLocalBridgeToken(commitTargetKey) === pairedToken;
-		if (!canCommitPostPair()) {
+			getLocalBridgeToken(commitTargetKey) === pairedToken &&
+			(!checkTarget ||
+				getLocalBridgeTargetKey(loadLocalBridgeConfig()) === commitTargetKey);
+		if (!canCommitPostPair(false)) {
 			return {
 				ok: false,
 				externalLoopbackRequired: false,
@@ -652,7 +711,7 @@ export async function autoStartAndPairDesktopBridge(
 			};
 		}
 		saveLocalBridgeConfig(commitCfg);
-		if (!canCommitPostPair()) {
+		if (!canCommitPostPair(true)) {
 			return {
 				ok: false,
 				externalLoopbackRequired: false,
@@ -660,7 +719,7 @@ export async function autoStartAndPairDesktopBridge(
 			};
 		}
 		await persistDesktopHttpConfigBestEffort(commitCfg);
-		if (!canCommitPostPair()) {
+		if (!canCommitPostPair(true)) {
 			return {
 				ok: false,
 				externalLoopbackRequired: false,
@@ -674,6 +733,21 @@ export async function autoStartAndPairDesktopBridge(
 			snapshot: freshSnapshot,
 		};
 	};
+
+	if (isAborted()) {
+		return {
+			ok: false,
+			externalLoopbackRequired: false,
+			message: "aborted",
+		};
+	}
+	if (hasActiveRelaySession()) {
+		return {
+			ok: false,
+			externalLoopbackRequired: false,
+			message: "external_session_active",
+		};
+	}
 
 	let snapshot: DesktopSidecarSnapshot;
 	try {
@@ -731,6 +805,19 @@ export async function autoStartAndPairDesktopBridge(
 	};
 	const httpTargetKey = getLocalBridgeTargetKey(httpCfg);
 
+	if (deps?.preserveDifferentLiveSession) {
+		const liveCfg = loadLocalBridgeConfig();
+		const liveTargetKey = getLocalBridgeTargetKey(liveCfg);
+		const liveToken = getLocalBridgeToken(liveTargetKey);
+		if (liveToken !== null && liveTargetKey !== httpTargetKey) {
+			return {
+				ok: false,
+				externalLoopbackRequired: false,
+				message: "external_session_active",
+			};
+		}
+	}
+
 	if (snapshot.pairingCode) {
 		const pairRes = await pairLocalBridge(baseUrl, snapshot.pairingCode, {
 			persistToken: resolvePersistToken(),
@@ -774,12 +861,14 @@ export async function autoStartAndPairDesktopBridge(
 		};
 		const commitTargetKey = getLocalBridgeTargetKey(commitCfg);
 		const pairedToken = getLocalBridgeToken(commitTargetKey);
-		const canCommitPostPair = (): boolean =>
+		const canCommitPostPair = (checkTarget = false): boolean =>
 			!deps?.signal?.aborted &&
 			Boolean(pairedToken) &&
 			getLocalBridgeTokenGeneration() === pairedTokenGen &&
-			getLocalBridgeToken(commitTargetKey) === pairedToken;
-		if (!canCommitPostPair()) {
+			getLocalBridgeToken(commitTargetKey) === pairedToken &&
+			(!checkTarget ||
+				getLocalBridgeTargetKey(loadLocalBridgeConfig()) === commitTargetKey);
+		if (!canCommitPostPair(false)) {
 			return {
 				ok: false,
 				externalLoopbackRequired: false,
@@ -787,7 +876,7 @@ export async function autoStartAndPairDesktopBridge(
 			};
 		}
 		saveLocalBridgeConfig(commitCfg);
-		if (!canCommitPostPair()) {
+		if (!canCommitPostPair(true)) {
 			return {
 				ok: false,
 				externalLoopbackRequired: false,
@@ -795,7 +884,7 @@ export async function autoStartAndPairDesktopBridge(
 			};
 		}
 		await persistDesktopHttpConfigBestEffort(commitCfg);
-		if (!canCommitPostPair()) {
+		if (!canCommitPostPair(true)) {
 			return {
 				ok: false,
 				externalLoopbackRequired: false,

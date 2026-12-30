@@ -1108,4 +1108,205 @@ describe("MasterBridgeSyncClient", () => {
 		expect(new MasterStateLocalCache().read("br_r14_b6")?.masterEpoch).toBe(2);
 		expect(new MasterStateLocalCache().read("br_r14_b6")?.stateRev).toBe(1);
 	});
+
+	it("R15 B6: forceFull omits sinceRev and cross-epoch transition never inherits stale epoch-1 domains", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		const bridgeId = "br_r15_b6_epoch";
+		const cfg = {
+			baseUrl: "http://127.0.0.1:41971",
+			adapter: "claude" as const,
+			model: "claude-sonnet-4",
+			persistToken: true,
+			transportMode: "http" as const,
+			bridgeId,
+		};
+		saveLocalBridgeConfig(cfg);
+		setLocalBridgeToken("tok_r15_b6", true, getLocalBridgeTargetKey(cfg));
+
+		// Seed local cache with old epoch 1 / rev 20 containing stale personaSync
+		const cache = new MasterStateLocalCache();
+		cache.write({
+			bridgeId,
+			masterEpoch: 1,
+			stateRev: 20,
+			domains: {
+				settings: {
+					personaSync: {
+						agentName: "Stale-Epoch1-Persona",
+						personaUpdatedAt: 1000,
+					},
+				},
+			},
+			updatedAt: "2026-12-30T00:00:00Z",
+			cachedAt: "2026-12-30T00:00:00Z",
+		});
+
+		// Simulate real MasterStateStore at fresh empty epoch 2, stateRev 0 (sinceRev >= stateRev -> unchanged: true)
+		let storeEpoch = 2;
+		let storeRev = 0;
+		let storeSettings: Record<string, unknown> | undefined;
+		const snapshotUrls: string[] = [];
+		const patchedPayloads: unknown[] = [];
+
+		const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const urlStr = String(input);
+			const url = new URL(urlStr);
+			if (url.pathname === "/v1/master-state/snapshot") {
+				snapshotUrls.push(urlStr);
+				const sinceRevParam = url.searchParams.get("sinceRev");
+				const sinceRev = sinceRevParam !== null ? Number(sinceRevParam) : null;
+				const unchanged = sinceRev !== null && sinceRev >= storeRev;
+				return new Response(
+					JSON.stringify({
+						protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+						schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+						bridgeId,
+						masterEpoch: storeEpoch,
+						stateRev: storeRev,
+						unchanged,
+						data: unchanged
+							? {}
+							: storeSettings !== undefined
+								? { settings: storeSettings }
+								: {},
+						updatedAt: "2026-12-30T01:00:00Z",
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			if (url.pathname === "/v1/master-state/patch") {
+				const body = JSON.parse(String(init?.body ?? "{}")) as {
+					payload?: Record<string, unknown>;
+				};
+				patchedPayloads.push(body.payload);
+				storeRev += 1;
+				storeSettings = body.payload;
+				return new Response(
+					JSON.stringify({
+						ok: true,
+						bridgeId,
+						masterEpoch: storeEpoch,
+						stateRev: storeRev,
+						updatedAt: "2026-12-30T01:00:01Z",
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			return new Response(JSON.stringify({ ok: true }), { status: 200 });
+		});
+
+		const pushed = await pushMasterBrainRouting(cfg, {
+			fetchImpl: fetchImpl as unknown as typeof fetch,
+		});
+		expect(pushed).toBe(true);
+		expect(snapshotUrls).toHaveLength(1);
+		expect(new URL(snapshotUrls[0]).searchParams.has("sinceRev")).toBe(false);
+		expect(patchedPayloads).toHaveLength(1);
+		expect(patchedPayloads[0]).toMatchObject({
+			bridgeAdapter: "claude",
+			bridgeModel: "claude-sonnet-4",
+		});
+		expect(patchedPayloads[0]).not.toHaveProperty("personaSync");
+
+		// Now test incremental pullSnapshot(["settings"]) crossing epoch 1/rev 20 -> empty epoch 2/rev 0
+		storeRev = 0;
+		storeSettings = undefined;
+		snapshotUrls.length = 0;
+		cache.write({
+			bridgeId,
+			masterEpoch: 1,
+			stateRev: 20,
+			domains: {
+				settings: {
+					personaSync: {
+						agentName: "Stale-Epoch1-Again",
+						personaUpdatedAt: 1000,
+					},
+				},
+			},
+			updatedAt: "2026-12-30T00:00:00Z",
+			cachedAt: "2026-12-30T00:00:00Z",
+		});
+
+		const client = new MasterBridgeSyncClient({
+			transport: createLocalBridgeMasterSyncTransport({
+				config: cfg,
+				token: "tok_r15_b6",
+				fetchImpl: fetchImpl as unknown as typeof fetch,
+			}),
+			bridgeId,
+			deviceId: "dev-r15-b6",
+			cache,
+		});
+
+		const snap = await client.pullSnapshot(["settings"]);
+		// First request sent sinceRev=20 -> got unchanged:true across epoch 1->2 -> auto-refetched without sinceRev
+		expect(snapshotUrls).toHaveLength(2);
+		expect(new URL(snapshotUrls[0]).searchParams.get("sinceRev")).toBe("20");
+		expect(new URL(snapshotUrls[1]).searchParams.has("sinceRev")).toBe(false);
+		expect(snap.status).toBe("synced");
+		expect(snap.masterEpoch).toBe(2);
+		expect(snap.stateRev).toBe(0);
+		expect(snap.domains.settings).toBeUndefined();
+		expect(cache.read(bridgeId)?.domains.settings).toBeUndefined();
+	});
+
+	it("R15 NB#1: delayed failed pull returns latest cached rev 5 (not stale rev 2 from request start)", async () => {
+		const bridgeId = "br_r15_nb1_offline";
+		const cache = new MasterStateLocalCache();
+		cache.clear(bridgeId);
+		cache.write({
+			bridgeId,
+			masterEpoch: 1,
+			stateRev: 2,
+			domains: { settings: { version: "rev-2" } },
+			updatedAt: "2026-12-30T00:02:00Z",
+			cachedAt: "2026-12-30T00:02:00Z",
+		});
+
+		let rejectSlowPull!: (err: Error) => void;
+		let callCount = 0;
+		const transport: MasterBridgeRpcTransport = {
+			request: vi.fn(async (): Promise<MasterBridgeRpcResponse> => {
+				callCount += 1;
+				if (callCount === 1) {
+					return new Promise<MasterBridgeRpcResponse>((_res, rej) => {
+						rejectSlowPull = rej;
+					});
+				}
+				return {
+					status: 200,
+					body: {
+						protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+						schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+						bridgeId,
+						masterEpoch: 1,
+						stateRev: 5,
+						unchanged: false,
+						data: { settings: { version: "rev-5" } },
+						updatedAt: "2026-12-30T00:05:00Z",
+					},
+				};
+			}),
+		};
+
+		const client = new MasterBridgeSyncClient({
+			transport,
+			bridgeId,
+			deviceId: "dev-nb1",
+			cache,
+		});
+
+		const slowPull = client.pullSnapshot(["settings"]);
+		const fastPull = await client.pullSnapshot(["settings"]);
+		expect(fastPull.status).toBe("synced");
+		expect(fastPull.stateRev).toBe(5);
+
+		rejectSlowPull(new Error("network offline"));
+		const offlineResult = await slowPull;
+		expect(offlineResult.status).toBe("offline_cached");
+		expect(offlineResult.stateRev).toBe(5);
+		expect(offlineResult.domains.settings).toEqual({ version: "rev-5" });
+	});
 });

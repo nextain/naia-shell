@@ -216,6 +216,12 @@ describe("scripts/oss-readiness.mjs", () => {
         expectPattern: /\[windows-home\]/,
       },
       {
+        name: "numeric-leading Windows username path",
+        file: "src/app.ts",
+        content: `export const p = ${JSON.stringify(["C:", "Users", "2070", "Documents"].join("\\"))};\n`,
+        expectPattern: /\[windows-home\]/,
+      },
+      {
         name: "forward-slash Windows tester home path in non-test JSON file",
         file: ".agents/context/status.json",
         content: `{"path": "${["C:", "Users", "tester", "AppData", "Local"].join("/")}"}\n`,

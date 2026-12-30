@@ -56,6 +56,7 @@ import {
 	getLocalBridgeToken,
 	getLocalBridgeTokenTargetKey,
 	loadLocalBridgeConfig,
+	migrateLocalBridgeTokenStorage,
 	pairLocalBridge,
 	probeLocalBridge,
 	resetLocalBridgeRelayTransport,
@@ -10227,6 +10228,189 @@ describe("LocalBridgeSettingsSection", () => {
 				).toContain(t("localBridge.brainStatusUnconnected"));
 			} finally {
 				setItemSpy.mockRestore();
+			}
+		});
+
+		it("R15 B1: two-tab opt-out clears localStorage token & target key while keeping sessionStorage token", async () => {
+			localStorage.clear();
+			sessionStorage.clear();
+			const cfg = {
+				baseUrl: "http://127.0.0.1:41961",
+				adapter: "agy" as const,
+				persistToken: true,
+				transportMode: "http" as const,
+			};
+			saveLocalBridgeConfig(cfg);
+			const targetKey = getLocalBridgeTargetKey(cfg);
+			// Simulate two-tab state: BOTH sessionStorage and localStorage hold tokens
+			sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok_tab_session_active");
+			sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY, targetKey);
+			localStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok_tab_local_stale");
+			localStorage.setItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY, targetKey);
+
+			const fetchImpl = vi.fn(async () =>
+				jsonResponse({ ok: true, adapters: [] }),
+			);
+			const onBridgeDeactivated = vi.fn();
+
+			render(
+				<LocalBridgeSettingsSection
+					viewMode="full"
+					onBridgeDeactivated={onBridgeDeactivated}
+					fetchImpl={fetchImpl as unknown as typeof fetch}
+				/>,
+			);
+
+			const checkbox = (await screen.findByTestId(
+				"local-bridge-persist-token",
+			)) as HTMLInputElement;
+			expect(checkbox.checked).toBe(true);
+
+			fireEvent.click(checkbox);
+			await waitFor(() => {
+				expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+				expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)).toBeNull();
+			});
+			expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
+				"tok_tab_session_active",
+			);
+			expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)).toBe(
+				targetKey,
+			);
+			expect(loadLocalBridgeConfig().persistToken).toBe(false);
+			expect(onBridgeDeactivated).not.toHaveBeenCalled();
+		});
+
+		it("R15 B1 + NB#2: failed localStorage.removeItem on opt-out returns false and performs full session invalidation", async () => {
+			localStorage.clear();
+			sessionStorage.clear();
+			const cfg = {
+				baseUrl: "http://127.0.0.1:41962",
+				adapter: "agy" as const,
+				persistToken: true,
+				transportMode: "http" as const,
+			};
+			saveLocalBridgeConfig(cfg);
+			const targetKey = getLocalBridgeTargetKey(cfg);
+			setLocalBridgeToken("tok_optout_remove_fail", true, targetKey);
+
+			const fetchImpl = vi.fn(async () =>
+				jsonResponse({ ok: true, adapters: [] }),
+			);
+			const onBridgeDeactivated = vi.fn();
+
+			render(
+				<LocalBridgeSettingsSection
+					viewMode="full"
+					onBridgeDeactivated={onBridgeDeactivated}
+					fetchImpl={fetchImpl as unknown as typeof fetch}
+				/>,
+			);
+
+			const checkbox = (await screen.findByTestId(
+				"local-bridge-persist-token",
+			)) as HTMLInputElement;
+			expect(checkbox.checked).toBe(true);
+			await waitFor(() => {
+				expect(screen.getByTestId("local-bridge-revoke-btn")).toBeDefined();
+			});
+
+			const origRemoveItem = Storage.prototype.removeItem;
+			const removeItemSpy = vi
+				.spyOn(Storage.prototype, "removeItem")
+				.mockImplementation(function (this: Storage, key: string) {
+					if (this === localStorage && key === LOCAL_BRIDGE_TOKEN_KEY) {
+						throw new DOMException("SecurityError", "SecurityError");
+					}
+					return origRemoveItem.call(this, key);
+				});
+
+			try {
+				expect(migrateLocalBridgeTokenStorage(false)).toBe(false);
+				// Ensure destination rollback cleaned up sessionStorage on failed migration
+				expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+
+				fireEvent.click(checkbox);
+				await waitFor(() => {
+					expect(onBridgeDeactivated).toHaveBeenCalledTimes(1);
+				});
+				expect(loadLocalBridgeConfig().persistToken).toBe(false);
+				const enableToggle = screen.getByTestId(
+					"local-bridge-enable-toggle",
+				) as HTMLInputElement;
+				expect(enableToggle.checked).toBe(false);
+				const pairStatusText =
+					screen.getByTestId("local-bridge-pair-status").textContent ?? "";
+				expect(pairStatusText).toContain(t("localBridge.persistOptOutFailed"));
+			} finally {
+				removeItemSpy.mockRestore();
+			}
+		});
+
+		it("R15 B1 + NB#2: throwing sessionStorage getter (SecurityError) on opt-out fails closed without throwing", async () => {
+			localStorage.clear();
+			sessionStorage.clear();
+			const cfg = {
+				baseUrl: "http://127.0.0.1:41963",
+				adapter: "agy" as const,
+				persistToken: true,
+				transportMode: "http" as const,
+			};
+			saveLocalBridgeConfig(cfg);
+			const targetKey = getLocalBridgeTargetKey(cfg);
+			setLocalBridgeToken("tok_optout_sec_err", true, targetKey);
+
+			const fetchImpl = vi.fn(async () =>
+				jsonResponse({ ok: true, adapters: [] }),
+			);
+			const onBridgeDeactivated = vi.fn();
+
+			render(
+				<LocalBridgeSettingsSection
+					viewMode="full"
+					onBridgeDeactivated={onBridgeDeactivated}
+					fetchImpl={fetchImpl as unknown as typeof fetch}
+				/>,
+			);
+
+			const checkbox = (await screen.findByTestId(
+				"local-bridge-persist-token",
+			)) as HTMLInputElement;
+			await waitFor(() => {
+				expect(screen.getByTestId("local-bridge-revoke-btn")).toBeDefined();
+			});
+
+			const origDesc = Object.getOwnPropertyDescriptor(
+				window,
+				"sessionStorage",
+			);
+			Object.defineProperty(window, "sessionStorage", {
+				configurable: true,
+				get() {
+					throw new DOMException("Access denied", "SecurityError");
+				},
+			});
+
+			try {
+				expect(() => migrateLocalBridgeTokenStorage(false)).not.toThrow();
+				expect(migrateLocalBridgeTokenStorage(false)).toBe(false);
+
+				fireEvent.click(checkbox);
+				await waitFor(() => {
+					expect(onBridgeDeactivated).toHaveBeenCalledTimes(1);
+				});
+				expect(loadLocalBridgeConfig().persistToken).toBe(false);
+				const enableToggle = screen.getByTestId(
+					"local-bridge-enable-toggle",
+				) as HTMLInputElement;
+				expect(enableToggle.checked).toBe(false);
+				expect(
+					screen.getByTestId("local-bridge-pair-status").textContent ?? "",
+				).toContain(t("localBridge.persistOptOutFailed"));
+			} finally {
+				if (origDesc) {
+					Object.defineProperty(window, "sessionStorage", origDesc);
+				}
 			}
 		});
 	});

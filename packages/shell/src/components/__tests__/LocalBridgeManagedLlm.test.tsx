@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "../../lib/i18n";
 import { LocalBridgeSettingsSection } from "../LocalBridgeSettingsSection";
 import {
 	fetchLocalBridgeModels,
@@ -1924,5 +1925,53 @@ describe("LocalBridgeSettingsSection Managed Local LLM & Zero-Friction UX", () =
 		fireEvent.keyDown(tier8, { key: "Home" });
 		expect(tier16.getAttribute("aria-selected")).toBe("true");
 		expect(document.activeElement).toBe(tier16);
+
+		// R15 NB#3 + Nit#2: Both mode tabpanels stay mounted with hidden on inactive,
+		// aria-controls resolves for BOTH active and inactive tabs, both tablists have
+		// accessible aria-label, and mode + tier tabs expose data-track-id.
+		const modeTablist = screen.getByTestId("local-bridge-mode-tabs");
+		expect(modeTablist.getAttribute("aria-label")).toBe(
+			t("localBridge.modeTabsLabel"),
+		);
+		expect(managedTab.getAttribute("data-track-id")).toBe(
+			"settings.local-bridge.mode-managed-tab",
+		);
+		expect(cliTab.getAttribute("data-track-id")).toBe(
+			"settings.local-bridge.mode-cli-tab",
+		);
+		const managedPanelEl = document.getElementById(
+			managedTab.getAttribute("aria-controls") ?? "",
+		);
+		const cliPanelEl = document.getElementById(
+			cliTab.getAttribute("aria-controls") ?? "",
+		);
+		expect(managedPanelEl).not.toBeNull();
+		expect(cliPanelEl).not.toBeNull();
+		expect(managedPanelEl?.getAttribute("role")).toBe("tabpanel");
+		expect(cliPanelEl?.getAttribute("role")).toBe("tabpanel");
+		expect(managedPanelEl?.hasAttribute("hidden")).toBe(false);
+		expect(cliPanelEl?.hasAttribute("hidden")).toBe(true);
+
+		fireEvent.click(cliTab);
+		expect(managedPanelEl?.hasAttribute("hidden")).toBe(true);
+		expect(cliPanelEl?.hasAttribute("hidden")).toBe(false);
+
+		fireEvent.click(managedTab);
+		expect(managedPanelEl?.hasAttribute("hidden")).toBe(false);
+		expect(cliPanelEl?.hasAttribute("hidden")).toBe(true);
+
+		const tierTablist = tier16.closest('[role="tablist"]');
+		expect(tierTablist?.getAttribute("aria-label")).toBe(
+			t("localBridge.managedTierTabsLabel"),
+		);
+		expect(tier24.getAttribute("data-track-id")).toBe(
+			"settings.local-bridge.managed-tier-24gb_plus",
+		);
+		expect(tier16.getAttribute("data-track-id")).toBe(
+			"settings.local-bridge.managed-tier-12_16gb",
+		);
+		expect(tier8.getAttribute("data-track-id")).toBe(
+			"settings.local-bridge.managed-tier-8gb_fallback",
+		);
 	});
 });
