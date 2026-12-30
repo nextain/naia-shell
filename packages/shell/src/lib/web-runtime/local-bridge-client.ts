@@ -695,6 +695,7 @@ export interface PairResult {
 
 export const LOCAL_BRIDGE_CONFIG_KEY = "naia-local-bridge-config";
 export const LOCAL_BRIDGE_TOKEN_KEY = "naia-local-bridge-token";
+export const LOCAL_BRIDGE_TOKEN_TARGET_KEY = "naia-local-bridge-token-target";
 
 const tokenClearedListeners = new Set<() => void>();
 const tokenSetListeners = new Set<() => void>();
@@ -857,6 +858,37 @@ export function saveLocalBridgeConfig(config: LocalBridgeConfig): void {
 	}
 }
 
+function readStoredLocalBridgeTokenEntry(): {
+	token: string;
+	targetKey: string | null;
+} | null {
+	try {
+		if (typeof sessionStorage !== "undefined") {
+			const sessionTok = sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY);
+			if (sessionTok && sessionTok.trim().length > 0) {
+				const sessionTarget =
+					sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)?.trim() || null;
+				return { token: sessionTok.trim(), targetKey: sessionTarget };
+			}
+		}
+	} catch {
+		// ignore
+	}
+	try {
+		if (typeof localStorage !== "undefined") {
+			const persistedTok = localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY);
+			if (persistedTok && persistedTok.trim().length > 0) {
+				const persistedTarget =
+					localStorage.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)?.trim() || null;
+				return { token: persistedTok.trim(), targetKey: persistedTarget };
+			}
+		}
+	} catch {
+		// ignore
+	}
+	return null;
+}
+
 /**
  * Moves the active Bearer token between sessionStorage and localStorage when
  * the user toggles "keep connected". The source storage is only cleared after
@@ -864,15 +896,25 @@ export function saveLocalBridgeConfig(config: LocalBridgeConfig): void {
  * `tokenClearedListeners` are never fired here.
  */
 export function migrateLocalBridgeTokenStorage(persistToken: boolean): boolean {
-	const token = getLocalBridgeToken();
-	if (!token) return false;
+	const entry = readStoredLocalBridgeTokenEntry();
+	if (!entry) return false;
 	try {
 		if (persistToken) {
 			if (typeof localStorage === "undefined") return false;
-			localStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, token);
+			localStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, entry.token);
+			if (entry.targetKey) {
+				localStorage.setItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY, entry.targetKey);
+			} else {
+				localStorage.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
+			}
 		} else {
 			if (typeof sessionStorage === "undefined") return false;
-			sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, token);
+			sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, entry.token);
+			if (entry.targetKey) {
+				sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY, entry.targetKey);
+			} else {
+				sessionStorage.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
+			}
 		}
 	} catch {
 		return false;
@@ -881,9 +923,11 @@ export function migrateLocalBridgeTokenStorage(persistToken: boolean): boolean {
 		if (persistToken) {
 			if (typeof sessionStorage !== "undefined") {
 				sessionStorage.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
+				sessionStorage.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
 			}
 		} else if (typeof localStorage !== "undefined") {
 			localStorage.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
+			localStorage.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
 		}
 	} catch {
 		// Destination already holds the token; ignore source cleanup failure.
@@ -891,39 +935,64 @@ export function migrateLocalBridgeTokenStorage(persistToken: boolean): boolean {
 	return true;
 }
 
+export function getLocalBridgeTokenTargetKey(): string | null {
+	return readStoredLocalBridgeTokenEntry()?.targetKey ?? null;
+}
+
 /**
  * Bearer token storage: localStorage by default, sessionStorage only on
  * explicit opt-out (`persistToken: false`).
+ * When `expectedTargetKey` is passed and a stored target key exists and differs,
+ * returns `null` so a credential for Bridge A is never reused against Bridge B.
  */
-export function getLocalBridgeToken(): string | null {
+export function getLocalBridgeToken(expectedTargetKey?: string): string | null {
+	const entry = readStoredLocalBridgeTokenEntry();
+	if (!entry) return null;
+	if (
+		expectedTargetKey !== undefined &&
+		entry.targetKey !== null &&
+		entry.targetKey !== expectedTargetKey
+	) {
+		return null;
+	}
+	return entry.token;
+}
+
+export function setLocalBridgeToken(
+	token: string,
+	persistToken = true,
+	targetKey?: string,
+): void {
 	try {
 		if (typeof sessionStorage !== "undefined") {
-			const sessionTok = sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY);
-			if (sessionTok && sessionTok.trim().length > 0) return sessionTok.trim();
+			sessionStorage.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
+			sessionStorage.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
 		}
 	} catch {
 		// ignore
 	}
 	try {
 		if (typeof localStorage !== "undefined") {
-			const persistedTok = localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY);
-			if (persistedTok && persistedTok.trim().length > 0) return persistedTok.trim();
+			localStorage.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
+			localStorage.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
 		}
 	} catch {
 		// ignore
 	}
-	return null;
-}
-
-export function setLocalBridgeToken(token: string, persistToken = true): void {
-	clearLocalBridgeToken();
+	const normalizedTarget = targetKey?.trim() || undefined;
 	try {
 		if (persistToken) {
 			if (typeof localStorage !== "undefined") {
 				localStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, token);
+				if (normalizedTarget) {
+					localStorage.setItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY, normalizedTarget);
+				}
 			}
 		} else if (typeof sessionStorage !== "undefined") {
 			sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, token);
+			if (normalizedTarget) {
+				sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY, normalizedTarget);
+			}
 		}
 	} catch {
 		// ignore storage errors
@@ -1025,7 +1094,13 @@ function createRelayFetchAdapter(
 		const pathWithQuery = `${parsed.pathname}${parsed.search}`;
 		const method = (init?.method ?? "GET").toUpperCase();
 		const headersObj: Record<string, string> = {};
-		let authToken = opts?.token ?? getLocalBridgeToken() ?? undefined;
+		const relayTargetKey = getLocalBridgeTargetKey({
+			baseUrl: DEFAULT_CONFIG.baseUrl,
+			transportMode: "relay",
+			relayUrl,
+			bridgeId,
+		});
+		let authToken = opts?.token ?? getLocalBridgeToken(relayTargetKey) ?? undefined;
 		if (init?.headers) {
 			const h = new Headers(init.headers);
 			h.forEach((value, key) => {
@@ -1207,6 +1282,7 @@ export function clearLocalBridgeToken(): void {
 	try {
 		if (typeof sessionStorage !== "undefined") {
 			sessionStorage.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
+			sessionStorage.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
 		}
 	} catch {
 		// ignore
@@ -1214,6 +1290,7 @@ export function clearLocalBridgeToken(): void {
 	try {
 		if (typeof localStorage !== "undefined") {
 			localStorage.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
+			localStorage.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
 		}
 	} catch {
 		// ignore
@@ -1378,11 +1455,12 @@ export async function pairLocalBridge(
 					error: pairRes.ok ? "empty_token" : pairRes.errorCode,
 				};
 			}
-			setLocalBridgeToken(pairRes.token, persistToken);
-			setLastLocalBridgeHealth(
-				{ ok: true },
-				getLocalBridgeTargetKey({ ...effectiveCfg, baseUrl: root }),
-			);
+			const pairedTargetKey = getLocalBridgeTargetKey({
+				...effectiveCfg,
+				baseUrl: root,
+			});
+			setLocalBridgeToken(pairRes.token, persistToken, pairedTargetKey);
+			setLastLocalBridgeHealth({ ok: true }, pairedTargetKey);
 			transport.setBearerToken(pairRes.token);
 			return {
 				ok: true,
@@ -1432,11 +1510,12 @@ export async function pairLocalBridge(
 				error: data.message ?? data.error ?? `HTTP ${res.status}`,
 			};
 		}
-		setLocalBridgeToken(data.token, persistToken);
-		setLastLocalBridgeHealth(
-			{ ok: true },
-			getLocalBridgeTargetKey({ ...effectiveCfg, baseUrl: root }),
-		);
+		const pairedTargetKey = getLocalBridgeTargetKey({
+			...effectiveCfg,
+			baseUrl: root,
+		});
+		setLocalBridgeToken(data.token, persistToken, pairedTargetKey);
+		setLastLocalBridgeHealth({ ok: true }, pairedTargetKey);
 		return {
 			ok: true,
 			tokenId: data.tokenId,
@@ -1489,10 +1568,6 @@ export async function bindLocalBridgeAccount(options: {
 	if (!accountToken) {
 		return { ok: false, error: "missing_account_token" };
 	}
-	const activeToken = options.token ?? getLocalBridgeToken();
-	if (!activeToken) {
-		return { ok: false, error: "not_paired" };
-	}
 	const cfg = loadLocalBridgeConfig();
 	const effectiveCfg: LocalBridgeConfig = {
 		...cfg,
@@ -1502,6 +1577,11 @@ export async function bindLocalBridgeAccount(options: {
 		...(options.bridgeId !== undefined ? { bridgeId: options.bridgeId } : {}),
 	};
 	const root = normalizeBaseUrl(effectiveCfg.baseUrl);
+	const targetKey = getLocalBridgeTargetKey({ ...effectiveCfg, baseUrl: root });
+	const activeToken = options.token ?? getLocalBridgeToken(targetKey);
+	if (!activeToken) {
+		return { ok: false, error: "not_paired" };
+	}
 	const fetchImpl = options.fetchImpl ?? fetch;
 	try {
 		const effectiveFetch = resolveBridgeFetch(fetchImpl, {
@@ -1632,12 +1712,10 @@ export async function connectToAccountBridge(options: {
 			return { ok: false, error: "aborted" };
 		}
 		saveLocalBridgeConfig(nextCfg);
-		setLocalBridgeToken(pairRes.token, persistToken);
+		const pairedTargetKey = getLocalBridgeTargetKey(nextCfg);
+		setLocalBridgeToken(pairRes.token, persistToken, pairedTargetKey);
 		transport.setBearerToken(pairRes.token);
-		setLastLocalBridgeHealth(
-			{ ok: true },
-			getLocalBridgeTargetKey(nextCfg),
-		);
+		setLastLocalBridgeHealth({ ok: true }, pairedTargetKey);
 		return {
 			ok: true,
 			expiresAt: pairRes.expiresAt,
@@ -1710,11 +1788,14 @@ export async function fetchLocalBridgeAdapters(
 	ok: boolean;
 	adapters: LocalBridgeAdapterInfo[];
 	sshTargets?: string[];
+	status?: number;
+	unauthorized?: boolean;
 }> {
 	const cfg = loadLocalBridgeConfig();
 	const root = normalizeBaseUrl(baseUrl ?? cfg.baseUrl);
+	const targetKey = getLocalBridgeTargetKey({ ...cfg, baseUrl: root });
 	const activeToken =
-		options?.token !== undefined ? options.token : getLocalBridgeToken();
+		options?.token !== undefined ? options.token : getLocalBridgeToken(targetKey);
 	if (!activeToken) return { ok: false, adapters: [] };
 	const fetchFn = resolveBridgeFetch(options?.fetchImpl ?? fetch, {
 		config: cfg,
@@ -1730,7 +1811,14 @@ export async function fetchLocalBridgeAdapters(
 			},
 			signal: options?.signal,
 		});
-		if (!res.ok) return { ok: false, adapters: [] };
+		if (!res.ok) {
+			return {
+				ok: false,
+				adapters: [],
+				status: res.status,
+				unauthorized: res.status === 401 || res.status === 403,
+			};
+		}
 		const data = (await res.json()) as {
 			adapters?: Array<Partial<LocalBridgeAdapterInfo>>;
 			sshTargets?: unknown;
@@ -3657,10 +3745,11 @@ export async function fetchLocalBridgeHardware(
 	baseUrl?: string,
 	fetchImpl: typeof fetch = fetch,
 ): Promise<LocalBridgeHardwareInfo | null> {
-	const token = getLocalBridgeToken();
-	if (!token) return null;
 	const cfg = loadLocalBridgeConfig();
 	const root = normalizeBaseUrl(baseUrl ?? cfg.baseUrl);
+	const targetKey = getLocalBridgeTargetKey({ ...cfg, baseUrl: root });
+	const token = getLocalBridgeToken(targetKey);
+	if (!token) return null;
 	const effectiveFetch = resolveBridgeFetch(fetchImpl, { config: cfg, token });
 	try {
 		const res = await effectiveFetch(`${root}/v1/hardware`, {

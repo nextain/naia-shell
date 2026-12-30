@@ -264,6 +264,10 @@ export function startLiveConsole(deps: ConsoleDeps): LiveConsoleHandle {
     output.write("Fields: model, voiceEnabled, localVoiceBaseUrl, relayEnabled, relayUrl, workspaceAllow, requireApproval, allowExec, allowBrowser, allowAutoApprove, allowLanOpenAi, allowLanVoice, allowNonLoopbackBind, host, port, adaptersConfig. stateDir and --dev require restart.\n");
     const field = (await ask("Field (Enter to cancel): ")).trim(); if (!field) break;
     if (field === "model") { output.write("Use [m] to change the model.\n"); break; }
+    if ((field === "relayEnabled" || field === "relayUrl") && !deps.onRelayConfigChange) {
+     output.write("Relay reconfiguration requires restarting naia-bridge with updated launch flags or environment settings.\n");
+     break;
+    }
     const bools = ["voiceEnabled", "relayEnabled", "requireApproval", "allowExec", "allowBrowser", "allowAutoApprove", "allowLanOpenAi", "allowLanVoice", "allowNonLoopbackBind"];
     const strings = ["localVoiceBaseUrl", "relayUrl", "host", "adaptersConfig"];
     if (![...bools, ...strings, "workspaceAllow", "port"].includes(field)) { output.write("Unknown field.\n"); break; }
@@ -276,7 +280,7 @@ export function startLiveConsole(deps: ConsoleDeps): LiveConsoleHandle {
     if (parsed === true && ["allowNonLoopbackBind", "allowLanVoice", "allowLanOpenAi"].includes(field)) output.write("LAN access can widen exposure.\n");
     await apply(next); await save(); if (field === "adaptersConfig") output.write("Restart naia-bridge for this change to take effect.\n"); break;
    }
-   case "r": if (config.relayEnabled && deps.relayClient) deps.relayClient.reconnectNow(); else output.write("Relay disabled; configure it with [c].\n"); break;
+   case "r": if (config.relayEnabled && deps.relayClient) deps.relayClient.reconnectNow(); else if (!deps.onRelayConfigChange) output.write("Relay disabled; restart naia-bridge with relay enabled in your launch flags or environment to reconnect.\n"); else output.write("Relay disabled; configure it with [c].\n"); break;
    case "v": {
     const next = { ...config, voiceEnabled: !config.voiceEnabled, updatedAt: new Date().toISOString() }; await apply(next);
     const voice = await (deps.probeVoice ?? probeLocalVoiceEngine)({ voiceBaseUrl: next.localVoiceBaseUrl, allowLanVoice: next.allowLanVoice }); output.write(`Voice: ${next.voiceEnabled ? (voice.ttsReady ? "ready" : "down") : "off"}\n`); await save(); break;

@@ -744,6 +744,45 @@ export function MasterBridgeSyncPanel({
 		setLastSyncedAt(cached?.updatedAt || cached?.cachedAt || "");
 	}, [client]);
 
+	const prevSyncTargetRef = useRef<{
+		paired: boolean;
+		targetKey: string;
+	}>({
+		paired,
+		targetKey: [
+			bridgeConfig?.transportMode ?? "",
+			bridgeConfig?.relayUrl ?? "",
+			bridgeConfig?.bridgeId ?? "",
+			bridgeConfig?.baseUrl ?? "",
+		].join("|"),
+	});
+	useEffect(() => {
+		const nextTargetKey = [
+			bridgeConfig?.transportMode ?? "",
+			bridgeConfig?.relayUrl ?? "",
+			bridgeConfig?.bridgeId ?? "",
+			bridgeConfig?.baseUrl ?? "",
+		].join("|");
+		const prev = prevSyncTargetRef.current;
+		const targetChanged = prev.targetKey !== nextTargetKey;
+		const becameUnpaired = prev.paired && !paired;
+		prevSyncTargetRef.current = { paired, targetKey: nextTargetKey };
+		if (targetChanged || becameUnpaired) {
+			setDevices([]);
+			setDevicesLoaded(false);
+			setLastSyncedAt("");
+			setStateRev(null);
+			setErrorMessage(null);
+			setSyncStatus("idle");
+		}
+	}, [
+		paired,
+		bridgeConfig?.transportMode,
+		bridgeConfig?.relayUrl,
+		bridgeConfig?.bridgeId,
+		bridgeConfig?.baseUrl,
+	]);
+
 	const resolvedZeroConfigTarget = useMemo<ZeroConfigBridgeTarget | null>(() => {
 		if (!activeSnapshot) return null;
 		try {

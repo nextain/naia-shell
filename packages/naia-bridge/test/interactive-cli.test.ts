@@ -313,4 +313,50 @@ for term in ('xterm', 'dumb'):
    }
   }
  });
+ it("directs users to restart with relay flags/env on [r] and [c] -> relayEnabled when onRelayConfigChange is omitted (Nit #5)", async () => {
+  const input = tty();
+  const output = new PassThrough();
+  let text = "";
+  output.on("data", (chunk) => { text += chunk.toString(); });
+  const quit = vi.fn();
+  const ask = vi.fn().mockResolvedValueOnce("relayEnabled");
+  const handle = startLiveConsole({
+   stdin: input,
+   stdout: output,
+   env: { TERM: "dumb", NO_COLOR: "1" },
+   config: { ...(await consoleConfig()), relayEnabled: false, relayUrl: undefined },
+   configPath: "config.json",
+   stateDir: "state",
+   baseUrl: "http://127.0.0.1:3940",
+   version: "1",
+   updateRuntimeConfig: vi.fn(),
+   pairingStore: { generateCode: () => ({ code: "new-code", expiresAt: 0 }) },
+   pairingCode: "old-code",
+   connectUrl: "https://www.naia.land/app",
+   onQuit: quit,
+   ask,
+   detectGpus: async () => [],
+   discoverProviders: async () => [],
+   probeVoice: async () => ({ reachable: false, ttsReady: false, url: "" }),
+  });
+  try {
+   input.write("r\n");
+   await vi.waitFor(() =>
+    expect(text).toContain("Relay disabled; restart naia-bridge with relay enabled in your launch flags or environment to reconnect."),
+   );
+   expect(text).not.toContain("configure it with [c]");
+
+   input.write("c\n");
+   await vi.waitFor(() =>
+    expect(text).toContain("Relay reconfiguration requires restarting naia-bridge with updated launch flags or environment settings."),
+   );
+   expect(text).not.toContain("Action failed");
+
+   input.write("q\n");
+   await handle.done;
+   expect(quit).toHaveBeenCalledOnce();
+  } finally {
+   handle.dispose();
+  }
+ });
 });
