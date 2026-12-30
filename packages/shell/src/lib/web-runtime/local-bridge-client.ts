@@ -369,6 +369,24 @@ export function extractMasterBrainRouting(
 	};
 }
 
+export function applyMasterBrainRoutingToBridgeConfig(
+	cfg: LocalBridgeConfig,
+	routing: MasterBrainRouting,
+): LocalBridgeConfig {
+	if (!routing.bridgeAdapter) return cfg;
+	const nextModel =
+		routing.bridgeAdapter === "local-openai"
+			? (routing.bridgeLocalOpenAiModel ?? routing.bridgeModel)
+			: routing.bridgeModel;
+	return {
+		...cfg,
+		adapter: routing.bridgeAdapter,
+		model: nextModel,
+		reasoningEffort: routing.bridgeReasoningEffort,
+		endpoint: routing.bridgeEndpoint,
+	};
+}
+
 export interface MasterPersonaFields {
 	personality: string;
 	tone: string;
@@ -727,7 +745,7 @@ const DEFAULT_CONFIG: LocalBridgeConfig = {
 	persistToken: true,
 };
 
-function normalizeBaseUrl(raw: string): string {
+export function normalizeBaseUrl(raw: string): string {
 	return raw.trim().replace(/\/+$/, "") || DEFAULT_CONFIG.baseUrl;
 }
 
@@ -1282,7 +1300,7 @@ export function resetLocalBridgeRelayTransport(): void {
 	}
 }
 
-function isRelayModeConfig(
+export function isRelayModeConfig(
 	cfg: Pick<LocalBridgeConfig, "transportMode" | "relayUrl" | "bridgeId">,
 ): cfg is { transportMode: "relay"; relayUrl: string; bridgeId: string } {
 	return (
@@ -1292,6 +1310,55 @@ function isRelayModeConfig(
 		typeof cfg.bridgeId === "string" &&
 		cfg.bridgeId.trim().length > 0
 	);
+}
+
+function buildRelayTransportKey(
+	relayUrl: string,
+	bridgeId: string,
+	hasCustomFactory: boolean,
+): string {
+	return `${relayUrl.trim()}|${bridgeId.trim()}|${hasCustomFactory ? "custom" : "default"}`;
+}
+
+function adoptCachedRelayTransport(
+	key: string,
+	transport: WssRelayTransport,
+): void {
+	const prev = cachedRelayTransport;
+	cachedRelayTransport = transport;
+	cachedRelayKey = key;
+	if (prev && prev !== transport) {
+		try {
+			void Promise.resolve(prev.close()).catch(() => {});
+		} catch {
+			// ignore close error
+		}
+	}
+}
+
+function createIsolatedRelayTransport(
+	relayUrl: string,
+	bridgeId: string,
+	opts?: {
+		token?: string | null;
+		autoReconnect?: boolean;
+		webSocketFactory?: (url: string) => WebSocket;
+	},
+): WssRelayTransport {
+	const trimmedUrl = relayUrl.trim();
+	if (
+		getMobileBridgeTransportPolicy().requireRemoteRelay &&
+		!isRemoteWssRelayUrl(trimmedUrl)
+	) {
+		throw new MobileLoopbackBlockedError(trimmedUrl);
+	}
+	return new WssRelayTransport({
+		relayUrl: trimmedUrl,
+		bridgeId: bridgeId.trim(),
+		bearerToken: opts?.token ?? undefined,
+		autoReconnect: opts?.autoReconnect ?? false,
+		webSocketFactory: opts?.webSocketFactory,
+	});
 }
 
 async function getConnectedRelayTransport(
@@ -1310,8 +1377,16 @@ async function getConnectedRelayTransport(
 		throw new MobileLoopbackBlockedError(trimmedUrl);
 	}
 	const trimmedId = bridgeId.trim();
-	const key = `${trimmedUrl}|${trimmedId}|${opts?.webSocketFactory ? "custom" : "default"}`;
-	if (!cachedRelayTransport || cachedRelayKey !== key || cachedRelayTransport.getState() === "closed") {
+	const key = buildRelayTransportKey(
+		trimmedUrl,
+		trimmedId,
+		Boolean(opts?.webSocketFactory),
+	);
+	if (
+		!cachedRelayTransport ||
+		cachedRelayKey !== key ||
+		cachedRelayTransport.getState() === "closed"
+	) {
 		resetLocalBridgeRelayTransport();
 		cachedRelayTransport = new WssRelayTransport({
 			relayUrl: trimmedUrl,
@@ -1353,6 +1428,7 @@ function createRelayFetchAdapter(
 		token?: string | null;
 		timeoutMs?: number;
 		webSocketFactory?: (url: string) => WebSocket;
+		isolatedTransport?: boolean;
 	},
 ): typeof fetch {
 	return (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -1387,6 +1463,52 @@ function createRelayFetchAdapter(
 			}
 		} else if (init?.body instanceof Uint8Array) {
 			body = init.body;
+		}
+		if (opts?.isolatedTransport) {
+			const transport = createIsolatedRelayTransport(relayUrl, bridgeId, {
+				token: authToken,
+				autoReconnect: false,
+				webSocketFactory: opts.webSocketFactory,
+			});
+			const signal = init?.signal ?? undefined;
+			const onAbort = () => {
+				try {
+					void Promise.resolve(transport.close()).catch(() => {});
+				} catch {
+					// ignore close error
+				}
+			};
+			if (signal) {
+				if (signal.aborted) {
+					onAbort();
+					throw new DOMException("Aborted", "AbortError");
+				}
+				signal.addEventListener("abort", onAbort, { once: true });
+			}
+			try {
+				await transport.connect();
+				if (signal?.aborted) {
+					throw new DOMException("Aborted", "AbortError");
+				}
+				const rpcRes = await transport.request(
+					{
+						method,
+						path: pathWithQuery,
+						headers: headersObj,
+						body,
+						token: authToken,
+					},
+					{ signal, timeoutMs: opts.timeoutMs ?? 95_000 },
+				);
+				return relayResponseToFetchResponse(rpcRes);
+			} finally {
+				signal?.removeEventListener("abort", onAbort);
+				try {
+					await Promise.resolve(transport.close()).catch(() => {});
+				} catch {
+					// ignore close error
+				}
+			}
 		}
 		const transport = await getConnectedRelayTransport(relayUrl, bridgeId, {
 			token: authToken,
@@ -1445,6 +1567,7 @@ export function resolveBridgeFetch(
 		timeoutMs?: number;
 		webSocketFactory?: (url: string) => WebSocket;
 		mobilePolicy?: MobileBridgeTransportPolicy;
+		isolatedTransport?: boolean;
 	},
 ): typeof fetch {
 	const cfg = opts?.config ?? loadLocalBridgeConfig();
@@ -1457,6 +1580,7 @@ export function resolveBridgeFetch(
 			token: opts?.token,
 			timeoutMs: opts?.timeoutMs,
 			webSocketFactory: opts?.webSocketFactory,
+			isolatedTransport: opts?.isolatedTransport,
 		});
 	}
 	if (policy.requireRemoteRelay) {
@@ -1693,6 +1817,7 @@ export async function probeLocalBridge(
 		webSocketFactory?: (url: string) => WebSocket;
 		signal?: AbortSignal;
 		timeoutMs?: number;
+		isolated?: boolean;
 	},
 ): Promise<LocalBridgeHealth> {
 	const root = normalizeBaseUrl(baseUrl);
@@ -1718,6 +1843,10 @@ export async function probeLocalBridge(
 		};
 	}
 	const targetKey = getLocalBridgeTargetKey(effectiveCfg);
+	const activeTokenTargetKey = getLocalBridgeTokenTargetKey();
+	const useIsolated =
+		Boolean(options?.isolated) ||
+		(activeTokenTargetKey !== null && activeTokenTargetKey !== targetKey);
 	let timeoutController: AbortController | null = null;
 	let timer: ReturnType<typeof setTimeout> | null = null;
 	let signal = options?.signal;
@@ -1731,23 +1860,30 @@ export async function probeLocalBridge(
 		const effectiveFetch = resolveBridgeFetch(fetchImpl, {
 			config: effectiveCfg,
 			webSocketFactory: options?.webSocketFactory,
+			isolatedTransport: useIsolated,
 		});
 		const res = await effectiveFetch(`${root}/health`, { method: "GET", signal });
 		if (!res.ok) {
 			const failed: LocalBridgeHealth = { ok: false, error: `HTTP ${res.status}` };
-			setLastLocalBridgeHealth(failed, targetKey);
+			if (!useIsolated) {
+				setLastLocalBridgeHealth(failed, targetKey);
+			}
 			return failed;
 		}
 		const data = (await res.json()) as LocalBridgeHealth;
 		const result: LocalBridgeHealth = { ...data, ok: Boolean(data?.ok) };
-		setLastLocalBridgeHealth(result, targetKey);
+		if (!useIsolated) {
+			setLastLocalBridgeHealth(result, targetKey);
+		}
 		return result;
 	} catch (err) {
 		const failed: LocalBridgeHealth = {
 			ok: false,
 			error: formatLocalBridgeFetchError(err, root),
 		};
-		setLastLocalBridgeHealth(failed, targetKey);
+		if (!useIsolated) {
+			setLastLocalBridgeHealth(failed, targetKey);
+		}
 		return failed;
 	} finally {
 		if (timer !== null) clearTimeout(timer);
@@ -1800,12 +1936,45 @@ export async function pairLocalBridge(
 	}
 
 	if (isRelayModeConfig(effectiveCfg)) {
+		const key = buildRelayTransportKey(
+			effectiveCfg.relayUrl,
+			effectiveCfg.bridgeId,
+			Boolean(options?.webSocketFactory),
+		);
+		const canReuseCached =
+			cachedRelayTransport !== null &&
+			cachedRelayKey === key &&
+			cachedRelayTransport.getState() !== "closed";
+		const isIsolated = !canReuseCached;
+		let transport: WssRelayTransport | null = null;
+		let adopted = false;
+		const onAbort = () => {
+			if (isIsolated && transport) {
+				try {
+					void Promise.resolve(transport.close()).catch(() => {});
+				} catch {
+					// ignore close error
+				}
+			}
+		};
 		try {
-			const transport = await getConnectedRelayTransport(
-				effectiveCfg.relayUrl,
-				effectiveCfg.bridgeId,
-				{ webSocketFactory: options?.webSocketFactory },
-			);
+			transport = canReuseCached
+				? cachedRelayTransport!
+				: createIsolatedRelayTransport(
+						effectiveCfg.relayUrl,
+						effectiveCfg.bridgeId,
+						{
+							autoReconnect: !options?.webSocketFactory,
+							webSocketFactory: options?.webSocketFactory,
+						},
+					);
+			if (options?.signal) {
+				if (options.signal.aborted) {
+					return { ok: false, error: "aborted" };
+				}
+				options.signal.addEventListener("abort", onAbort, { once: true });
+			}
+			await transport.connect();
 			if (options?.signal?.aborted) {
 				return { ok: false, error: "aborted" };
 			}
@@ -1845,6 +2014,8 @@ export async function pairLocalBridge(
 			}
 			setLastLocalBridgeHealth({ ok: true }, pairedTargetKey);
 			transport.setBearerToken(pairRes.token);
+			adoptCachedRelayTransport(key, transport);
+			adopted = true;
 			return {
 				ok: true,
 				expiresAt: pairRes.expiresAt,
@@ -1860,6 +2031,15 @@ export async function pairLocalBridge(
 				ok: false,
 				error: err instanceof Error ? err.message : String(err),
 			};
+		} finally {
+			options?.signal?.removeEventListener("abort", onAbort);
+			if (isIsolated && !adopted && transport) {
+				try {
+					void Promise.resolve(transport.close()).catch(() => {});
+				} catch {
+					// ignore close error
+				}
+			}
 		}
 	}
 
@@ -2084,10 +2264,41 @@ export async function connectToAccountBridge(options: {
 			error: "Remote wss:// relay URL and bridge ID are required on mobile",
 		};
 	}
+	const key = buildRelayTransportKey(
+		relayUrl,
+		bridgeId,
+		Boolean(options.webSocketFactory),
+	);
+	const canReuseCached =
+		cachedRelayTransport !== null &&
+		cachedRelayKey === key &&
+		cachedRelayTransport.getState() !== "closed";
+	const isIsolated = !canReuseCached;
+	let transport: WssRelayTransport | null = null;
+	let adopted = false;
+	const onAbort = () => {
+		if (isIsolated && transport) {
+			try {
+				void Promise.resolve(transport.close()).catch(() => {});
+			} catch {
+				// ignore close error
+			}
+		}
+	};
 	try {
-		const transport = await getConnectedRelayTransport(relayUrl, bridgeId, {
-			webSocketFactory: options.webSocketFactory,
-		});
+		transport = canReuseCached
+			? cachedRelayTransport!
+			: createIsolatedRelayTransport(relayUrl, bridgeId, {
+					autoReconnect: !options.webSocketFactory,
+					webSocketFactory: options.webSocketFactory,
+				});
+		if (options.signal) {
+			if (options.signal.aborted) {
+				return { ok: false, error: "aborted" };
+			}
+			options.signal.addEventListener("abort", onAbort, { once: true });
+		}
+		await transport.connect();
 		if (options.signal?.aborted) {
 			return { ok: false, error: "aborted" };
 		}
@@ -2139,6 +2350,8 @@ export async function connectToAccountBridge(options: {
 		}
 		saveLocalBridgeConfig(nextCfg);
 		transport.setBearerToken(pairRes.token);
+		adoptCachedRelayTransport(key, transport);
+		adopted = true;
 		setLastLocalBridgeHealth({ ok: true }, pairedTargetKey);
 		return {
 			ok: true,
@@ -2146,13 +2359,25 @@ export async function connectToAccountBridge(options: {
 			config: nextCfg,
 		};
 	} catch (err) {
-		if (options.signal?.aborted) {
+		if (
+			options.signal?.aborted ||
+			(err instanceof WssRelayTransportError && err.code === "aborted")
+		) {
 			return { ok: false, error: "aborted" };
 		}
 		return {
 			ok: false,
 			error: err instanceof Error ? err.message : String(err),
 		};
+	} finally {
+		options.signal?.removeEventListener("abort", onAbort);
+		if (isIsolated && !adopted && transport) {
+			try {
+				void Promise.resolve(transport.close()).catch(() => {});
+			} catch {
+				// ignore close error
+			}
+		}
 	}
 }
 
@@ -3103,20 +3328,11 @@ export function createLocalBridgeAgent(
 					}
 					const routing = extractMasterBrainRouting(snapJson?.data?.settings);
 					if (routing?.bridgeAdapter) {
-						const nextModel =
-							routing.bridgeAdapter === "local-openai"
-								? routing.bridgeLocalOpenAiModel ?? routing.bridgeModel
-								: routing.bridgeModel;
 						const latestCfg = getConfig();
-						const mergedCfg: LocalBridgeConfig = {
-							...latestCfg,
-							adapter: routing.bridgeAdapter,
-							model: nextModel,
-							reasoningEffort: routing.bridgeReasoningEffort,
-							...(routing.bridgeEndpoint
-								? { endpoint: routing.bridgeEndpoint }
-								: {}),
-						};
+						const mergedCfg = applyMasterBrainRoutingToBridgeConfig(
+							latestCfg,
+							routing,
+						);
 						cfg = mergedCfg;
 						saveLocalBridgeConfig(mergedCfg);
 					}

@@ -16,6 +16,7 @@ import {
 	RETIRED_VOICE_SECRET_KEYS,
 } from "../secure-store";
 import {
+	applyMasterBrainRoutingToBridgeConfig,
 	applyMasterPersonaToConfig,
 	applyMasterPersonaToLocalConfig,
 	extractMasterBrainRouting,
@@ -36,6 +37,7 @@ import { isWebMode } from "./web-assets";
 import { getWebFs } from "./web-fs";
 
 export {
+	applyMasterBrainRoutingToBridgeConfig,
 	applyMasterPersonaToConfig,
 	applyMasterPersonaToLocalConfig,
 	extractMasterBrainRouting,
@@ -1812,17 +1814,7 @@ export async function pullAndApplyMasterBrainRouting(opts?: {
 		if (!isStillCurrent() || getLocalBridgeTargetKey(freshCfg) !== startTargetKey) {
 			return null;
 		}
-		const nextModel =
-			routing.bridgeAdapter === "local-openai"
-				? routing.bridgeLocalOpenAiModel ?? routing.bridgeModel
-				: routing.bridgeModel;
-		const nextCfg: LocalBridgeConfig = {
-			...freshCfg,
-			adapter: routing.bridgeAdapter,
-			model: nextModel,
-			reasoningEffort: routing.bridgeReasoningEffort,
-			endpoint: routing.bridgeEndpoint,
-		};
+		const nextCfg = applyMasterBrainRoutingToBridgeConfig(freshCfg, routing);
 		if (!isStillCurrent()) {
 			return null;
 		}

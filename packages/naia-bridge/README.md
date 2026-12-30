@@ -18,7 +18,7 @@ to macOS App Sandbox restrictions and connects to a separately user-launched
 `naia-bridge` over local-only loopback (or an encrypted outbound relay). Relays subscription CLI agents (`claude`, `codex`, Antigravity (`agy`), `grok`,
 `muse`, `gemini`), proxies local LLM runtimes (Ollama, vLLM, llama.cpp,
 LM Studio), supports account-based **one-Master PC auto-discovery** (`standby`
-+ explicit Master promotion with `masterEpoch` fencing, where promoting a new
+and explicit Master promotion with `masterEpoch` fencing, where promoting a new
 Master invalidates the previous Master's authority, and outbound encrypted
 `wss://` relay), serves paired workspace filesystem (`/v1/fs/*`, including
 writes within the active workspace scope — standalone CLI defaults to

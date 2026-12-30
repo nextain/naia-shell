@@ -13,6 +13,7 @@ import {
 	migrateLocalBridgeTokenStorage,
 	onLocalBridgeTokenSet,
 	pairLocalBridge,
+	resetLocalBridgeRelayTransport,
 	saveLocalBridgeConfig,
 	setLocalBridgeToken,
 } from "../local-bridge-client";
@@ -758,5 +759,207 @@ describe("reconnectPersistedLocalBridgeOnBoot", () => {
 		expect(calledUrls).toEqual(["http://127.0.0.1:44911/health"]);
 		expect(isLocalBridgeWebFsActive()).toBe(false);
 		expect(getLocalBridgeAgent()).toBeNull();
+	});
+
+	it("R25 Astra B4: createLocalBridgeAgent pre-chat Master sync clears stale local endpoint over both HTTP and WSS relay when Master omits bridgeEndpoint", async () => {
+		// 1. Direct HTTP path
+		const httpUrl = "http://127.0.0.1:44920";
+		const httpCfg = {
+			baseUrl: httpUrl,
+			adapter: "local-openai" as const,
+			model: "old-model",
+			endpoint: "http://localhost:11434/v1",
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+		saveLocalBridgeConfig(httpCfg);
+		setLocalBridgeToken("tok_b4_http", true, getLocalBridgeTargetKey(httpCfg));
+
+		let capturedHttpChatBody: Record<string, unknown> | null = null;
+		const httpFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url.includes("/v1/master-state/snapshot")) {
+				return jsonResponse({
+					ok: true,
+					data: {
+						settings: {
+							bridgeAdapter: "local-openai",
+							bridgeLocalOpenAiModel: "fresh-model",
+						},
+					},
+				});
+			}
+			if (url.endsWith("/v1/chat/stream")) {
+				capturedHttpChatBody = JSON.parse(String(init?.body ?? "{}")) as Record<
+					string,
+					unknown
+				>;
+				return new Response('event: done\ndata: {}\n\n', {
+					status: 200,
+					headers: { "content-type": "text/event-stream" },
+				});
+			}
+			return jsonResponse({ ok: true });
+		});
+
+		let httpDone = false;
+		const httpAgent = createLocalBridgeAgent({
+			fetchImpl: httpFetch as unknown as typeof fetch,
+			emit: (_event, line) => {
+				const r = JSON.parse(line) as { type?: string };
+				if (r.type === "finish") httpDone = true;
+			},
+		});
+		httpAgent.sendLine(
+			JSON.stringify({
+				type: "chat_request",
+				requestId: "req-b4-http",
+				text: "hi",
+			}),
+		);
+
+		await vi.waitFor(() => {
+			expect(httpDone).toBe(true);
+		});
+		expect(capturedHttpChatBody).not.toBeNull();
+		expect(capturedHttpChatBody!.endpoint).toBeUndefined();
+		expect(capturedHttpChatBody!.model).toBe("fresh-model");
+		expect(loadLocalBridgeConfig().endpoint).toBeUndefined();
+		expect(loadLocalBridgeConfig().model).toBe("fresh-model");
+
+		// 2. WSS relay path
+		const origWebSocket = globalThis.WebSocket;
+		let capturedRelayChatBody: Record<string, unknown> | null = null;
+
+		class MockB4RelayWs {
+			static OPEN = 1;
+			static CLOSED = 3;
+			readyState = MockB4RelayWs.OPEN;
+			private listeners = new Map<string, Set<(ev: unknown) => void>>();
+			constructor(_url: string) {
+				queueMicrotask(() => this.emit("open", {}));
+			}
+			addEventListener(type: string, fn: (ev: unknown) => void) {
+				if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+				this.listeners.get(type)!.add(fn);
+			}
+			removeEventListener(type: string, fn: (ev: unknown) => void) {
+				this.listeners.get(type)?.delete(fn);
+			}
+			private emit(type: string, ev: unknown) {
+				for (const fn of this.listeners.get(type) ?? []) fn(ev);
+			}
+			send(raw: string) {
+				const msg = JSON.parse(raw) as {
+					type?: string;
+					requestId?: string;
+					path?: string;
+					body?: Record<string, unknown>;
+				};
+				if (msg.type === "rpc_request") {
+					if (msg.path?.includes("/v1/master-state/snapshot")) {
+						queueMicrotask(() => {
+							this.emit("message", {
+								data: JSON.stringify({
+									type: "rpc_response",
+									requestId: msg.requestId,
+									status: 200,
+									headers: { "content-type": "application/json" },
+									body: {
+										ok: true,
+										data: {
+											settings: {
+												bridgeAdapter: "local-openai",
+												bridgeLocalOpenAiModel: "fresh-relay-model",
+											},
+										},
+									},
+								}),
+							});
+						});
+						return;
+					}
+					if (msg.path === "/v1/chat/stream") {
+						capturedRelayChatBody = msg.body ?? null;
+						const reqId = msg.requestId!;
+						queueMicrotask(() => {
+							this.emit("message", {
+								data: JSON.stringify({
+									type: "rpc_response",
+									requestId: reqId,
+									status: 200,
+									headers: { "content-type": "text/event-stream" },
+									stream: true,
+								}),
+							});
+							this.emit("message", {
+								data: JSON.stringify({
+									type: "rpc_stream_chunk",
+									requestId: reqId,
+									data: 'event: done\ndata: {}\n\n',
+								}),
+							});
+							this.emit("message", {
+								data: JSON.stringify({
+									type: "rpc_stream_end",
+									requestId: reqId,
+								}),
+							});
+						});
+					}
+				}
+			}
+			close() {
+				this.readyState = MockB4RelayWs.CLOSED;
+			}
+		}
+
+		try {
+			globalThis.WebSocket = MockB4RelayWs as unknown as typeof WebSocket;
+			resetLocalBridgeRelayTransport();
+			const relayCfg = {
+				baseUrl: "http://127.0.0.1:3940",
+				adapter: "local-openai" as const,
+				model: "old-relay-model",
+				endpoint: "http://localhost:11434/v1",
+				persistToken: true,
+				transportMode: "relay" as const,
+				relayUrl: "wss://relay-b4.example.test/relay/client",
+				bridgeId: "br_b4",
+			};
+			saveLocalBridgeConfig(relayCfg);
+			setLocalBridgeToken(
+				"tok_b4_relay",
+				true,
+				getLocalBridgeTargetKey(relayCfg),
+			);
+
+			let relayDone = false;
+			const relayAgent = createLocalBridgeAgent({
+				emit: (_event, line) => {
+					const r = JSON.parse(line) as { type?: string };
+					if (r.type === "finish") relayDone = true;
+				},
+			});
+			relayAgent.sendLine(
+				JSON.stringify({
+					type: "chat_request",
+					requestId: "req-b4-relay",
+					text: "hi relay",
+				}),
+			);
+
+			await vi.waitFor(() => {
+				expect(relayDone).toBe(true);
+			});
+			expect(capturedRelayChatBody).not.toBeNull();
+			expect(capturedRelayChatBody!.endpoint).toBeUndefined();
+			expect(capturedRelayChatBody!.model).toBe("fresh-relay-model");
+			expect(loadLocalBridgeConfig().endpoint).toBeUndefined();
+			expect(loadLocalBridgeConfig().model).toBe("fresh-relay-model");
+		} finally {
+			resetLocalBridgeRelayTransport();
+			globalThis.WebSocket = origWebSocket;
+		}
 	});
 });

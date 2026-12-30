@@ -16,6 +16,7 @@ import {
 	type MasterBridgeRpcTransport,
 	MasterStateLocalCache,
 } from "../../lib/web-runtime/master-bridge-sync";
+import { setLocalBridgeToken } from "../../lib/web-runtime/local-bridge-client";
 import type { DirectUpgradeTelemetry } from "../../lib/direct-upgrade-transport";
 import type { AccountMasterSnapshot } from "../../lib/web-runtime/account-master-discovery";
 import { MasterBridgeSyncPanel } from "../MasterBridgeSyncPanel";
@@ -1845,5 +1846,114 @@ describe("Wave 2 B3 UI Components", () => {
 		await new Promise((r) => setTimeout(r, 30));
 		expect(screen.queryByText("Bridge A Laptop")).toBeNull();
 		expect(screen.queryByTestId("master-sync-revoke-tok-a1")).toBeNull();
+	});
+
+	it("R25 Astra B3: clears Bridge A devices immediately across React MasterBridgeSyncClient reconstruction and never revokes on br_B", async () => {
+		const httpUrl = "http://127.0.0.1:44950";
+		const targetKey = `http|${httpUrl}`;
+		setLocalBridgeToken("tok_r25_b3", true, targetKey);
+
+		let serverBridgeId = "br_A";
+		const revokePaths: string[] = [];
+		const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url.includes("/v1/master-state/devices/") && url.endsWith("/revoke")) {
+				revokePaths.push(url);
+				return new Response(JSON.stringify({ ok: true, revoked: true }), {
+					status: 200,
+					headers: { "content-type": "application/json" },
+				});
+			}
+			if (url.includes("/v1/master-state/snapshot")) {
+				return new Response(
+					JSON.stringify({
+						protocolVersion: 1,
+						schemaVersion: 1,
+						bridgeId: serverBridgeId,
+						masterEpoch: serverBridgeId === "br_A" ? 1 : 2,
+						stateRev: serverBridgeId === "br_A" ? 10 : 20,
+						updatedAt: "2026-12-30T11:00:00Z",
+						domains: { settings: {}, memory: {}, conversations: {}, apps: {} },
+					}),
+					{
+						status: 200,
+						headers: { "content-type": "application/json" },
+					},
+				);
+			}
+			if (url.includes("/v1/master-state/devices")) {
+				return new Response(
+					JSON.stringify({
+						devices:
+							serverBridgeId === "br_A"
+								? [
+										{
+											tokenId: "tok-a-only",
+											deviceName: "Bridge A Device",
+											platform: "web",
+											lastSeenAt: "2026-12-30T10:00:00Z",
+											revoked: false,
+										},
+									]
+								: [],
+					}),
+					{
+						status: 200,
+						headers: { "content-type": "application/json" },
+					},
+				);
+			}
+			return new Response(JSON.stringify({ ok: true }), {
+				status: 200,
+				headers: { "content-type": "application/json" },
+			});
+		});
+
+		const baseCfg = {
+			baseUrl: httpUrl,
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+			embeddedSidecar: false,
+		};
+
+		const { rerender } = render(
+			<MasterBridgeSyncPanel
+				paired={true}
+				bridgeConfig={baseCfg}
+				fetchImpl={fetchImpl as unknown as typeof fetch}
+				autoLoadDevices={false}
+			/>,
+		);
+
+		// Sync against external HTTP bridge reporting canonical identity br_A
+		fireEvent.click(screen.getByTestId("master-sync-now-btn"));
+		await waitFor(() => {
+			expect(screen.getByText("Bridge A Device")).toBeDefined();
+			expect(screen.getByTestId("master-sync-revoke-tok-a-only")).toBeDefined();
+		});
+
+		// Simulated server behind same HTTP URL switches canonical identity to br_B
+		serverBridgeId = "br_B";
+		// Simulate background routing sync discovering br_B and updating the target-scoped canonical alias in storage
+		new MasterStateLocalCache().writeCanonicalBridgeId(
+			`target:${targetKey}`,
+			"br_B",
+		);
+
+		// Trigger adapter change so React reconstructs MasterBridgeSyncClient (which resolves canonical ID br_B)
+		rerender(
+			<MasterBridgeSyncPanel
+				paired={true}
+				bridgeConfig={{ ...baseCfg, adapter: "codex" }}
+				fetchImpl={fetchImpl as unknown as typeof fetch}
+				autoLoadDevices={false}
+			/>,
+		);
+
+		// Stale Bridge A device rows and Revoke button must be cleared IMMEDIATELY
+		expect(screen.queryByText("Bridge A Device")).toBeNull();
+		expect(screen.queryByTestId("master-sync-revoke-tok-a-only")).toBeNull();
+		expect(revokePaths).toHaveLength(0);
 	});
 });

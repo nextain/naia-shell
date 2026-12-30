@@ -426,8 +426,18 @@ export function MasterBridgeSyncPanel({
 	const [lastSyncedAt, setLastSyncedAt] = useState<string>(
 		() => initialCached?.updatedAt || initialCached?.cachedAt || "",
 	);
-	const [devices, setDevices] = useState<PairedDeviceInfo[]>([]);
-	const [devicesLoaded, setDevicesLoaded] = useState(false);
+	const [devicesState, setDevicesState] = useState<{
+		bridgeId: string;
+		items: PairedDeviceInfo[];
+		loaded: boolean;
+	}>(() => ({
+		bridgeId:
+			typeof client.getCanonicalBridgeId === "function"
+				? client.getCanonicalBridgeId()
+				: "",
+		items: [],
+		loaded: false,
+	}));
 	const [syncBusy, setSyncBusy] = useState(false);
 	const [devicesBusy, setDevicesBusy] = useState(false);
 	const [revokingTokenId, setRevokingTokenId] = useState<string | null>(null);
@@ -472,18 +482,24 @@ export function MasterBridgeSyncPanel({
 		[client],
 	);
 	const devicesBridgeIdRef = useRef<string>(readCanonicalBridgeId());
-	const reconcileCanonicalBridgeId = useCallback((): string => {
-		const currentId = readCanonicalBridgeId();
-		if (currentId !== devicesBridgeIdRef.current) {
-			devicesBridgeIdRef.current = currentId;
-			syncTargetSeqRef.current += 1;
-			setDevices([]);
-			setDevicesLoaded(false);
-			setDevicesBusy(false);
-			setRevokingTokenId(null);
-		}
-		return currentId;
-	}, [readCanonicalBridgeId]);
+	const reconcileCanonicalBridgeId = useCallback(
+		(opts?: { invalidateSyncRuns?: boolean }): string => {
+			const currentId = readCanonicalBridgeId();
+			if (currentId !== devicesBridgeIdRef.current) {
+				devicesBridgeIdRef.current = currentId;
+				syncTargetSeqRef.current += 1;
+				if (opts?.invalidateSyncRuns) {
+					syncRunSeqRef.current += 1;
+					setSyncBusy(false);
+				}
+				setDevicesState({ bridgeId: currentId, items: [], loaded: false });
+				setDevicesBusy(false);
+				setRevokingTokenId(null);
+			}
+			return currentId;
+		},
+		[readCanonicalBridgeId],
+	);
 	const accountEpochRef = useRef(0);
 	const prevAccountContextRef = useRef<{
 		client: AccountMasterDiscoveryClient | undefined;
@@ -779,8 +795,15 @@ export function MasterBridgeSyncPanel({
 	]);
 
 	// Re-hydrate cached metadata if client instance changes.
+	const prevClientRef = useRef(client);
 	useEffect(() => {
-		devicesBridgeIdRef.current = readCanonicalBridgeId();
+		const clientChanged = prevClientRef.current !== client;
+		prevClientRef.current = client;
+		if (clientChanged) {
+			syncRunSeqRef.current += 1;
+			setSyncBusy(false);
+		}
+		reconcileCanonicalBridgeId({ invalidateSyncRuns: clientChanged });
 		const cached = client.getCachedState();
 		const statusFromClient = client.getStatus();
 		setSyncStatus(
@@ -792,7 +815,7 @@ export function MasterBridgeSyncPanel({
 		);
 		setStateRev(cached?.stateRev ?? null);
 		setLastSyncedAt(cached?.updatedAt || cached?.cachedAt || "");
-	}, [client, readCanonicalBridgeId]);
+	}, [client, reconcileCanonicalBridgeId]);
 
 	// Immediately clear stale device list and bump target sequence whenever canonical bridge identity changes,
 	// even while a forced forceFull snapshot retry is still pending/stalled.
@@ -853,11 +876,11 @@ export function MasterBridgeSyncPanel({
 			pairingGeneration,
 		};
 		if (targetChanged || becameUnpaired || generationChanged) {
-			devicesBridgeIdRef.current = readCanonicalBridgeId();
+			const nextCanonicalId = readCanonicalBridgeId();
+			devicesBridgeIdRef.current = nextCanonicalId;
 			syncTargetSeqRef.current += 1;
 			syncRunSeqRef.current += 1;
-			setDevices([]);
-			setDevicesLoaded(false);
+			setDevicesState({ bridgeId: nextCanonicalId, items: [], loaded: false });
 			setDevicesBusy(false);
 			setSyncBusy(false);
 			setRevokingTokenId(null);
@@ -1135,8 +1158,7 @@ export function MasterBridgeSyncPanel({
 		try {
 			const list = await client.listPairedDevices();
 			if (isStale()) return;
-			setDevices(list);
-			setDevicesLoaded(true);
+			setDevicesState({ bridgeId: reqCanonicalId, items: list, loaded: true });
 		} catch (err) {
 			if (isStale()) return;
 			handleSyncError(err);
@@ -1187,8 +1209,11 @@ export function MasterBridgeSyncPanel({
 					) {
 						return;
 					}
-					setDevices(list);
-					setDevicesLoaded(true);
+					setDevicesState({
+						bridgeId: reqCanonicalId,
+						items: list,
+						loaded: true,
+					});
 				} catch (listErr) {
 					if (
 						isStale() ||
@@ -1220,7 +1245,10 @@ export function MasterBridgeSyncPanel({
 		async (tokenId: string) => {
 			if (!paired || revokingTokenId) return;
 			const reqCanonicalId = readCanonicalBridgeId();
-			if (reqCanonicalId !== devicesBridgeIdRef.current) {
+			if (
+				reqCanonicalId !== devicesBridgeIdRef.current ||
+				devicesState.bridgeId !== reqCanonicalId
+			) {
 				reconcileCanonicalBridgeId();
 				return;
 			}
@@ -1242,10 +1270,15 @@ export function MasterBridgeSyncPanel({
 				const result = await client.revokePairedDevice(tokenId);
 				if (isStale()) return;
 				if (result.revoked) {
-					setDevices((prev) =>
-						prev.map((d) =>
-							d.tokenId === tokenId ? { ...d, revoked: true } : d,
-						),
+					setDevicesState((prev) =>
+						prev.bridgeId === reqCanonicalId
+							? {
+									...prev,
+									items: prev.items.map((d) =>
+										d.tokenId === tokenId ? { ...d, revoked: true } : d,
+									),
+								}
+							: prev,
 					);
 				}
 			} catch (err) {
@@ -1259,11 +1292,18 @@ export function MasterBridgeSyncPanel({
 			client,
 			paired,
 			revokingTokenId,
+			devicesState.bridgeId,
 			handleSyncError,
 			readCanonicalBridgeId,
 			reconcileCanonicalBridgeId,
 		],
 	);
+
+	const currentCanonicalId = readCanonicalBridgeId();
+	const visibleDevices =
+		devicesState.bridgeId === currentCanonicalId ? devicesState.items : [];
+	const visibleDevicesLoaded =
+		devicesState.bridgeId === currentCanonicalId && devicesState.loaded;
 
 	const statusMeta = getStatusBadgeMeta(syncStatus);
 	const routeMeta = getRouteBadgeMeta(resolvedZeroConfigTarget);
@@ -1698,12 +1738,12 @@ export function MasterBridgeSyncPanel({
 						<div className="naia-b3-title">
 							{t("masterBridgeSync.devicesTitle")}
 						</div>
-						{devices.length === 0 ? (
+						{visibleDevices.length === 0 ? (
 							<p
 								className="naia-b3-helper"
 								data-testid="master-sync-devices-empty"
 							>
-								{devicesLoaded
+								{visibleDevicesLoaded
 									? t("masterBridgeSync.devicesEmpty")
 									: t("masterBridgeSync.devicesEmpty")}
 							</p>
@@ -1712,7 +1752,7 @@ export function MasterBridgeSyncPanel({
 								className="naia-b3-device-list"
 								data-testid="master-sync-devices-list"
 							>
-								{devices.map((device) => {
+								{visibleDevices.map((device) => {
 									const displayName = formatSafeBridgeDisplayName(
 										device.deviceName,
 										device.tokenId,

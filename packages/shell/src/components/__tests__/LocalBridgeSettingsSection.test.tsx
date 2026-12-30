@@ -49,6 +49,7 @@ import {
 	LOCAL_BRIDGE_TOKEN_TARGET_KEY,
 	clearLocalBridgeToken,
 	connectToAccountBridge,
+	createLocalBridgeAgent,
 	formatLocalBridgeFetchError,
 	formatSafeBridgeDisplayName,
 	getLastLocalBridgeHealth,
@@ -11722,6 +11723,466 @@ describe("LocalBridgeSettingsSection", () => {
 				} else {
 					win.Capacitor = prevCapacitor;
 				}
+			}
+		});
+
+		it("R25 Astra B2 + Neon NB1: probing, failed pairing, and aborted pairing on draft relay B keep active relay A WSS chat stream open and UI intact", async () => {
+			const origHash = window.location.hash;
+			const origWebSocket = globalThis.WebSocket;
+
+			const relayAUrl = "wss://relay-a.example.test/relay/client";
+			const bridgeAId = "br_A";
+			const targetAKey = `relay|${relayAUrl}|${bridgeAId}`;
+			const relayBUrl = "wss://relay-b.example.test/relay/client";
+			const bridgeBId = "br_B";
+
+			const wsAInstances: MockDualRelayWs[] = [];
+			let wsAClosedCount = 0;
+			let releaseChatChunk2: (() => void) | null = null;
+			let releasePairBHold: (() => void) | null = null;
+			let pairBAttempt = 0;
+
+			class MockDualRelayWs {
+				static OPEN = 1;
+				static CLOSED = 3;
+				readyState = MockDualRelayWs.OPEN;
+				url: string;
+				private listeners = new Map<string, Set<(ev: unknown) => void>>();
+				constructor(url: string) {
+					this.url = url;
+					if (url.includes("relay-a.example.test")) {
+						wsAInstances.push(this);
+					}
+					queueMicrotask(() => {
+						this.emit("open", {});
+					});
+				}
+				addEventListener(type: string, fn: (ev: unknown) => void) {
+					if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+					this.listeners.get(type)!.add(fn);
+				}
+				removeEventListener(type: string, fn: (ev: unknown) => void) {
+					this.listeners.get(type)?.delete(fn);
+				}
+				private emit(type: string, ev: unknown) {
+					for (const fn of this.listeners.get(type) ?? []) fn(ev);
+				}
+				send(raw: string) {
+					const msg = JSON.parse(raw) as {
+						type?: string;
+						requestId?: string;
+						path?: string;
+						code?: string;
+					};
+					const isA = this.url.includes("relay-a.example.test");
+					if (msg.type === "client_pair" || msg.type === "pair_request") {
+						pairBAttempt += 1;
+						if (pairBAttempt === 1) {
+							queueMicrotask(() => {
+								this.emit("message", {
+									data: JSON.stringify({
+										type: "client_pair_result",
+										ok: false,
+										errorCode: "invalid_code",
+									}),
+								});
+							});
+						} else {
+							releasePairBHold = () => {
+								this.emit("message", {
+									data: JSON.stringify({
+										type: "client_pair_result",
+										ok: true,
+										token: "tok_should_not_commit",
+									}),
+								});
+							};
+						}
+						return;
+					}
+					if (msg.type === "rpc_request") {
+						if (isA && msg.path === "/v1/chat/stream") {
+							const reqId = msg.requestId!;
+							queueMicrotask(() => {
+								this.emit("message", {
+									data: JSON.stringify({
+										type: "rpc_chunk",
+										requestId: reqId,
+										event: "delta",
+										data: { text: "Hello " },
+									}),
+								});
+								releaseChatChunk2 = () => {
+									this.emit("message", {
+										data: JSON.stringify({
+											type: "rpc_chunk",
+											requestId: reqId,
+											event: "delta",
+											data: { text: "from A" },
+										}),
+									});
+									this.emit("message", {
+										data: JSON.stringify({
+											type: "rpc_chunk",
+											requestId: reqId,
+											event: "done",
+											data: {},
+										}),
+									});
+								};
+							});
+							return;
+						}
+						queueMicrotask(() => {
+							const body = isA
+								? msg.path?.includes("/v1/adapters")
+									? { ok: true, adapters: [{ id: "agy", available: true }] }
+									: msg.path?.includes("/v1/master-state/snapshot")
+										? { ok: false }
+										: {
+												ok: true,
+												version: "2.0.0-A",
+												adapters: [{ id: "agy", available: true }],
+											}
+								: {
+										ok: true,
+										version: "2.0.0-B",
+										adapters: [{ id: "codex", available: true }],
+									};
+							this.emit("message", {
+								data: JSON.stringify({
+									type: "rpc_response",
+									requestId: msg.requestId,
+									status: msg.path?.includes("/v1/master-state/snapshot")
+										? 404
+										: 200,
+									headers: { "content-type": "application/json" },
+									body,
+								}),
+							});
+						});
+					}
+				}
+				close() {
+					if (this.url.includes("relay-a.example.test")) {
+						wsAClosedCount += 1;
+					}
+					this.readyState = MockDualRelayWs.CLOSED;
+					this.emit("close", {});
+				}
+			}
+
+			try {
+				globalThis.WebSocket =
+					MockDualRelayWs as unknown as typeof WebSocket;
+				localStorage.clear();
+				sessionStorage.clear();
+				resetPendingLocalBridgeHashDiscoveryForTests();
+				resetLocalBridgeRelayTransport();
+
+				saveLocalBridgeConfig({
+					baseUrl: "http://127.0.0.1:3940",
+					adapter: "agy",
+					persistToken: true,
+					transportMode: "relay",
+					relayUrl: relayAUrl,
+					bridgeId: bridgeAId,
+				});
+				setLocalBridgeToken("tok_relay_A", true, targetAKey);
+
+				window.location.hash = `#naia-bridge?relay=${encodeURIComponent(relayBUrl)}&bridge=${bridgeBId}&code=111111`;
+
+				const fetchImpl = vi.fn(async () => jsonResponse({ ok: true }));
+
+				render(
+					<LocalBridgeSettingsSection
+						viewMode="full"
+						fetchImpl={fetchImpl as unknown as typeof fetch}
+					/>,
+				);
+
+				await waitFor(() => {
+					expect(
+						screen.getByTestId("local-bridge-connected-pill"),
+					).toBeDefined();
+				});
+				expect(getLastLocalBridgeHealth(targetAKey)?.version).toBe("2.0.0-A");
+
+				const receivedText: string[] = [];
+				let chatDone = false;
+				const agent = createLocalBridgeAgent({
+					fetchImpl: fetchImpl as unknown as typeof fetch,
+					emit: (_event, line) => {
+						const res = JSON.parse(line) as { type?: string; text?: string };
+						if (res.type === "text" && res.text) {
+							receivedText.push(res.text);
+						}
+						if (res.type === "finish") {
+							chatDone = true;
+						}
+					},
+				});
+				agent.sendLine(
+					JSON.stringify({
+						type: "chat_request",
+						requestId: "req-b2-1",
+						text: "ping A",
+					}),
+				);
+
+				await waitFor(() => {
+					expect(releaseChatChunk2).not.toBeNull();
+					expect(receivedText.join("")).toBe("Hello ");
+				});
+
+				// (a) Probe draft B -> relay A WS stays OPEN, Step 2 shows B unpaired reachability, top pill & cached health stay on A
+				fireEvent.click(screen.getByTestId("local-bridge-probe-btn"));
+				await waitFor(() => {
+					expect(
+						screen.getByTestId("local-bridge-health-status").textContent,
+					).toContain("2.0.0-B");
+				});
+				expect(wsAClosedCount).toBe(0);
+				expect(wsAInstances[0]?.readyState).toBe(MockDualRelayWs.OPEN);
+				expect(
+					screen.getByTestId("local-bridge-connected-pill"),
+				).toBeDefined();
+				expect(getLastLocalBridgeHealth(targetAKey)?.version).toBe("2.0.0-A");
+				expect(
+					screen.getByTestId("local-bridge-health-status").textContent,
+				).not.toContain("2.0.0-A");
+
+				// (b) Click Pair on draft B with failing code -> relay A WS stays OPEN
+				fireEvent.click(screen.getByTestId("local-bridge-pair-btn"));
+				await waitFor(() => {
+					expect(pairBAttempt).toBe(1);
+					expect(
+						(screen.getByTestId("local-bridge-pair-btn") as HTMLButtonElement)
+							.disabled,
+					).toBe(false);
+				});
+				expect(wsAClosedCount).toBe(0);
+				expect(wsAInstances[0]?.readyState).toBe(MockDualRelayWs.OPEN);
+
+				// (c) Start a second Pair on draft B (held open), then abort by editing draft B's bridgeId -> relay A WS stays OPEN
+				fireEvent.click(screen.getByTestId("local-bridge-pair-btn"));
+				await waitFor(() => {
+					expect(releasePairBHold).not.toBeNull();
+				});
+				fireEvent.click(
+					screen.getByTestId("local-bridge-advanced-connection-summary"),
+				);
+				fireEvent.change(screen.getByTestId("local-bridge-bridge-id"), {
+					target: { value: "br_B_edited" },
+				});
+				releasePairBHold!();
+				await new Promise((r) => setTimeout(r, 20));
+				expect(wsAClosedCount).toBe(0);
+				expect(wsAInstances[0]?.readyState).toBe(MockDualRelayWs.OPEN);
+
+				// Complete active chat stream on relay A cleanly
+				releaseChatChunk2!();
+				await waitFor(() => {
+					expect(chatDone).toBe(true);
+				});
+				expect(receivedText.join("")).toBe("Hello from A");
+			} finally {
+				resetPendingLocalBridgeHashDiscoveryForTests();
+				resetLocalBridgeRelayTransport();
+				globalThis.WebSocket = origWebSocket;
+				window.location.hash = origHash;
+			}
+		});
+
+		it("R25 Astra NB2 + Neon NB2: switching local-openai -> codex -> local-openai and re-entering original endpoint pushes Master routing on blur", async () => {
+			localStorage.clear();
+			sessionStorage.clear();
+			resetPendingLocalBridgeHashDiscoveryForTests();
+
+			const httpUrl = "http://127.0.0.1:3940";
+			const targetKey = `http|${httpUrl}`;
+			saveLocalBridgeConfig({
+				baseUrl: httpUrl,
+				adapter: "local-openai",
+				endpoint: "http://127.0.0.1:11434/v1",
+				model: "qwen3:8b",
+				persistToken: true,
+				transportMode: "http",
+			});
+			setLocalBridgeToken("tok_nb2", true, targetKey);
+
+			const pushedPatches: Array<Record<string, unknown>> = [];
+			const fetchImpl = vi.fn(
+				async (input: RequestInfo | URL, init?: RequestInit) => {
+					const url = String(input);
+					if (url.endsWith("/health")) {
+						return jsonResponse({
+							ok: true,
+							version: "2.0.0",
+							adapters: [
+								{ id: "local-openai", available: true },
+								{ id: "codex", available: true },
+							],
+						});
+					}
+					if (url.endsWith("/v1/adapters")) {
+						return jsonResponse({
+							ok: true,
+							adapters: [
+								{ id: "local-openai", available: true },
+								{ id: "codex", available: true },
+							],
+						});
+					}
+					if (
+						url.includes("/v1/master-state/domains/settings") ||
+						url.includes("/v1/master-state/patch")
+					) {
+						const parsed = JSON.parse(String(init?.body ?? "{}")) as {
+							patch?: Record<string, unknown>;
+							payload?: Record<string, unknown>;
+							data?: Record<string, unknown>;
+						};
+						const rec =
+							parsed.payload ?? parsed.patch ?? parsed.data ?? parsed;
+						if (rec && typeof rec === "object") pushedPatches.push(rec);
+						return jsonResponse({
+							ok: true,
+							stateRev: pushedPatches.length + 1,
+						});
+					}
+					if (url.includes("/v1/master-state/snapshot")) {
+						return jsonResponse({
+							protocolVersion: 1,
+							schemaVersion: 1,
+							bridgeId: "br_nb2",
+							masterEpoch: 1,
+							stateRev: pushedPatches.length + 1,
+							updatedAt: "2026-12-30T11:00:00Z",
+							domains: {
+								settings: {
+									bridgeAdapter: "local-openai",
+									bridgeEndpoint: "http://127.0.0.1:11434/v1",
+									bridgeLocalOpenAiModel: "qwen3:8b",
+								},
+							},
+						});
+					}
+					return jsonResponse({ ok: true, models: [] });
+				},
+			);
+
+			render(
+				<LocalBridgeSettingsSection
+					viewMode="full"
+					fetchImpl={fetchImpl as unknown as typeof fetch}
+				/>,
+			);
+
+			await waitFor(() => {
+				expect(screen.getByTestId("local-bridge-connected-pill")).toBeDefined();
+			});
+
+			const engineSelect = screen.getByTestId(
+				"local-bridge-adapter",
+			) as HTMLSelectElement;
+			fireEvent.change(engineSelect, { target: { value: "codex" } });
+			fireEvent.change(engineSelect, { target: { value: "local-openai" } });
+
+			pushedPatches.length = 0;
+
+			const endpointInput = screen.getByTestId(
+				"local-bridge-endpoint",
+			) as HTMLInputElement;
+			fireEvent.change(endpointInput, {
+				target: { value: "http://127.0.0.1:11434/v1" },
+			});
+			fireEvent.blur(endpointInput);
+
+			await waitFor(() => {
+				expect(
+					pushedPatches.some(
+						(p) => p.bridgeEndpoint === "http://127.0.0.1:11434/v1",
+					),
+				).toBe(true);
+			});
+		});
+
+		it("R25 Astra NB3: 403 device_revoked clears both pendingDiscoveryDraft and discovery pairing code", async () => {
+			const origHash = window.location.hash;
+			try {
+				localStorage.clear();
+				sessionStorage.clear();
+				resetPendingLocalBridgeHashDiscoveryForTests();
+
+				const httpUrl = "http://127.0.0.1:3940";
+				const targetKey = `http|${httpUrl}`;
+				saveLocalBridgeConfig({
+					baseUrl: httpUrl,
+					adapter: "agy",
+					persistToken: true,
+					transportMode: "http",
+				});
+				setLocalBridgeToken("tok_nb3", true, targetKey);
+
+				window.location.hash = `#naia-bridge?url=${encodeURIComponent("http://127.0.0.1:4999")}&code=778899`;
+
+				const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+					const url = String(input);
+					if (url.endsWith("/health")) {
+						return jsonResponse({
+							ok: true,
+							version: "2.0.0",
+							adapters: [{ id: "agy", available: true }],
+						});
+					}
+					if (url.endsWith("/v1/adapters")) {
+						return jsonResponse({
+							ok: true,
+							adapters: [{ id: "agy", available: true }],
+						});
+					}
+					if (url.includes("/v1/master-state/snapshot")) {
+						return jsonResponse({ error: "device_revoked" }, 403);
+					}
+					return jsonResponse({ ok: true, devices: [] });
+				});
+
+				render(
+					<LocalBridgeSettingsSection
+						viewMode="full"
+						fetchImpl={fetchImpl as unknown as typeof fetch}
+					/>,
+				);
+
+				fireEvent.click(
+					screen.getByTestId("local-bridge-advanced-connection-summary"),
+				);
+				await waitFor(() => {
+					expect(
+						(screen.getByTestId("local-bridge-url") as HTMLInputElement).value,
+					).toBe("http://127.0.0.1:4999");
+					expect(
+						(screen.getByTestId("local-bridge-pair-code") as HTMLInputElement)
+							.value,
+					).toBe("778899");
+				});
+
+				const syncBtn = await screen.findByTestId("master-sync-now-btn");
+				fireEvent.click(syncBtn);
+
+				await waitFor(() => {
+					expect(
+						(screen.getByTestId("local-bridge-url") as HTMLInputElement).value,
+					).toBe(httpUrl);
+					expect(
+						(screen.getByTestId("local-bridge-pair-code") as HTMLInputElement)
+							.value,
+					).toBe("");
+				});
+			} finally {
+				window.location.hash = origHash;
+				resetPendingLocalBridgeHashDiscoveryForTests();
 			}
 		});
 	});

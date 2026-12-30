@@ -58,9 +58,11 @@ import {
 	getLocalBridgeTokenGeneration,
 	getLocalBridgeTokenTargetKey,
 	hasSavedLocalBridgeConfig,
+	isRelayModeConfig,
 	isRemoteWssRelayUrl,
 	loadLocalBridgeConfig,
 	migrateLocalBridgeTokenStorage,
+	normalizeBaseUrl,
 	normalizeLocalBridgeReasoningEffort,
 	normalizeLoopbackEndpointInput,
 	pairLocalBridge,
@@ -210,6 +212,26 @@ export function formatAccountBridgeLabel(
 	);
 }
 
+function isEquivalentCommittedBridgeTarget(
+	candidate: LocalBridgeConfig,
+	active: LocalBridgeConfig,
+): boolean {
+	const activeMode = active.transportMode === "relay" ? "relay" : "http";
+	const candidateMode =
+		candidate.transportMode === "relay" ? "relay" : "http";
+	if (candidateMode !== activeMode) return false;
+	if (candidateMode === "relay") {
+		return (
+			isRelayModeConfig(candidate) &&
+			isRelayModeConfig(active) &&
+			getLocalBridgeTargetKey(candidate) === getLocalBridgeTargetKey(active)
+		);
+	}
+	return (
+		getLocalBridgeTargetKey(candidate) === getLocalBridgeTargetKey(active)
+	);
+}
+
 export function LocalBridgeSettingsSection({
 	fetchImpl,
 	desktopIpc,
@@ -231,10 +253,25 @@ export function LocalBridgeSettingsSection({
 	const [pendingDiscoveryDraft, setPendingDiscoveryDraft] =
 		useState<LocalBridgeConfig | null>(null);
 	const pendingDiscoveryDraftRef = useRef<LocalBridgeConfig | null>(null);
-	const clearPendingDiscoveryDraft = useCallback(() => {
-		pendingDiscoveryDraftRef.current = null;
-		setPendingDiscoveryDraft(null);
-	}, []);
+	const [draftProbeHealth, setDraftProbeHealth] =
+		useState<LocalBridgeHealth | null>(null);
+	const discoveryPairCodeRef = useRef<string | null>(null);
+	const clearPendingDiscoveryDraft = useCallback(
+		(opts?: { clearDiscoveryPairCode?: boolean }) => {
+			pendingDiscoveryDraftRef.current = null;
+			setPendingDiscoveryDraft(null);
+			setDraftProbeHealth(null);
+			if (
+				opts?.clearDiscoveryPairCode &&
+				discoveryPairCodeRef.current !== null
+			) {
+				const discoveryCode = discoveryPairCodeRef.current;
+				discoveryPairCodeRef.current = null;
+				setPairCode((prev) => (prev === discoveryCode ? "" : prev));
+			}
+		},
+		[],
+	);
 	const lastCommittedEndpointRef = useRef<string>(
 		normalizeLoopbackEndpointInput(loadLocalBridgeConfig().endpoint) ?? "",
 	);
@@ -524,6 +561,7 @@ export function LocalBridgeSettingsSection({
 		(opts?: { errorHealth?: LocalBridgeHealth | null; targetKey?: string }) => {
 			cancelPendingProbe();
 			invalidatePendingManagedOps();
+			clearPendingDiscoveryDraft({ clearDiscoveryPairCode: true });
 			pairingGenRef.current += 1;
 			pendingPairSuccessRef.current = null;
 			clearLocalBridgeToken();
@@ -546,7 +584,7 @@ export function LocalBridgeSettingsSection({
 			setManagedStatus(null);
 			deactivateLocalBridgeEngine();
 		},
-		[cancelPendingProbe, invalidatePendingManagedOps],
+		[cancelPendingProbe, invalidatePendingManagedOps, clearPendingDiscoveryDraft],
 	);
 
 	const abortPendingQuickConnect = useCallback(() => {
@@ -1125,10 +1163,16 @@ export function LocalBridgeSettingsSection({
 			configRef.current.transportMode !== "relay" &&
 			pairedRef.current
 		) {
+			clearPendingDiscoveryDraft({ clearDiscoveryPairCode: true });
 			setAuthReadyTargetKey(null);
 			setPairAuthCheckTick((n) => n + 1);
-		} else if (pairedRef.current && accountEpochRef.current > 0) {
-			setPairAuthCheckTick((n) => n + 1);
+		} else if (prevToken !== null && prevToken !== effectiveAccountToken) {
+			clearPendingDiscoveryDraft({ clearDiscoveryPairCode: true });
+		} else if (accountEpochRef.current > 0) {
+			clearPendingDiscoveryDraft({ clearDiscoveryPairCode: true });
+			if (pairedRef.current) {
+				setPairAuthCheckTick((n) => n + 1);
+			}
 		}
 		setAccountSnapshot(null);
 		setSelectedAccountBridgeId("");
@@ -1168,6 +1212,7 @@ export function LocalBridgeSettingsSection({
 		abortPendingAccountBind,
 		clearPendingQueuedPromotion,
 		cancelPendingProbe,
+		clearPendingDiscoveryDraft,
 		invalidateLocalBridgeSession,
 		invalidatePendingManagedOps,
 	]);
@@ -1405,12 +1450,18 @@ export function LocalBridgeSettingsSection({
 		const existingCfg = loadLocalBridgeConfig();
 		let candidateNext: LocalBridgeConfig | null = null;
 		if (discovered.baseUrl) {
+			const isSameHttpAddress =
+				existingCfg.transportMode !== "relay" &&
+				normalizeBaseUrl(discovered.baseUrl) ===
+					normalizeBaseUrl(existingCfg.baseUrl);
 			candidateNext = {
 				...existingCfg,
 				transportMode: "http",
 				baseUrl: discovered.baseUrl,
-				embeddedSidecar: false,
-				bridgeId: undefined,
+				embeddedSidecar: isSameHttpAddress
+					? existingCfg.embeddedSidecar
+					: false,
+				bridgeId: isSameHttpAddress ? existingCfg.bridgeId : undefined,
 			};
 		} else if (discovered.relayUrl || discovered.bridgeId) {
 			candidateNext = {
@@ -1421,12 +1472,15 @@ export function LocalBridgeSettingsSection({
 				...(discovered.bridgeId ? { bridgeId: discovered.bridgeId } : {}),
 			};
 		}
+		let storedInDraft = false;
 		if (candidateNext) {
 			const existingTargetKey = getLocalBridgeTargetKey(existingCfg);
 			const hasActivePairedSession =
 				getLocalBridgeToken(existingTargetKey) !== null;
-			const candidateTargetKey = getLocalBridgeTargetKey(candidateNext);
-			if (!hasActivePairedSession || candidateTargetKey === existingTargetKey) {
+			if (
+				!hasActivePairedSession ||
+				isEquivalentCommittedBridgeTarget(candidateNext, existingCfg)
+			) {
 				clearPendingDiscoveryDraft();
 				saveLocalBridgeConfig(candidateNext);
 				configRef.current = candidateNext;
@@ -1434,9 +1488,14 @@ export function LocalBridgeSettingsSection({
 			} else {
 				pendingDiscoveryDraftRef.current = candidateNext;
 				setPendingDiscoveryDraft(candidateNext);
+				setDraftProbeHealth(null);
+				storedInDraft = true;
 			}
 		}
 		if (discovered.pairingCode) {
+			discoveryPairCodeRef.current = storedInDraft
+				? discovered.pairingCode
+				: null;
 			setPairCode(discovered.pairingCode);
 		}
 	}, []);
@@ -1985,6 +2044,8 @@ export function LocalBridgeSettingsSection({
 						? { model: managedStatus.activeAlias }
 						: {}),
 				});
+				lastCommittedEndpointRef.current =
+					normalizeLoopbackEndpointInput(nextCfg.endpoint) ?? "";
 				if (pairedRef.current) {
 					void pushMasterBrainRouting(nextCfg, { fetchImpl });
 				}
@@ -2045,6 +2106,10 @@ export function LocalBridgeSettingsSection({
 	const updateBrainRoutingConfig = useCallback(
 		(patch: Partial<LocalBridgeConfig>): LocalBridgeConfig => {
 			const next = updateConfig(patch);
+			if ("endpoint" in patch) {
+				lastCommittedEndpointRef.current =
+					normalizeLoopbackEndpointInput(next.endpoint) ?? "";
+			}
 			if (pairedRef.current) {
 				void pushMasterBrainRouting(next, { fetchImpl });
 			}
@@ -2074,10 +2139,17 @@ export function LocalBridgeSettingsSection({
 								bridgeId: patch.bridgeId?.trim() || undefined,
 							}),
 				};
-				if (
-					getLocalBridgeTargetKey(nextDraft) !==
-					getLocalBridgeTargetKey(draftBase)
-				) {
+				const draftChanged =
+					(nextDraft.transportMode ?? "http") !==
+						(draftBase.transportMode ?? "http") ||
+					(nextDraft.relayUrl?.trim() ?? "") !==
+						(draftBase.relayUrl?.trim() ?? "") ||
+					(nextDraft.bridgeId?.trim() ?? "") !==
+						(draftBase.bridgeId?.trim() ?? "") ||
+					normalizeBaseUrl(nextDraft.baseUrl) !==
+						normalizeBaseUrl(draftBase.baseUrl);
+				if (draftChanged) {
+					setDraftProbeHealth(null);
 					abortPendingQuickConnect();
 					if (manualPairAbortRef.current) {
 						manualPairAbortRef.current.abort();
@@ -2085,10 +2157,7 @@ export function LocalBridgeSettingsSection({
 						setBusy(false);
 					}
 				}
-				if (
-					getLocalBridgeTargetKey(nextDraft) ===
-					getLocalBridgeTargetKey(configRef.current)
-				) {
+				if (isEquivalentCommittedBridgeTarget(nextDraft, configRef.current)) {
 					clearPendingDiscoveryDraft();
 					return configRef.current;
 				}
@@ -2106,16 +2175,28 @@ export function LocalBridgeSettingsSection({
 				patch.transportMode ??
 				mergedBase.transportMode ??
 				configRef.current.transportMode;
+			const preserveEmbeddedHttp =
+				nextTransportMode !== "relay" &&
+				mergedBase.transportMode !== "relay" &&
+				normalizeBaseUrl(patch.baseUrl ?? mergedBase.baseUrl) ===
+					normalizeBaseUrl(mergedBase.baseUrl) &&
+				patch.embeddedSidecar === undefined &&
+				patch.bridgeId === undefined;
 			const nextCfg = updateConfig({
 				...(draftBase ? draftBase : {}),
 				...patch,
 				...(nextTransportMode === "relay"
 					? { embeddedSidecar: undefined }
-					: {
-							embeddedSidecar: false,
-							bridgeId:
-								(patch.bridgeId ?? draftBase?.bridgeId)?.trim() || undefined,
-						}),
+					: preserveEmbeddedHttp
+						? {
+								embeddedSidecar: mergedBase.embeddedSidecar,
+								bridgeId: mergedBase.bridgeId,
+							}
+						: {
+								embeddedSidecar: false,
+								bridgeId:
+									(patch.bridgeId ?? draftBase?.bridgeId)?.trim() || undefined,
+							}),
 			});
 			const nextTargetKey = getLocalBridgeTargetKey(nextCfg);
 			if (nextTargetKey !== prevTargetKey) {
@@ -2692,7 +2773,7 @@ export function LocalBridgeSettingsSection({
 			if (!isRevokeStillCurrent()) return;
 			pairingGenRef.current += 1;
 			pendingPairSuccessRef.current = null;
-			clearPendingDiscoveryDraft();
+			clearPendingDiscoveryDraft({ clearDiscoveryPairCode: true });
 			setAuthReadyTargetKey(null);
 			setDesktopSnapshot((prev) =>
 				prev
@@ -2738,17 +2819,27 @@ export function LocalBridgeSettingsSection({
 		const probeAccountEpoch = accountEpochRef.current;
 		const currentCfg = targetCfg;
 		const currentTargetKey = getLocalBridgeTargetKey(currentCfg);
-		const isProbingActiveConfig =
-			currentTargetKey === getLocalBridgeTargetKey(configRef.current);
+		const isProbingActiveConfig = isEquivalentCommittedBridgeTarget(
+			currentCfg,
+			configRef.current,
+		);
+		const isProspectiveDraftProbe =
+			(pendingDiscoveryDraftRef.current !== null || paired) &&
+			!isProbingActiveConfig;
 		const activeToken = getLocalBridgeToken(currentTargetKey);
-		const isProbeStillCurrent = (): boolean =>
-			!isUnmountedRef.current &&
-			probeSeq === probeSeqRef.current &&
-			accountEpochRef.current === probeAccountEpoch &&
-			getLocalBridgeTargetKey(
-				pendingDiscoveryDraftRef.current ?? configRef.current,
-			) === currentTargetKey &&
-			(!activeToken || getLocalBridgeToken(currentTargetKey) === activeToken);
+		const isProbeStillCurrent = (): boolean => {
+			const latestTarget =
+				pendingDiscoveryDraftRef.current ?? configRef.current;
+			return (
+				!isUnmountedRef.current &&
+				probeSeq === probeSeqRef.current &&
+				accountEpochRef.current === probeAccountEpoch &&
+				getLocalBridgeTargetKey(latestTarget) === currentTargetKey &&
+				(latestTarget.transportMode ?? "http") ===
+					(currentCfg.transportMode ?? "http") &&
+				(!activeToken || getLocalBridgeToken(currentTargetKey) === activeToken)
+			);
+		};
 		setStatusMessage(null);
 		try {
 			if (paired && isProbingActiveConfig && !activeToken) {
@@ -2866,11 +2957,16 @@ export function LocalBridgeSettingsSection({
 				transportMode: currentCfg.transportMode,
 				relayUrl: currentCfg.relayUrl,
 				bridgeId: currentCfg.bridgeId,
+				...(isProspectiveDraftProbe ? { isolated: true } : {}),
 			});
 			if (!isProbeStillCurrent()) return;
-			setHealth(res);
-			if (res.ok && Array.isArray(res.adapters) && res.adapters.length > 0) {
-				setDynamicAdapters(res.adapters);
+			if (isProspectiveDraftProbe) {
+				setDraftProbeHealth(res);
+			} else {
+				setHealth(res);
+				if (res.ok && Array.isArray(res.adapters) && res.adapters.length > 0) {
+					setDynamicAdapters(res.adapters);
+				}
 			}
 			if (!res.ok) {
 				setStatusMessage(
@@ -3234,6 +3330,7 @@ export function LocalBridgeSettingsSection({
 				setConfig(commitCfg);
 				setPaired(true);
 				setPairAuthCheckTick((n) => n + 1);
+				discoveryPairCodeRef.current = null;
 				setPairCode("");
 				setEnabled(true);
 				saveLocalBridgeConfig(commitCfg);
@@ -3348,7 +3445,7 @@ export function LocalBridgeSettingsSection({
 			if (!revokedOrigin || !isRevokeStillCurrent()) return;
 			pairingGenRef.current += 1;
 			pendingPairSuccessRef.current = null;
-			clearPendingDiscoveryDraft();
+			clearPendingDiscoveryDraft({ clearDiscoveryPairCode: true });
 			setAuthReadyTargetKey(null);
 			setPaired(false);
 			setEnabled(false);
@@ -3451,6 +3548,9 @@ export function LocalBridgeSettingsSection({
 	const isLiveConnected = paired && health?.ok === true && isAuthReady;
 	const isLiveUnreachable = paired && health !== null && !health.ok;
 	const isProbingLiveHealth = paired && !isLiveConnected && !isLiveUnreachable;
+	const isShowingDraftTarget = pendingDiscoveryDraft !== null;
+	const displayedHealth = isShowingDraftTarget ? draftProbeHealth : health;
+	const displayedHealthIsPaired = !isShowingDraftTarget && paired;
 
 	return (
 		<section
@@ -4091,27 +4191,27 @@ export function LocalBridgeSettingsSection({
 							{t("localBridge.probeButton")}
 						</button>
 					</div>
-					{health && (
+					{displayedHealth && (
 						<div
 							className="settings-hint"
 							data-testid="local-bridge-health-status"
 						>
-							{health.ok
-								? paired
-									? health.version
+							{displayedHealth.ok
+								? displayedHealthIsPaired
+									? displayedHealth.version
 										? t("localBridge.healthConnectedVersion", {
-												version: health.version,
+												version: displayedHealth.version,
 											})
 										: t("localBridge.healthConnected")
-									: health.version
+									: displayedHealth.version
 										? t("localBridge.healthReachableUnpairedVersion", {
-												version: health.version,
+												version: displayedHealth.version,
 											})
 										: t("localBridge.healthReachableUnpaired")
 								: t("localBridge.healthDisconnected", {
-										error: health.error
+										error: displayedHealth.error
 											? localizeBridgeError(
-													health.error,
+													displayedHealth.error,
 													t,
 													"localBridge.healthNoResponse",
 												)
@@ -4119,28 +4219,36 @@ export function LocalBridgeSettingsSection({
 									})}
 						</div>
 					)}
-					{health?.ok && health.adapters && health.adapters.length > 0 && (
-						<ul
-							className="settings-summary-list"
-							data-testid="local-bridge-adapters-list"
-						>
-							{health.adapters.map((item) => (
-								<li key={item.id}>
-									{item.id}:{" "}
-									{item.available
-										? t("localBridge.adapterAvailable")
-										: t("localBridge.adapterNotInstalled")}
-								</li>
-							))}
-						</ul>
-					)}
+					{displayedHealth?.ok &&
+						displayedHealth.adapters &&
+						displayedHealth.adapters.length > 0 && (
+							<ul
+								className="settings-summary-list"
+								data-testid="local-bridge-adapters-list"
+							>
+								{displayedHealth.adapters.map((item) => (
+									<li key={item.id}>
+										{item.id}:{" "}
+										{item.available
+											? t("localBridge.adapterAvailable")
+											: t("localBridge.adapterNotInstalled")}
+									</li>
+								))}
+							</ul>
+						)}
 				</div>
 
 				<div
 					className="settings-field"
-					data-highlight-pairing={health?.ok && !paired ? "true" : undefined}
+					data-highlight-pairing={
+						displayedHealth?.ok && !displayedHealthIsPaired
+							? "true"
+							: undefined
+					}
 				>
-					<label htmlFor="local-bridge-pair-code">{t("localBridge.pairCodeLabel")}</label>
+					<label htmlFor="local-bridge-pair-code">
+						{t("localBridge.pairCodeLabel")}
+					</label>
 					<div className="settings-row">
 						<input
 							id="local-bridge-pair-code"
@@ -4149,10 +4257,13 @@ export function LocalBridgeSettingsSection({
 							maxLength={6}
 							data-testid="local-bridge-pair-code"
 							value={pairCode}
-							onChange={(e) => setPairCode(e.target.value)}
+							onChange={(e) => {
+								discoveryPairCodeRef.current = null;
+								setPairCode(e.target.value);
+							}}
 							placeholder="123456"
 							style={
-								health?.ok && !paired
+								displayedHealth?.ok && !displayedHealthIsPaired
 									? {
 											outline: "2px solid var(--accent-primary, #6366f1)",
 											outlineOffset: "1px",
@@ -4162,7 +4273,11 @@ export function LocalBridgeSettingsSection({
 						/>
 						<button
 							type="button"
-							className={health?.ok && !paired ? "settings-btn-primary" : "btn-secondary"}
+							className={
+								displayedHealth?.ok && !displayedHealthIsPaired
+									? "settings-btn-primary"
+									: "btn-secondary"
+							}
 							data-testid="local-bridge-pair-btn"
 							disabled={busy || pairCode.trim().length === 0}
 							onClick={() => void handlePair()}
@@ -4182,7 +4297,10 @@ export function LocalBridgeSettingsSection({
 					<div className="settings-hint" data-testid="local-bridge-pair-help">
 						{t("localBridge.pairHelp")}
 					</div>
-					<div className="settings-hint" data-testid="local-bridge-pair-status">
+					<div
+						className="settings-hint"
+						data-testid="local-bridge-pair-status"
+					>
 						{paired
 							? t("localBridge.pairStatusPaired")
 							: t("localBridge.brainStatusUnconnected")}

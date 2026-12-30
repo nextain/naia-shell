@@ -1262,4 +1262,185 @@ describe("LocalBridgeDesktopIpc & LocalBridgeSettingsSection (Phase 2d)", () => 
 			vi.unstubAllGlobals();
 		}
 	});
+
+	it("R25 Astra B1: partial relay discovery and clearing draft fields while paired to HTTP never corrupt saved config or invoke desktop IPC", async () => {
+		const origHash = window.location.hash;
+		try {
+			localStorage.clear();
+			sessionStorage.clear();
+			resetPendingLocalBridgeHashDiscoveryForTests();
+			resetLocalBridgeRelayTransport();
+
+			const httpUrl = "http://127.0.0.1:3940";
+			const activeTargetKey = `http|${httpUrl}`;
+			localStorage.setItem("naia-adk-path", "/tmp/test-adk-r25-b1");
+			saveLocalBridgeConfig({
+				baseUrl: httpUrl,
+				adapter: "agy",
+				persistToken: true,
+				transportMode: "http",
+			});
+			setLocalBridgeToken("tok_http_b1", true, activeTargetKey);
+
+			let storedDesktopConfig = {
+				base_url: httpUrl,
+				transport_mode: "http",
+				relay_url: null as string | null,
+				bridge_id: null as string | null,
+				workspace_allow: [] as string[],
+				allow_exec: false,
+				allow_browser: false,
+			};
+
+			const invokeMock = vi.fn<DesktopIpcInvoke>(
+				async (cmd: string, args?: Record<string, unknown>) => {
+					if (cmd === "naia_bridge_sidecar_status") {
+						return {
+							running: false,
+							mode: "stopped",
+							host: null,
+							port: null,
+							pairing_code: null,
+							error: null,
+						};
+					}
+					if (cmd === "naia_bridge_get_config") {
+						return { ...storedDesktopConfig };
+					}
+					if (cmd === "naia_bridge_set_config") {
+						const next = args?.config as typeof storedDesktopConfig | undefined;
+						if (next) storedDesktopConfig = { ...next };
+						return true;
+					}
+					throw new Error(`unexpected command: ${cmd}`);
+				},
+			);
+
+			const fetchMock = vi.fn(async () =>
+				jsonResponse({
+					ok: true,
+					version: "2.0.0",
+					adapters: [{ id: "agy", available: true }],
+				}),
+			);
+
+			// Partial relay discovery: relayUrl only, NO bridgeId
+			window.location.hash = `#naia-bridge?relay=${encodeURIComponent("wss://partial.example.test/relay/client")}`;
+
+			render(
+				<LocalBridgeSettingsSection
+					desktopIpc={{ invokeFn: invokeMock }}
+					fetchImpl={fetchMock as unknown as typeof fetch}
+				/>,
+			);
+
+			fireEvent.click(
+				screen.getByTestId("local-bridge-advanced-connection-summary"),
+			);
+			await waitFor(() => {
+				expect(
+					(screen.getByTestId("local-bridge-relay-url") as HTMLInputElement)
+						.value,
+				).toBe("wss://partial.example.test/relay/client");
+				expect(
+					(screen.getByTestId("local-bridge-bridge-id") as HTMLInputElement)
+						.value,
+				).toBe("");
+			});
+
+			// Saved config MUST stay HTTP and active token MUST stay intact
+			expect(loadLocalBridgeConfig().transportMode).toBe("http");
+			expect(loadLocalBridgeConfig().baseUrl).toBe(httpUrl);
+			expect(getLocalBridgeToken(activeTargetKey)).toBe("tok_http_b1");
+
+			// Type missing bridgeId, then clear bridgeId back to empty, then clear relayUrl
+			fireEvent.change(screen.getByTestId("local-bridge-bridge-id"), {
+				target: { value: "br_partial_1" },
+			});
+			fireEvent.change(screen.getByTestId("local-bridge-bridge-id"), {
+				target: { value: "" },
+			});
+			fireEvent.change(screen.getByTestId("local-bridge-relay-url"), {
+				target: { value: "" },
+			});
+
+			await new Promise((r) => setTimeout(r, 20));
+
+			// Must STILL be in draft mode (relay selector stays "relay") and NEVER mutate saved HTTP config or desktop IPC
+			expect(
+				(screen.getByTestId("local-bridge-transport-mode") as HTMLSelectElement)
+					.value,
+			).toBe("relay");
+			const setConfigCalls = invokeMock.mock.calls.filter(
+				([cmd]) => cmd === "naia_bridge_set_config",
+			);
+			expect(setConfigCalls).toHaveLength(0);
+			expect(loadLocalBridgeConfig().transportMode).toBe("http");
+			expect(loadLocalBridgeConfig().baseUrl).toBe(httpUrl);
+			expect(getLocalBridgeToken(activeTargetKey)).toBe("tok_http_b1");
+		} finally {
+			window.location.hash = origHash;
+			resetPendingLocalBridgeHashDiscoveryForTests();
+			resetLocalBridgeRelayTransport();
+		}
+	});
+
+	it("R25 Astra NB1: trailing slash edit and same-address HTTP discovery preserve embeddedSidecar:true and bridgeId", async () => {
+		const origHash = window.location.hash;
+		try {
+			localStorage.clear();
+			sessionStorage.clear();
+			resetPendingLocalBridgeHashDiscoveryForTests();
+
+			const httpUrl = "http://127.0.0.1:3940";
+			const activeTargetKey = `http|${httpUrl}`;
+			saveLocalBridgeConfig({
+				baseUrl: httpUrl,
+				adapter: "agy",
+				persistToken: true,
+				transportMode: "http",
+				embeddedSidecar: true,
+				bridgeId: "br_embedded_nb1",
+			});
+			setLocalBridgeToken("tok_embedded_nb1", true, activeTargetKey);
+
+			const fetchMock = vi.fn(async () =>
+				jsonResponse({
+					ok: true,
+					version: "2.0.0",
+					adapters: [{ id: "agy", available: true }],
+				}),
+			);
+
+			// 1. Same-address HTTP discovery with trailing slash
+			window.location.hash = `#naia-bridge?url=${encodeURIComponent(`${httpUrl}/`)}`;
+
+			render(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchMock as unknown as typeof fetch}
+				/>,
+			);
+
+			await waitFor(() => {
+				expect(loadLocalBridgeConfig().baseUrl).toBe(httpUrl);
+			});
+			expect(loadLocalBridgeConfig().embeddedSidecar).toBe(true);
+			expect(loadLocalBridgeConfig().bridgeId).toBe("br_embedded_nb1");
+
+			// 2. Manual trailing-slash edit in #local-bridge-url
+			fireEvent.click(
+				screen.getByTestId("local-bridge-advanced-connection-summary"),
+			);
+			const urlInput = screen.getByTestId(
+				"local-bridge-url",
+			) as HTMLInputElement;
+			fireEvent.change(urlInput, { target: { value: `${httpUrl}/` } });
+
+			expect(loadLocalBridgeConfig().embeddedSidecar).toBe(true);
+			expect(loadLocalBridgeConfig().bridgeId).toBe("br_embedded_nb1");
+		} finally {
+			window.location.hash = origHash;
+			resetPendingLocalBridgeHashDiscoveryForTests();
+		}
+	});
 });

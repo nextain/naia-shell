@@ -1433,4 +1433,46 @@ describe("runPendingLocalBridgeAutoPair adapter fallback", () => {
 			}
 		}
 	});
+
+	it("R25 Astra NB4 + Neon Nit 1: skips consuming loopback ws://127.0.0.1 and ws://localhost relay discoveries on mobile native runtime", async () => {
+		const win = window as unknown as {
+			Capacitor?: { isNativePlatform?: () => boolean };
+		};
+		const prevCapacitor = win.Capacitor;
+		try {
+			win.Capacitor = { isNativePlatform: () => true };
+			const { peekPendingLocalBridgeHashDiscovery } = await import(
+				"../local-bridge-hash"
+			);
+
+			for (const relayUrl of [
+				"ws://127.0.0.1:3940/relay/client",
+				"ws://localhost:3940/relay/client",
+			]) {
+				bootstrapLocalBridgeHashDiscovery(
+					fakeWindow(
+						`#naia-bridge?relay=${encodeURIComponent(relayUrl)}&bridge=br_local_mob&code=123456`,
+					),
+				);
+				const fetchImpl = vi.fn(async () => jsonResponse({ ok: true }));
+				const ok = await runPendingLocalBridgeAutoPair({
+					fetchImpl: fetchImpl as unknown as typeof fetch,
+					accountTokenOverride: null,
+				});
+				expect(ok).toBe(false);
+				expect(fetchImpl).not.toHaveBeenCalled();
+				expect(peekPendingLocalBridgeHashDiscovery()).toMatchObject({
+					relayUrl,
+					bridgeId: "br_local_mob",
+					pairingCode: "123456",
+				});
+			}
+		} finally {
+			if (prevCapacitor === undefined) {
+				delete win.Capacitor;
+			} else {
+				win.Capacitor = prevCapacitor;
+			}
+		}
+	});
 });

@@ -9,6 +9,7 @@ import {
 	bindLocalBridgeAccount,
 	ensureAvailableLocalBridgeAdapter,
 	hasSavedLocalBridgeConfig,
+	isRemoteWssRelayUrl,
 	loadLocalBridgeConfig,
 	pairLocalBridge,
 	saveLocalBridgeConfig,
@@ -71,7 +72,7 @@ async function runPendingLocalBridgeAutoPairOnce(
 	}
 	if (
 		getMobileBridgeTransportPolicy().requireRemoteRelay &&
-		!isTrustedRelayCandidate
+		(!isTrustedRelayCandidate || !isRemoteWssRelayUrl(peeked.relayUrl))
 	) {
 		return false;
 	}
