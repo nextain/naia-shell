@@ -11847,7 +11847,7 @@ describe("LocalBridgeSettingsSection", () => {
 								: {
 										ok: true,
 										version: "2.0.0-B",
-										adapters: [{ id: "codex", available: true }],
+										adapters: [{ id: "claude", available: true }],
 									};
 							this.emit("message", {
 								data: JSON.stringify({
@@ -11935,13 +11935,22 @@ describe("LocalBridgeSettingsSection", () => {
 					expect(receivedText.join("")).toBe("Hello ");
 				});
 
-				// (a) Probe draft B -> relay A WS stays OPEN, Step 2 shows B unpaired reachability, top pill & cached health stay on A
+				// (a) Probe draft B -> relay A WS stays OPEN, Step 2 shows B unpaired reachability, top pill & cached health stay on A, Step 3 adapters stay on Bridge A
 				fireEvent.click(screen.getByTestId("local-bridge-probe-btn"));
 				await waitFor(() => {
 					expect(
 						screen.getByTestId("local-bridge-health-status").textContent,
-					).toContain("2.0.0-B");
+					).toBe(
+						t("localBridge.healthReachableUnpairedVersion", {
+							version: "2.0.0-B",
+						}),
+					);
 				});
+				expect(
+					screen.getByTestId("local-bridge-health-status").textContent,
+				).not.toBe(
+					t("localBridge.healthConnectedVersion", { version: "2.0.0-B" }),
+				);
 				expect(wsAClosedCount).toBe(0);
 				expect(wsAInstances[0]?.readyState).toBe(MockDualRelayWs.OPEN);
 				expect(
@@ -11951,6 +11960,15 @@ describe("LocalBridgeSettingsSection", () => {
 				expect(
 					screen.getByTestId("local-bridge-health-status").textContent,
 				).not.toContain("2.0.0-A");
+				const adapterSelect = screen.getByTestId(
+					"local-bridge-adapter",
+				) as HTMLSelectElement;
+				expect(adapterSelect.value).toBe("agy");
+				const adapterOptionValues = Array.from(adapterSelect.options).map(
+					(opt) => opt.value,
+				);
+				expect(adapterOptionValues).toContain("agy");
+				expect(adapterOptionValues).not.toContain("claude");
 
 				// (b) Click Pair on draft B with failing code -> relay A WS stays OPEN
 				fireEvent.click(screen.getByTestId("local-bridge-pair-btn"));
@@ -12180,6 +12198,57 @@ describe("LocalBridgeSettingsSection", () => {
 							.value,
 					).toBe("");
 				});
+			} finally {
+				window.location.hash = origHash;
+				resetPendingLocalBridgeHashDiscoveryForTests();
+			}
+		});
+
+		it("R25 Fix1 Blocker 1: relay-URL-only hash discovery matching active relayUrl never inherits active bridgeId and stays in pendingDiscoveryDraft", async () => {
+			const origHash = window.location.hash;
+			try {
+				localStorage.clear();
+				sessionStorage.clear();
+				resetPendingLocalBridgeHashDiscoveryForTests();
+
+				const activeRelayUrl = "wss://relay.example.test/relay/client";
+				const activeBridgeId = "br_active_1";
+				const activeTargetKey = `relay|${activeRelayUrl}|${activeBridgeId}`;
+				saveLocalBridgeConfig({
+					baseUrl: "http://127.0.0.1:3940",
+					adapter: "agy",
+					persistToken: true,
+					transportMode: "relay",
+					relayUrl: activeRelayUrl,
+					bridgeId: activeBridgeId,
+				});
+				setLocalBridgeToken("tok_active_1", true, activeTargetKey);
+
+				// Partial relay discovery with matching relayUrl but NO bridgeId
+				window.location.hash = `#naia-bridge?relay=${encodeURIComponent(activeRelayUrl)}`;
+
+				const fetchImpl = vi.fn(async () => jsonResponse({ ok: true }));
+
+				render(
+					<LocalBridgeSettingsSection
+						viewMode="full"
+						fetchImpl={fetchImpl as unknown as typeof fetch}
+					/>,
+				);
+
+				fireEvent.click(
+					screen.getByTestId("local-bridge-advanced-connection-summary"),
+				);
+
+				await waitFor(() => {
+					expect(
+						(screen.getByTestId("local-bridge-bridge-id") as HTMLInputElement)
+							.value,
+					).toBe("");
+				});
+				expect(loadLocalBridgeConfig().bridgeId).toBe(activeBridgeId);
+				expect(loadLocalBridgeConfig().relayUrl).toBe(activeRelayUrl);
+				expect(getLocalBridgeToken(activeTargetKey)).toBe("tok_active_1");
 			} finally {
 				window.location.hash = origHash;
 				resetPendingLocalBridgeHashDiscoveryForTests();

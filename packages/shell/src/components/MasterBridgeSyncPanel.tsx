@@ -474,6 +474,7 @@ export function MasterBridgeSyncPanel({
 	const promoteAbortRef = useRef<AbortController | null>(null);
 	const syncTargetSeqRef = useRef<number>(0);
 	const syncRunSeqRef = useRef<number>(0);
+	const activeSyncNowTokenRef = useRef<symbol | null>(null);
 	const readCanonicalBridgeId = useCallback(
 		(): string =>
 			typeof client.getCanonicalBridgeId === "function"
@@ -483,12 +484,15 @@ export function MasterBridgeSyncPanel({
 	);
 	const devicesBridgeIdRef = useRef<string>(readCanonicalBridgeId());
 	const reconcileCanonicalBridgeId = useCallback(
-		(opts?: { invalidateSyncRuns?: boolean }): string => {
+		(opts?: { preserveSyncRunToken?: symbol }): string => {
 			const currentId = readCanonicalBridgeId();
 			if (currentId !== devicesBridgeIdRef.current) {
 				devicesBridgeIdRef.current = currentId;
 				syncTargetSeqRef.current += 1;
-				if (opts?.invalidateSyncRuns) {
+				const shouldPreserveSyncRun =
+					opts?.preserveSyncRunToken !== undefined &&
+					opts.preserveSyncRunToken === activeSyncNowTokenRef.current;
+				if (!shouldPreserveSyncRun) {
 					syncRunSeqRef.current += 1;
 					setSyncBusy(false);
 				}
@@ -803,7 +807,7 @@ export function MasterBridgeSyncPanel({
 			syncRunSeqRef.current += 1;
 			setSyncBusy(false);
 		}
-		reconcileCanonicalBridgeId({ invalidateSyncRuns: clientChanged });
+		reconcileCanonicalBridgeId();
 		const cached = client.getCachedState();
 		const statusFromClient = client.getStatus();
 		setSyncStatus(
@@ -823,8 +827,10 @@ export function MasterBridgeSyncPanel({
 		if (typeof client.subscribeCanonicalBridgeId !== "function") {
 			return;
 		}
-		return client.subscribeCanonicalBridgeId(() => {
-			reconcileCanonicalBridgeId();
+		return client.subscribeCanonicalBridgeId((_nextId, source) => {
+			reconcileCanonicalBridgeId(
+				source ? { preserveSyncRunToken: source } : undefined,
+			);
 		});
 	}, [client, reconcileCanonicalBridgeId]);
 
@@ -1188,10 +1194,20 @@ export function MasterBridgeSyncPanel({
 		Logger.debug("MasterBridgeSyncPanel", "pullSnapshot start", {
 			mode: isRemoteWssMode ? "remote_wss" : "local_http",
 		});
+		const runToken = Symbol("sync-now");
 		try {
-			const snapshot = await client.pullSnapshot(undefined, {
-				shouldCommit: () => !isStale(),
-			});
+			let snapshot: Awaited<ReturnType<typeof client.pullSnapshot>>;
+			activeSyncNowTokenRef.current = runToken;
+			try {
+				snapshot = await client.pullSnapshot(undefined, {
+					shouldCommit: () => !isStale(),
+					canonicalChangeSource: runToken,
+				});
+			} finally {
+				if (activeSyncNowTokenRef.current === runToken) {
+					activeSyncNowTokenRef.current = null;
+				}
+			}
 			if (isStale()) return;
 			reconcileCanonicalBridgeId();
 			setSyncStatus(snapshot.status);

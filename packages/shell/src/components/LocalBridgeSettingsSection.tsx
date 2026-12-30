@@ -1468,8 +1468,8 @@ export function LocalBridgeSettingsSection({
 				...existingCfg,
 				transportMode: "relay",
 				embeddedSidecar: undefined,
-				...(discovered.relayUrl ? { relayUrl: discovered.relayUrl } : {}),
-				...(discovered.bridgeId ? { bridgeId: discovered.bridgeId } : {}),
+				relayUrl: discovered.relayUrl?.trim() || undefined,
+				bridgeId: discovered.bridgeId?.trim() || undefined,
 			};
 		}
 		let storedInDraft = false;

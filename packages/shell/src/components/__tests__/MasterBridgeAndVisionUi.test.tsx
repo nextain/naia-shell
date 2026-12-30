@@ -1956,4 +1956,114 @@ describe("Wave 2 B3 UI Components", () => {
 		expect(screen.queryByTestId("master-sync-revoke-tok-a-only")).toBeNull();
 		expect(revokePaths).toHaveLength(0);
 	});
+
+	it("R25 Fix1 Blocker 2: external canonical bridge identity transition during in-flight handleSyncNow invalidates stale sync run", async () => {
+		let resolveInFlightSnapshotA:
+			| ((res: MasterBridgeRpcResponse) => void)
+			| null = null;
+		let devicesCalls = 0;
+
+		const transport: MasterBridgeRpcTransport = {
+			targetKey: "http|http://127.0.0.1:44960",
+			async request(req) {
+				if (req.path.startsWith("/v1/master-state/snapshot")) {
+					return new Promise<MasterBridgeRpcResponse>((resolve) => {
+						resolveInFlightSnapshotA = resolve;
+					});
+				}
+				if (req.path === "/v1/master-state/meta") {
+					return {
+						status: 200,
+						body: {
+							protocolVersion: 1,
+							schemaVersion: 1,
+							bridgeId: "br_B",
+							role: "master",
+							masterEpoch: 2,
+							stateRev: 5,
+							domains: {},
+							updatedAt: "2026-12-30T12:00:00Z",
+						},
+					};
+				}
+				if (req.path === "/v1/master-state/devices") {
+					devicesCalls += 1;
+					return {
+						status: 200,
+						body: {
+							devices: [
+								{
+									tokenId: "tok-a-stale",
+									deviceName: "Bridge A Stale Device",
+									platform: "web",
+									lastSeenAt: "2026-12-30T12:00:00Z",
+									revoked: false,
+								},
+							],
+						},
+					};
+				}
+				return { status: 200, body: { ok: true } };
+			},
+		};
+
+		const client = new MasterBridgeSyncClient({
+			transport,
+			bridgeId: "br_A",
+			deviceId: "dev-r25-fix1-b2",
+			cacheAliasScope: "target:http|http://127.0.0.1:44960",
+		});
+
+		render(
+			<MasterBridgeSyncPanel
+				paired={true}
+				syncClient={client}
+				autoLoadDevices={false}
+			/>,
+		);
+
+		// Start handleSyncNow while snapshot response on br_A is held open
+		fireEvent.click(screen.getByTestId("master-sync-now-btn"));
+		await waitFor(() => {
+			expect(resolveInFlightSnapshotA).not.toBeNull();
+		});
+
+		// Trigger an external canonical bridge identity transition (br_A -> br_B) without handleSyncNow's token
+		await client.checkCompatibility();
+		expect(client.getCanonicalBridgeId()).toBe("br_B");
+
+		// Resolve the older in-flight handleSyncNow promise with br_A snapshot (stateRev: 42)
+		resolveInFlightSnapshotA!({
+			status: 200,
+			body: {
+				protocolVersion: 1,
+				schemaVersion: 1,
+				bridgeId: "br_A",
+				masterEpoch: 1,
+				stateRev: 42,
+				unchanged: false,
+				updatedAt: "2026-12-30T12:01:00Z",
+				data: {
+					settings: { theme: "dark" },
+					memory: {},
+					conversations: {},
+					apps: {},
+				},
+			},
+		});
+
+		await new Promise((r) => setTimeout(r, 30));
+
+		// Stale sync run must have been invalidated: must NOT commit v42, synced status, or br_A devices
+		expect(
+			screen
+				.getByTestId("master-sync-status-badge")
+				.getAttribute("data-sync-status"),
+		).not.toBe("synced");
+		expect(screen.getByTestId("master-sync-state-rev").textContent).not.toContain(
+			"v42",
+		);
+		expect(screen.queryByText("Bridge A Stale Device")).toBeNull();
+		expect(devicesCalls).toBe(0);
+	});
 });

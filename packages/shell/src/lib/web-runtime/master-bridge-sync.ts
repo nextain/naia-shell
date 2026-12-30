@@ -603,6 +603,7 @@ export interface PullSnapshotOptions {
 	forceFull?: boolean;
 	shouldCommit?: () => boolean;
 	expectedBridgeId?: string;
+	canonicalChangeSource?: symbol;
 }
 
 export class MasterBridgeSyncClient {
@@ -620,7 +621,7 @@ export class MasterBridgeSyncClient {
 	private lastCompatibility: MasterStateCompatibilityResult | null = null;
 	private lastConflict: MasterConflictInfo | null = null;
 	private readonly canonicalBridgeIdListeners = new Set<
-		(bridgeId: string) => void
+		(bridgeId: string, source?: symbol) => void
 	>();
 
 	constructor(options: MasterBridgeSyncClientOptions) {
@@ -655,7 +656,7 @@ export class MasterBridgeSyncClient {
 	}
 
 	subscribeCanonicalBridgeId(
-		listener: (bridgeId: string) => void,
+		listener: (bridgeId: string, source?: symbol) => void,
 	): () => void {
 		this.canonicalBridgeIdListeners.add(listener);
 		return () => {
@@ -679,7 +680,10 @@ export class MasterBridgeSyncClient {
 		return this.cacheBridgeId;
 	}
 
-	private commitCanonicalBridgeId(canonicalBridgeId: string): void {
+	private commitCanonicalBridgeId(
+		canonicalBridgeId: string,
+		source?: symbol,
+	): void {
 		const prev = this.cacheBridgeId;
 		this.cacheBridgeId = canonicalBridgeId;
 		if (this.canPersistAlias) {
@@ -695,7 +699,7 @@ export class MasterBridgeSyncClient {
 		if (canonicalBridgeId !== prev) {
 			for (const listener of this.canonicalBridgeIdListeners) {
 				try {
-					listener(canonicalBridgeId);
+					listener(canonicalBridgeId, source);
 				} catch {
 					// Listener errors must never break sync execution
 				}
@@ -1000,7 +1004,7 @@ export class MasterBridgeSyncClient {
 						updatedAt,
 					};
 				}
-				this.commitCanonicalBridgeId(bridgeId);
+				this.commitCanonicalBridgeId(bridgeId, opts?.canonicalChangeSource);
 				const refreshed: MasterStateCacheRecord = {
 					bridgeId,
 					masterEpoch,
@@ -1036,7 +1040,7 @@ export class MasterBridgeSyncClient {
 						updatedAt,
 					};
 				}
-				this.commitCanonicalBridgeId(bridgeId);
+				this.commitCanonicalBridgeId(bridgeId, opts?.canonicalChangeSource);
 				return this.pullSnapshot(domains, {
 					...opts,
 					forceFull: true,
@@ -1055,7 +1059,7 @@ export class MasterBridgeSyncClient {
 					updatedAt,
 				};
 			}
-			this.commitCanonicalBridgeId(bridgeId);
+			this.commitCanonicalBridgeId(bridgeId, opts?.canonicalChangeSource);
 			const emptyEpochRecord: MasterStateCacheRecord = {
 				bridgeId,
 				masterEpoch,
@@ -1104,7 +1108,7 @@ export class MasterBridgeSyncClient {
 			};
 		}
 
-		this.commitCanonicalBridgeId(bridgeId);
+		this.commitCanonicalBridgeId(bridgeId, opts?.canonicalChangeSource);
 		const nextRecord: MasterStateCacheRecord = {
 			bridgeId,
 			masterEpoch,
