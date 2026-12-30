@@ -3,8 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as agentBridge from "../agent-bridge";
 import {
 	clearLocalBridgeToken,
+	commitPairedLocalBridgeSession,
 	connectToAccountBridge,
 	createLocalBridgeAgent,
+	getCachedRelayTransportBearerToken,
 	getLastLocalBridgeHealth,
 	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
@@ -1280,11 +1282,34 @@ describe("reconnectPersistedLocalBridgeOnBoot", () => {
 			holdPairResponse!("tok_A_v2");
 			const okRes = await okPairPromise;
 			expect(okRes.ok).toBe(true);
+			expect(getCachedRelayTransportBearerToken()).toBe("tok_A_v2");
 			expect(getLocalBridgeToken(targetKeyA)).toBe("tok_A_v2");
 			expect(chatSocket.readyState).toBe(MockR26Ws.OPEN);
 			expect(sockets[3]!.readyState).toBe(MockR26Ws.CLOSED);
 
 			// Finish the active chat stream cleanly
+			finishChatStream!();
+			await vi.waitFor(() => {
+				expect(chatDone).toBe(true);
+			});
+
+			// Send a second chat turn on the same agent and verify it reuses the open chatSocket with the updated bearer token
+			chatDone = false;
+			finishChatStream = null;
+			lastSeenChatBearerToken = null;
+			agent.sendLine(
+				JSON.stringify({
+					type: "chat_request",
+					requestId: "req-b2-stream-2",
+					text: "hello again",
+				}),
+			);
+			await vi.waitFor(() => {
+				expect(finishChatStream).not.toBeNull();
+			});
+			expect(sockets.length).toBe(4);
+			expect(chatSocket.readyState).toBe(MockR26Ws.OPEN);
+			expect(lastSeenChatBearerToken).toBe("tok_A_v2");
 			finishChatStream!();
 			await vi.waitFor(() => {
 				expect(chatDone).toBe(true);
@@ -1476,5 +1501,163 @@ describe("reconnectPersistedLocalBridgeOnBoot", () => {
 			resetLocalBridgeRelayTransport();
 			globalThis.WebSocket = origWebSocket;
 		}
+	});
+
+	it("R26 r1 Blocker #1: snapshot read error aborts before any write in commitPairedLocalBridgeSession and saveLocalBridgeConfig", () => {
+		const cfgA = {
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "relay" as const,
+			relayUrl: "wss://relay-a.example.test/relay/client",
+			bridgeId: "br_A",
+		};
+		const cfgB = {
+			...cfgA,
+			relayUrl: "wss://relay-b.example.test/relay/client",
+			bridgeId: "br_B",
+		};
+		expect(saveLocalBridgeConfig(cfgA)).toBe(true);
+		const targetKeyA = getLocalBridgeTargetKey(cfgA);
+		const targetKeyB = getLocalBridgeTargetKey(cfgB);
+		expect(setLocalBridgeToken("tok_A_existing", true, targetKeyA)).toBe(true);
+
+		const clearedListener = vi.fn();
+		const setListener = vi.fn();
+		const offCleared = onLocalBridgeTokenCleared(clearedListener);
+		const offSet = onLocalBridgeTokenSet(setListener);
+
+		const origGetItem = Storage.prototype.getItem;
+		const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+		const removeItemSpy = vi.spyOn(Storage.prototype, "removeItem");
+
+		// (a) Throw while reading LOCAL_BRIDGE_CONFIG_KEY during commitPairedLocalBridgeSession
+		const getSpyConfig = vi
+			.spyOn(Storage.prototype, "getItem")
+			.mockImplementation(function (this: Storage, key: string) {
+				if (key === LOCAL_BRIDGE_CONFIG_KEY) {
+					throw new Error("Simulated config snapshot read error");
+				}
+				return origGetItem.call(this, key);
+			});
+
+		expect(
+			commitPairedLocalBridgeSession({
+				token: "tok_B_new",
+				persistToken: true,
+				targetKey: targetKeyB,
+				config: cfgB,
+			}),
+		).toBe(false);
+		expect(saveLocalBridgeConfig(cfgB)).toBe(false);
+		expect(setItemSpy).toHaveBeenCalledTimes(0);
+		expect(removeItemSpy).toHaveBeenCalledTimes(0);
+		expect(clearedListener).not.toHaveBeenCalled();
+		expect(setListener).not.toHaveBeenCalled();
+		getSpyConfig.mockRestore();
+
+		// (b) Throw while reading LOCAL_BRIDGE_TOKEN_KEY during commitPairedLocalBridgeSession
+		const getSpyToken = vi
+			.spyOn(Storage.prototype, "getItem")
+			.mockImplementation(function (this: Storage, key: string) {
+				if (key === LOCAL_BRIDGE_TOKEN_KEY) {
+					throw new Error("Simulated token snapshot read error");
+				}
+				return origGetItem.call(this, key);
+			});
+
+		expect(
+			commitPairedLocalBridgeSession({
+				token: "tok_B_new",
+				persistToken: true,
+				targetKey: targetKeyB,
+				config: cfgB,
+			}),
+		).toBe(false);
+		expect(setItemSpy).toHaveBeenCalledTimes(0);
+		expect(removeItemSpy).toHaveBeenCalledTimes(0);
+		expect(clearedListener).not.toHaveBeenCalled();
+		expect(setListener).not.toHaveBeenCalled();
+		getSpyToken.mockRestore();
+
+		setItemSpy.mockRestore();
+		removeItemSpy.mockRestore();
+		offCleared();
+		offSet();
+
+		// Existing token and config remain completely untouched
+		expect(getLocalBridgeToken(targetKeyA)).toBe("tok_A_existing");
+		expect(loadLocalBridgeConfig().bridgeId).toBe("br_A");
+	});
+
+	it("R26 r1 Blocker #2: other.storage partial rollback mismatch scrubs untargeted token so no cross-target leakage survives", () => {
+		const targetA = "http|http://127.0.0.1:3940";
+		const targetB = "http|http://127.0.0.1:4940";
+		expect(setLocalBridgeToken("tok_session_old", false, targetA)).toBe(true);
+		expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
+			"tok_session_old",
+		);
+		expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)).toBe(targetA);
+
+		const origRemoveItem = Storage.prototype.removeItem;
+		const origSetItem = Storage.prototype.setItem;
+		let blockedFirstSessionTokenRemove = false;
+		let blockedFirstSessionTokenOverwrite = false;
+
+		// Scrubbing sessionStorage removes LOCAL_BRIDGE_TOKEN_TARGET_KEY while leaving LOCAL_BRIDGE_TOKEN_KEY
+		// on the first scrub attempt (forcing rollback), and restoring LOCAL_BRIDGE_TOKEN_TARGET_KEY throws
+		// during rollback. Rollback must detect the mismatch and scrub sessionStorage completely.
+		const removeSpy = vi
+			.spyOn(Storage.prototype, "removeItem")
+			.mockImplementation(function (this: Storage, key: string) {
+				if (
+					this === sessionStorage &&
+					key === LOCAL_BRIDGE_TOKEN_KEY &&
+					!blockedFirstSessionTokenRemove
+				) {
+					blockedFirstSessionTokenRemove = true;
+					return;
+				}
+				return origRemoveItem.call(this, key);
+			});
+
+		const setSpy = vi
+			.spyOn(Storage.prototype, "setItem")
+			.mockImplementation(function (this: Storage, key: string, value: string) {
+				if (
+					this === sessionStorage &&
+					key === LOCAL_BRIDGE_TOKEN_KEY &&
+					value === "" &&
+					!blockedFirstSessionTokenOverwrite
+				) {
+					blockedFirstSessionTokenOverwrite = true;
+					throw new DOMException("SecurityError", "SecurityError");
+				}
+				if (
+					this === sessionStorage &&
+					key === LOCAL_BRIDGE_TOKEN_TARGET_KEY
+				) {
+					throw new DOMException("QuotaExceededError", "QuotaExceededError");
+				}
+				return origSetItem.call(this, key, value);
+			});
+
+		const committed = commitPairedLocalBridgeSession({
+			token: "tok_local_new",
+			persistToken: true,
+			targetKey: targetB,
+		});
+
+		removeSpy.mockRestore();
+		setSpy.mockRestore();
+
+		expect(committed).toBe(false);
+		expect(blockedFirstSessionTokenRemove).toBe(true);
+		expect(blockedFirstSessionTokenOverwrite).toBe(true);
+		expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+		expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)).toBeNull();
+		expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+		expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)).toBeNull();
+		expect(getLocalBridgeToken("http|http://unrelated:9999")).toBeNull();
 	});
 });

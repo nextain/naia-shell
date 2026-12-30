@@ -899,12 +899,14 @@ export function saveLocalBridgeConfig(config: LocalBridgeConfig): boolean {
 	if (local.error || !local.storage) {
 		return false;
 	}
-	let prevRawConfig: string | null = null;
-	try {
-		prevRawConfig = local.storage.getItem(LOCAL_BRIDGE_CONFIG_KEY);
-	} catch {
+	const prevConfigRead = tryReadRawStorageKey(
+		local.storage,
+		LOCAL_BRIDGE_CONFIG_KEY,
+	);
+	if (!prevConfigRead.ok) {
 		return false;
 	}
+	const prevRawConfig = prevConfigRead.value;
 	const restorePrevConfig = () => {
 		try {
 			if (prevRawConfig !== null) {
@@ -1234,12 +1236,15 @@ export function getLocalBridgeToken(expectedTargetKey?: string): string | null {
 	return entry.token;
 }
 
-function readRawStorageKey(storage: Storage | null, key: string): string | null {
-	if (!storage) return null;
+function tryReadRawStorageKey(
+	storage: Storage | null,
+	key: string,
+): { ok: true; value: string | null } | { ok: false } {
+	if (!storage) return { ok: true, value: null };
 	try {
-		return storage.getItem(key);
+		return { ok: true, value: storage.getItem(key) };
 	} catch {
-		return null;
+		return { ok: false };
 	}
 }
 
@@ -1281,25 +1286,41 @@ function commitLocalBridgeStorageTransaction(opts: {
 		return false;
 	}
 
-	const prevSessionToken = readRawStorageKey(
+	const prevSessionTokenRead = tryReadRawStorageKey(
 		session.storage,
 		LOCAL_BRIDGE_TOKEN_KEY,
 	);
-	const prevSessionTarget = readRawStorageKey(
+	const prevSessionTargetRead = tryReadRawStorageKey(
 		session.storage,
 		LOCAL_BRIDGE_TOKEN_TARGET_KEY,
 	);
-	const prevLocalToken = readRawStorageKey(
+	const prevLocalTokenRead = tryReadRawStorageKey(
 		local.storage,
 		LOCAL_BRIDGE_TOKEN_KEY,
 	);
-	const prevLocalTarget = readRawStorageKey(
+	const prevLocalTargetRead = tryReadRawStorageKey(
 		local.storage,
 		LOCAL_BRIDGE_TOKEN_TARGET_KEY,
 	);
-	const prevRawConfig = opts.config
-		? readRawStorageKey(local.storage, LOCAL_BRIDGE_CONFIG_KEY)
-		: null;
+	const prevRawConfigRead = opts.config
+		? tryReadRawStorageKey(local.storage, LOCAL_BRIDGE_CONFIG_KEY)
+		: ({ ok: true, value: null } as const);
+
+	if (
+		!prevSessionTokenRead.ok ||
+		!prevSessionTargetRead.ok ||
+		!prevLocalTokenRead.ok ||
+		!prevLocalTargetRead.ok ||
+		!prevRawConfigRead.ok
+	) {
+		return false;
+	}
+
+	const prevSessionToken = prevSessionTokenRead.value;
+	const prevSessionTarget = prevSessionTargetRead.value;
+	const prevLocalToken = prevLocalTokenRead.value;
+	const prevLocalTarget = prevLocalTargetRead.value;
+	const prevRawConfig = prevRawConfigRead.value;
 	const hadPreviousToken =
 		(prevSessionToken !== null && prevSessionToken.trim().length > 0) ||
 		(prevLocalToken !== null && prevLocalToken.trim().length > 0);
@@ -1362,15 +1383,20 @@ function commitLocalBridgeStorageTransaction(opts: {
 					prevDestTarget,
 				);
 			}
-			const restoredTok = readRawStorageKey(
+			const restoredTok = tryReadRawStorageKey(
 				dest.storage,
 				LOCAL_BRIDGE_TOKEN_KEY,
 			);
-			const restoredTgt = readRawStorageKey(
+			const restoredTgt = tryReadRawStorageKey(
 				dest.storage,
 				LOCAL_BRIDGE_TOKEN_TARGET_KEY,
 			);
-			if (restoredTok !== prevDestToken || restoredTgt !== prevDestTarget) {
+			if (
+				!restoredTok.ok ||
+				!restoredTgt.ok ||
+				restoredTok.value !== prevDestToken ||
+				restoredTgt.value !== prevDestTarget
+			) {
 				scrubTokenKeysFromStorage(dest.storage);
 			}
 		}
@@ -1391,6 +1417,22 @@ function commitLocalBridgeStorageTransaction(opts: {
 				LOCAL_BRIDGE_TOKEN_TARGET_KEY,
 				prevOtherTarget,
 			);
+			const restoredOtherTok = tryReadRawStorageKey(
+				other.storage,
+				LOCAL_BRIDGE_TOKEN_KEY,
+			);
+			const restoredOtherTgt = tryReadRawStorageKey(
+				other.storage,
+				LOCAL_BRIDGE_TOKEN_TARGET_KEY,
+			);
+			if (
+				!restoredOtherTok.ok ||
+				!restoredOtherTgt.ok ||
+				restoredOtherTok.value !== prevOtherToken ||
+				restoredOtherTgt.value !== prevOtherTarget
+			) {
+				scrubTokenKeysFromStorage(other.storage);
+			}
 		}
 		const stillHasToken =
 			readTokenEntryFromStorage(session.storage) !== null ||
@@ -1502,6 +1544,10 @@ export function commitPairedLocalBridgeSession(opts: {
 
 let cachedRelayTransport: WssRelayTransport | null = null;
 let cachedRelayKey: string | null = null;
+
+export function getCachedRelayTransportBearerToken(): string | null {
+	return cachedRelayTransport?.getBearerToken() ?? null;
+}
 
 export function resetLocalBridgeRelayTransport(): void {
 	if (cachedRelayTransport) {
