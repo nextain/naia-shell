@@ -1515,4 +1515,221 @@ describe("LocalBridgeDesktopIpc & LocalBridgeSettingsSection (Phase 2d)", () => 
 			resetLocalBridgeRelayTransport();
 		}
 	});
+
+	it("R27 B1: initial autoStartAndPairDesktopBridge rolls back atomically on LOCAL_BRIDGE_CONFIG_KEY QuotaExceededError without losing prior session", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		const priorUrl = "http://127.0.0.1:4999";
+		const priorTargetKey = `http|${priorUrl}`;
+		saveLocalBridgeConfig({
+			baseUrl: priorUrl,
+			adapter: "agy",
+			persistToken: true,
+			transportMode: "http",
+			embeddedSidecar: false,
+			bridgeId: "br_prior_http",
+		});
+		setLocalBridgeToken("tok_prior_working", true, priorTargetKey);
+
+		const origSetItem = Storage.prototype.setItem;
+		const setItemSpy = vi
+			.spyOn(Storage.prototype, "setItem")
+			.mockImplementation(function (this: Storage, key: string, value: string) {
+				if (this === localStorage && key === LOCAL_BRIDGE_CONFIG_KEY) {
+					throw new DOMException("QuotaExceededError", "QuotaExceededError");
+				}
+				return origSetItem.call(this, key, value);
+			});
+
+		try {
+			const invokeFn: DesktopIpcInvoke = vi.fn(async (cmd) => {
+				if (cmd === "naia_bridge_sidecar_start") {
+					return {
+						running: true,
+						mode: "embedded",
+						host: "127.0.0.1",
+						port: 3940,
+						pairingCode: "654321",
+						bridgeId: "br_new_embedded",
+						error: null,
+					};
+				}
+				return null;
+			});
+			const fetchImpl = vi.fn(async () =>
+				jsonResponse({
+					ok: true,
+					token: "tok_new_embedded_should_rollback",
+					tokenId: "tid-new",
+				}),
+			);
+
+			const res = await autoStartAndPairDesktopBridge({
+				invokeFn,
+				fetchImpl: fetchImpl as unknown as typeof fetch,
+				persistToken: true,
+			});
+			expect(res.ok).toBe(false);
+		} finally {
+			setItemSpy.mockRestore();
+		}
+
+		expect(loadLocalBridgeConfig().baseUrl).toBe(priorUrl);
+		expect(loadLocalBridgeConfig().bridgeId).toBe("br_prior_http");
+		expect(getLocalBridgeToken(priorTargetKey)).toBe("tok_prior_working");
+		expect(getLocalBridgeToken("http|http://127.0.0.1:3940")).toBeNull();
+	});
+
+	it("R27 B1: restartSidecarAndPairOnce rolls back atomically on LOCAL_BRIDGE_CONFIG_KEY QuotaExceededError without losing prior session", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		const priorUrl = "http://127.0.0.1:4998";
+		const priorTargetKey = `http|${priorUrl}`;
+		saveLocalBridgeConfig({
+			baseUrl: priorUrl,
+			adapter: "agy",
+			persistToken: true,
+			transportMode: "http",
+			embeddedSidecar: false,
+			bridgeId: "br_prior_restart",
+		});
+		setLocalBridgeToken("tok_prior_restart", true, priorTargetKey);
+
+		const origSetItem = Storage.prototype.setItem;
+		const setItemSpy = vi
+			.spyOn(Storage.prototype, "setItem")
+			.mockImplementation(function (this: Storage, key: string, value: string) {
+				if (this === localStorage && key === LOCAL_BRIDGE_CONFIG_KEY) {
+					throw new DOMException("QuotaExceededError", "QuotaExceededError");
+				}
+				return origSetItem.call(this, key, value);
+			});
+
+		let startCalls = 0;
+		try {
+			const invokeFn: DesktopIpcInvoke = vi.fn(async (cmd) => {
+				if (cmd === "naia_bridge_sidecar_start") {
+					startCalls += 1;
+					return {
+						running: true,
+						mode: "embedded",
+						host: "127.0.0.1",
+						port: startCalls === 1 ? 3941 : 3942,
+						pairingCode: startCalls === 1 ? "111111" : "222222",
+						bridgeId: "br_restarted_embedded",
+						error: null,
+					};
+				}
+				return null;
+			});
+			let pairCalls = 0;
+			const fetchImpl = vi.fn(async () => {
+				pairCalls += 1;
+				if (pairCalls === 1) {
+					return jsonResponse({ error: "invalid_code" }, 401);
+				}
+				return jsonResponse({
+					ok: true,
+					token: "tok_restarted_should_rollback",
+					tokenId: "tid-restarted",
+				});
+			});
+
+			const res = await autoStartAndPairDesktopBridge({
+				invokeFn,
+				fetchImpl: fetchImpl as unknown as typeof fetch,
+				persistToken: true,
+			});
+			expect(res.ok).toBe(false);
+			expect(startCalls).toBe(2);
+		} finally {
+			setItemSpy.mockRestore();
+		}
+
+		expect(loadLocalBridgeConfig().baseUrl).toBe(priorUrl);
+		expect(loadLocalBridgeConfig().bridgeId).toBe("br_prior_restart");
+		expect(getLocalBridgeToken(priorTargetKey)).toBe("tok_prior_restart");
+		expect(getLocalBridgeToken("http|http://127.0.0.1:3942")).toBeNull();
+	});
+
+	it("R27 B1: tryReuseExistingToken returns ok:false on config QuotaExceededError and preserves legacy untargeted token", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		const sameUrl = "http://127.0.0.1:3943";
+		const sameTargetKey = `http|${sameUrl}`;
+		saveLocalBridgeConfig({
+			baseUrl: sameUrl,
+			adapter: "agy",
+			persistToken: true,
+			transportMode: "http",
+			embeddedSidecar: false,
+		});
+		// Store a legacy untargeted token directly
+		localStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok_legacy_reuse");
+
+		const origSetItem = Storage.prototype.setItem;
+		const setItemSpy = vi
+			.spyOn(Storage.prototype, "setItem")
+			.mockImplementation(function (this: Storage, key: string, value: string) {
+				if (this === localStorage && key === LOCAL_BRIDGE_CONFIG_KEY) {
+					throw new DOMException("QuotaExceededError", "QuotaExceededError");
+				}
+				return origSetItem.call(this, key, value);
+			});
+
+		try {
+			const invokeFn: DesktopIpcInvoke = vi.fn(async (cmd) => {
+				if (cmd === "naia_bridge_sidecar_start") {
+					return {
+						running: true,
+						mode: "embedded",
+						host: "127.0.0.1",
+						port: 3943,
+						pairingCode: null,
+						bridgeId: "br_embedded_reuse",
+						error: null,
+					};
+				}
+				return null;
+			});
+
+			const resLegacy = await autoStartAndPairDesktopBridge({
+				invokeFn,
+				persistToken: true,
+			});
+			expect(resLegacy.ok).toBe(false);
+			// Legacy untargeted credential must NOT have been wiped
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
+				"tok_legacy_reuse",
+			);
+
+			// Now test with a targeted token (storedTokenTarget !== null)
+			setItemSpy.mockRestore();
+			setLocalBridgeToken("tok_targeted_reuse", true, sameTargetKey);
+			const setItemSpy2 = vi
+				.spyOn(Storage.prototype, "setItem")
+				.mockImplementation(function (
+					this: Storage,
+					key: string,
+					value: string,
+				) {
+					if (this === localStorage && key === LOCAL_BRIDGE_CONFIG_KEY) {
+						throw new DOMException("QuotaExceededError", "QuotaExceededError");
+					}
+					return origSetItem.call(this, key, value);
+				});
+			try {
+				const resTargeted = await autoStartAndPairDesktopBridge({
+					invokeFn,
+					persistToken: true,
+				});
+				expect(resTargeted.ok).toBe(false);
+			} finally {
+				setItemSpy2.mockRestore();
+			}
+			expect(getLocalBridgeToken(sameTargetKey)).toBe("tok_targeted_reuse");
+		} finally {
+			setItemSpy.mockRestore();
+		}
+	});
 });

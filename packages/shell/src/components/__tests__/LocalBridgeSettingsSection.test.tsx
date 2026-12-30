@@ -12480,5 +12480,46 @@ describe("LocalBridgeSettingsSection", () => {
 				globalThis.WebSocket = origWebSocket;
 			}
 		});
+
+		it("R27 Astra NB1 & NB3: unpaired desktop/web with partial relay discovery disables Probe/Pair, sets data-track-id, and shows localized guidance", async () => {
+			const origHash = window.location.hash;
+			try {
+				localStorage.clear();
+				sessionStorage.clear();
+				resetPendingLocalBridgeHashDiscoveryForTests();
+				resetLocalBridgeRelayTransport();
+
+				// Unpaired desktop/web with partial relay discovery (relayUrl + code, missing bridgeId)
+				window.location.hash = `#naia-bridge?relay=${encodeURIComponent("wss://relay-partial.example.test/relay/client")}&code=654321`;
+
+				render(<LocalBridgeSettingsSection viewMode="full" />);
+
+				const probeBtn = screen.getByTestId(
+					"local-bridge-probe-btn",
+				) as HTMLButtonElement;
+				const pairBtn = screen.getByTestId(
+					"local-bridge-pair-btn",
+				) as HTMLButtonElement;
+
+				expect(probeBtn.getAttribute("data-track-id")).toBe(
+					"settings.local-bridge.probe",
+				);
+				expect(pairBtn.getAttribute("data-track-id")).toBe(
+					"settings.local-bridge.pair",
+				);
+
+				await waitFor(() => {
+					expect(probeBtn.disabled).toBe(true);
+					expect(pairBtn.disabled).toBe(true);
+				});
+
+				const hint = screen.getByTestId("local-bridge-relay-incomplete-hint");
+				expect(hint.textContent?.trim().length).toBeGreaterThan(0);
+			} finally {
+				window.location.hash = origHash;
+				resetPendingLocalBridgeHashDiscoveryForTests();
+				resetLocalBridgeRelayTransport();
+			}
+		});
 	});
 });

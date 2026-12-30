@@ -2262,4 +2262,114 @@ describe("Wave 2 B3 UI Components", () => {
 		await new Promise((r) => setTimeout(r, 30));
 		expect(screen.queryByText("Old Client A Device")).toBeNull();
 	});
+
+	it("R27 B3: in-memory shared canonical identity wins over stale persisted alias on QuotaExceededError and immediately clears panel devices", async () => {
+		const storage = createMemoryStorage();
+		const targetKey = "http|http://127.0.0.1:49273";
+
+		const panelClient = new MasterBridgeSyncClient({
+			transport: {
+				targetKey,
+				async request(req): Promise<MasterBridgeRpcResponse> {
+					if (req.path === "/v1/master-state/devices") {
+						return {
+							status: 200,
+							body: {
+								devices: [
+									{
+										tokenId: "tok-quota-br-a",
+										deviceName: "Bridge A Device Under Quota",
+										platform: "web",
+										lastSeenAt: "2026-12-30T12:00:00Z",
+										revoked: false,
+									},
+								],
+							},
+						};
+					}
+					return {
+						status: 200,
+						body: {
+							protocolVersion: 1,
+							schemaVersion: 1,
+							bridgeId: "br_A",
+							masterEpoch: 1,
+							stateRev: 1,
+							unchanged: false,
+							updatedAt: "2026-12-30T12:00:00Z",
+							data: { settings: {} },
+						},
+					};
+				},
+			},
+			bridgeId: "default",
+			deviceId: "dev-r27-b3-panel",
+			storage,
+		});
+
+		// Prime br_A so persisted alias is "br_A"
+		await panelClient.pullSnapshot(["settings"]);
+		expect(panelClient.getCanonicalBridgeId()).toBe("br_A");
+
+		render(
+			<MasterBridgeSyncPanel
+				paired={true}
+				syncClient={panelClient}
+				autoLoadDevices={true}
+			/>,
+		);
+
+		await waitFor(() => {
+			expect(screen.getByText("Bridge A Device Under Quota")).toBeTruthy();
+		});
+		expect(screen.getByTestId("master-sync-revoke-tok-quota-br-a")).toBeTruthy();
+
+		// Now force alias writes to fail with QuotaExceededError (leaving stale "br_A" in storage)
+		const origSetItem = storage.setItem.bind(storage);
+		storage.setItem = (key: string, value: string) => {
+			if (key.includes("alias:")) {
+				throw new DOMException("QuotaExceededError", "QuotaExceededError");
+			}
+			origSetItem(key, value);
+		};
+
+		// Separate client commits "bridge-long-B" on the same storage/targetKey
+		const otherClient = new MasterBridgeSyncClient({
+			transport: {
+				targetKey,
+				async request(): Promise<MasterBridgeRpcResponse> {
+					return {
+						status: 200,
+						body: {
+							protocolVersion: 1,
+							schemaVersion: 1,
+							bridgeId: "bridge-long-B",
+							masterEpoch: 2,
+							stateRev: 1,
+							unchanged: false,
+							updatedAt: "2026-12-30T12:05:00Z",
+							data: { settings: {} },
+						},
+					};
+				},
+			},
+			bridgeId: "default",
+			deviceId: "dev-r27-b3-other",
+			storage,
+		});
+
+		await otherClient.pullSnapshot(["settings"], { forceFull: true });
+
+		// In-memory shared canonical ID must win over stale persisted "br_A"
+		expect(otherClient.getCanonicalBridgeId()).toBe("bridge-long-B");
+		expect(panelClient.getCanonicalBridgeId()).toBe("bridge-long-B");
+
+		// Panel must immediately clear br_A's stale devices & Revoke button
+		await waitFor(() => {
+			expect(screen.queryByText("Bridge A Device Under Quota")).toBeNull();
+			expect(
+				screen.queryByTestId("master-sync-revoke-tok-quota-br-a"),
+			).toBeNull();
+		});
+	});
 });

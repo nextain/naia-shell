@@ -1660,4 +1660,232 @@ describe("reconnectPersistedLocalBridgeOnBoot", () => {
 		expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)).toBeNull();
 		expect(getLocalBridgeToken("http|http://unrelated:9999")).toBeNull();
 	});
+
+	it("R27 B4: standalone saveLocalBridgeConfig preserves legacy untargeted token when LOCAL_BRIDGE_CONFIG_KEY throws QuotaExceededError", () => {
+		const cfgA = {
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+			bridgeId: "br_legacy_a",
+		};
+		expect(saveLocalBridgeConfig(cfgA)).toBe(true);
+		// Store a legacy untargeted token in localStorage
+		localStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok_legacy_untargeted_b4");
+		localStorage.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
+
+		const origSetItem = Storage.prototype.setItem;
+		const setSpy = vi
+			.spyOn(Storage.prototype, "setItem")
+			.mockImplementation(function (this: Storage, key: string, value: string) {
+				if (this === localStorage && key === LOCAL_BRIDGE_CONFIG_KEY) {
+					throw new DOMException("QuotaExceededError", "QuotaExceededError");
+				}
+				return origSetItem.call(this, key, value);
+			});
+
+		const saved = saveLocalBridgeConfig({
+			...cfgA,
+			baseUrl: "http://127.0.0.1:4940",
+			bridgeId: "br_legacy_b",
+		});
+		setSpy.mockRestore();
+
+		expect(saved).toBe(false);
+		expect(loadLocalBridgeConfig().baseUrl).toBe("http://127.0.0.1:3940");
+		expect(loadLocalBridgeConfig().bridgeId).toBe("br_legacy_a");
+		// Legacy untargeted credential must remain 100% intact
+		expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
+			"tok_legacy_untargeted_b4",
+		);
+		expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)).toBeNull();
+	});
+
+	it("R27 B4: standalone saveLocalBridgeConfig fails fast with zero mutations when getItem throws on LOCAL_BRIDGE_TOKEN_KEY", () => {
+		const cfgA = {
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+		expect(saveLocalBridgeConfig(cfgA)).toBe(true);
+
+		const origGetItem = Storage.prototype.getItem;
+		const setSpy = vi.spyOn(Storage.prototype, "setItem");
+		const removeSpy = vi.spyOn(Storage.prototype, "removeItem");
+		const getSpy = vi
+			.spyOn(Storage.prototype, "getItem")
+			.mockImplementation(function (this: Storage, key: string) {
+				if (this === localStorage && key === LOCAL_BRIDGE_TOKEN_KEY) {
+					throw new DOMException("SecurityError", "SecurityError");
+				}
+				return origGetItem.call(this, key);
+			});
+
+		const saved = saveLocalBridgeConfig({
+			...cfgA,
+			baseUrl: "http://127.0.0.1:4941",
+		});
+
+		getSpy.mockRestore();
+		expect(saved).toBe(false);
+		expect(setSpy).not.toHaveBeenCalled();
+		expect(removeSpy).not.toHaveBeenCalled();
+		setSpy.mockRestore();
+		removeSpy.mockRestore();
+		expect(loadLocalBridgeConfig().baseUrl).toBe("http://127.0.0.1:3940");
+	});
+
+	it("R27 Neon NB1: Relay -> HTTP pairLocalBridge closes open cachedRelayTransport only after commit succeeds", async () => {
+		const origWebSocket = globalThis.WebSocket;
+		const sockets: Array<{ readyState: number; close: ReturnType<typeof vi.fn> }> = [];
+		class MockRelayWs {
+			static CONNECTING = 0;
+			static OPEN = 1;
+			static CLOSING = 2;
+			static CLOSED = 3;
+			readyState = MockRelayWs.OPEN;
+			private listeners = new Map<string, Set<(ev?: unknown) => void>>();
+			addEventListener(type: string, fn: (ev?: unknown) => void) {
+				let set = this.listeners.get(type);
+				if (!set) {
+					set = new Set();
+					this.listeners.set(type, set);
+				}
+				set.add(fn);
+			}
+			removeEventListener(type: string, fn: (ev?: unknown) => void) {
+				this.listeners.get(type)?.delete(fn);
+			}
+			private emit(type: string, ev?: unknown) {
+				for (const fn of this.listeners.get(type) ?? []) {
+					fn(ev);
+				}
+			}
+			close = vi.fn(() => {
+				this.readyState = MockRelayWs.CLOSED;
+				this.emit("close", { code: 1000, reason: "" });
+			});
+			send = vi.fn((raw: string) => {
+				const frame = JSON.parse(raw) as {
+					requestId?: string;
+					type?: string;
+				};
+				if (frame.type === "rpc_request" && frame.requestId) {
+					queueMicrotask(() => {
+						this.emit("message", {
+							data: JSON.stringify({
+								type: "rpc_response",
+								requestId: frame.requestId,
+								status: 200,
+								headers: { "content-type": "application/json" },
+								body: {
+									ok: true,
+									version: "2.0.0",
+									adapters: [],
+								},
+							}),
+						});
+					});
+				}
+			});
+			constructor() {
+				sockets.push(this);
+				queueMicrotask(() => {
+					this.emit("open");
+					this.emit("message", {
+						data: JSON.stringify({
+							type: "relay_ready",
+							bridgeOnline: true,
+						}),
+					});
+				});
+			}
+		}
+
+		try {
+			globalThis.WebSocket = MockRelayWs as unknown as typeof WebSocket;
+			resetLocalBridgeRelayTransport();
+
+			const relayCfg = {
+				baseUrl: "http://127.0.0.1:3940",
+				adapter: "agy" as const,
+				persistToken: true,
+				transportMode: "relay" as const,
+				relayUrl: "wss://relay-nb1.example.test/relay/client",
+				bridgeId: "br_relay_nb1",
+			};
+			const relayTargetKey = getLocalBridgeTargetKey(relayCfg);
+			saveLocalBridgeConfig(relayCfg);
+			setLocalBridgeToken("tok_relay_nb1", true, relayTargetKey);
+
+			// Open cachedRelayTransport via probeLocalBridge
+			const relayProbe = await probeLocalBridge(relayCfg.baseUrl, undefined, {
+				transportMode: "relay",
+				relayUrl: relayCfg.relayUrl,
+				bridgeId: relayCfg.bridgeId,
+			});
+			expect(relayProbe.ok).toBe(true);
+			expect(sockets.length).toBe(1);
+			expect(getCachedRelayTransportBearerToken()).toBe("tok_relay_nb1");
+			expect(sockets[0]!.readyState).toBe(MockRelayWs.OPEN);
+
+			// 1) Failed HTTP commit (QuotaExceededError) must keep live relay socket open
+			const origSetItem = Storage.prototype.setItem;
+			const setSpy = vi
+				.spyOn(Storage.prototype, "setItem")
+				.mockImplementation(function (this: Storage, key: string, value: string) {
+					if (this === localStorage && key === LOCAL_BRIDGE_CONFIG_KEY) {
+						throw new DOMException("QuotaExceededError", "QuotaExceededError");
+					}
+					return origSetItem.call(this, key, value);
+				});
+			const failedHttpPair = await pairLocalBridge(
+				"http://127.0.0.1:3949",
+				"123456",
+				{
+					transportMode: "http",
+					persistToken: true,
+					commitConfig: {
+						baseUrl: "http://127.0.0.1:3949",
+						adapter: "agy",
+						persistToken: true,
+						transportMode: "http",
+					},
+					fetchImpl: vi.fn(async () =>
+						jsonResponse({ ok: true, token: "tok_http_fail" }),
+					) as unknown as typeof fetch,
+				},
+			);
+			setSpy.mockRestore();
+			expect(failedHttpPair.ok).toBe(false);
+			expect(sockets[0]!.close).not.toHaveBeenCalled();
+			expect(getCachedRelayTransportBearerToken()).toBe("tok_relay_nb1");
+
+			// 2) Successful HTTP commit closes cachedRelayTransport
+			const okHttpPair = await pairLocalBridge(
+				"http://127.0.0.1:3949",
+				"123456",
+				{
+					transportMode: "http",
+					persistToken: true,
+					commitConfig: {
+						baseUrl: "http://127.0.0.1:3949",
+						adapter: "agy",
+						persistToken: true,
+						transportMode: "http",
+					},
+					fetchImpl: vi.fn(async () =>
+						jsonResponse({ ok: true, token: "tok_http_ok" }),
+					) as unknown as typeof fetch,
+				},
+			);
+			expect(okHttpPair.ok).toBe(true);
+			expect(sockets[0]!.close).toHaveBeenCalledTimes(1);
+			expect(getCachedRelayTransportBearerToken()).toBeNull();
+		} finally {
+			resetLocalBridgeRelayTransport();
+			globalThis.WebSocket = origWebSocket;
+		}
+	});
 });

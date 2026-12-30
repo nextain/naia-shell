@@ -69,7 +69,7 @@ flagship public surface of the Naia Visual Agent stack.
 | `packages/naia-mcp` (`@nextain/naia-mcp` `0.2.0`) | Memory & knowledge-base MCP server (personal namespaces, browser-gated tools) |
 | `packages/character-player` (`@naia/character-player`) | Zero-dependency browser player for Character Cards + `.nva` avatars |
 | `packages/bgm-sidecar` (`@naia/bgm-sidecar`) | Environment sidecar (BGM) — survives even if the brain dies |
-| `packages/ego-host` (`@nextain/naia-ego-host`) | Local ego-host runtime helpers |
+| `packages/ego-host` (`@nextain/naia-ego-host`) | Background browser host for agent-driven web tasks (standalone Playwright/CDP automation) |
 | `src/main` | Hexagonal TypeScript core (domain / app / ports / adapters / composition) |
 
 ## Try in 10 seconds (zero install)

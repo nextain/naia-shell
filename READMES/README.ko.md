@@ -70,7 +70,7 @@ Store(MAS)** 샌드박스 빌드(`packages/shell/src-tauri/tauri.conf.mas.json`,
 | `packages/naia-mcp` (`@nextain/naia-mcp` `0.2.0`) | 메모리·지식 베이스 MCP 서버 (개인 네임스페이스, 브라우저 게이트 도구) |
 | `packages/character-player` (`@naia/character-player`) | 캐릭터 카드 + `.nva` 아바타용 무의존 브라우저 플레이어 |
 | `packages/bgm-sidecar` (`@naia/bgm-sidecar`) | 환경 사이드카 (BGM) — 뇌가 죽어도 살아남음 |
-| `packages/ego-host` (`@nextain/naia-ego-host`) | 로컬 ego-host 런타임 헬퍼 |
+| `packages/ego-host` (`@nextain/naia-ego-host`) | 에이전트 웹 작업을 위한 백그라운드 브라우저 호스트 (독립 Playwright/CDP 자동화) |
 | `src/main` | 헥사고날 TypeScript 코어 (domain / app / ports / adapters / composition) |
 
 ## 10초 만에 체험 (무설치)

@@ -864,7 +864,11 @@ describe("desktop-bridge-boot (#11 zero-setup auto-master boot)", () => {
 			});
 			expect(resA.status).toBe("failed");
 			expect(activateA).not.toHaveBeenCalled();
-			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+			// R27 B1: atomic rollback preserves existing legacy credential on quota failure
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
+				"tok_legacy_untargeted_a",
+			);
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)).toBeNull();
 		} finally {
 			failTargetSpy.mockRestore();
 		}

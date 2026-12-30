@@ -907,6 +907,73 @@ export function saveLocalBridgeConfig(config: LocalBridgeConfig): boolean {
 		return false;
 	}
 	const prevRawConfig = prevConfigRead.value;
+	const prevTargetKey = getLocalBridgeTargetKey(loadLocalBridgeConfig());
+	const nextTargetKey = getLocalBridgeTargetKey(sanitized);
+
+	let legacyStorage: Storage | null = null;
+	if (prevTargetKey !== nextTargetKey) {
+		const session = getStorageSafe("session");
+		if (session.error) {
+			return false;
+		}
+		const prevLocalTokRead = tryReadRawStorageKey(
+			local.storage,
+			LOCAL_BRIDGE_TOKEN_KEY,
+		);
+		const prevLocalTgtRead = tryReadRawStorageKey(
+			local.storage,
+			LOCAL_BRIDGE_TOKEN_TARGET_KEY,
+		);
+		const prevSessionTokRead = tryReadRawStorageKey(
+			session.storage,
+			LOCAL_BRIDGE_TOKEN_KEY,
+		);
+		const prevSessionTgtRead = tryReadRawStorageKey(
+			session.storage,
+			LOCAL_BRIDGE_TOKEN_TARGET_KEY,
+		);
+		if (
+			!prevLocalTokRead.ok ||
+			!prevLocalTgtRead.ok ||
+			!prevSessionTokRead.ok ||
+			!prevSessionTgtRead.ok
+		) {
+			return false;
+		}
+		let prevPersistTokenAllowed = true;
+		if (prevRawConfig) {
+			try {
+				const parsed = JSON.parse(prevRawConfig) as {
+					persistToken?: unknown;
+				} | null;
+				if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+					prevPersistTokenAllowed = parsed.persistToken !== false;
+				}
+			} catch {
+				// malformed config defaults to allowing persistence
+			}
+		}
+		const sessionHasToken =
+			prevSessionTokRead.value !== null &&
+			prevSessionTokRead.value.trim().length > 0;
+		const sessionHasTarget =
+			prevSessionTgtRead.value !== null &&
+			prevSessionTgtRead.value.trim().length > 0;
+		const localHasToken =
+			prevLocalTokRead.value !== null &&
+			prevLocalTokRead.value.trim().length > 0;
+		const localHasTarget =
+			prevLocalTgtRead.value !== null &&
+			prevLocalTgtRead.value.trim().length > 0;
+		if (sessionHasToken) {
+			if (!sessionHasTarget) {
+				legacyStorage = session.storage;
+			}
+		} else if (prevPersistTokenAllowed && localHasToken && !localHasTarget) {
+			legacyStorage = local.storage;
+		}
+	}
+
 	const restorePrevConfig = () => {
 		try {
 			if (prevRawConfig !== null) {
@@ -918,55 +985,41 @@ export function saveLocalBridgeConfig(config: LocalBridgeConfig): boolean {
 			// best-effort rollback
 		}
 	};
+
+	const serialized = JSON.stringify(sanitized);
 	try {
-		const prevTargetKey = getLocalBridgeTargetKey(loadLocalBridgeConfig());
-		const nextTargetKey = getLocalBridgeTargetKey(sanitized);
-		if (prevTargetKey !== nextTargetKey) {
-			const entry = readStoredLocalBridgeTokenEntry();
-			if (entry !== null && entry.targetKey === null) {
-				let associated = false;
-				try {
-					if (
-						entry.storage === "session" &&
-						typeof sessionStorage !== "undefined"
-					) {
-						sessionStorage.setItem(
-							LOCAL_BRIDGE_TOKEN_TARGET_KEY,
-							prevTargetKey,
-						);
-						associated =
-							sessionStorage
-								.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)
-								?.trim() === prevTargetKey;
-					} else if (entry.storage === "local") {
-						local.storage.setItem(
-							LOCAL_BRIDGE_TOKEN_TARGET_KEY,
-							prevTargetKey,
-						);
-						associated =
-							local.storage
-								.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)
-								?.trim() === prevTargetKey;
-					}
-				} catch {
-					associated = false;
-				}
-				if (!associated) {
-					clearLocalBridgeToken();
-				}
-			}
-		}
-		const serialized = JSON.stringify(sanitized);
 		local.storage.setItem(LOCAL_BRIDGE_CONFIG_KEY, serialized);
-		if (local.storage.getItem(LOCAL_BRIDGE_CONFIG_KEY) !== serialized) {
+		const verifyRead = tryReadRawStorageKey(
+			local.storage,
+			LOCAL_BRIDGE_CONFIG_KEY,
+		);
+		if (!verifyRead.ok || verifyRead.value !== serialized) {
 			restorePrevConfig();
 			return false;
 		}
-		return true;
 	} catch {
 		restorePrevConfig();
 		return false;
 	}
+
+	if (prevTargetKey !== nextTargetKey && legacyStorage) {
+		let associated = false;
+		try {
+			legacyStorage.setItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY, prevTargetKey);
+			const verifyTarget = tryReadRawStorageKey(
+				legacyStorage,
+				LOCAL_BRIDGE_TOKEN_TARGET_KEY,
+			);
+			associated =
+				verifyTarget.ok && verifyTarget.value?.trim() === prevTargetKey;
+		} catch {
+			associated = false;
+		}
+		if (!associated) {
+			clearLocalBridgeToken();
+		}
+	}
+	return true;
 }
 
 function getStorageSafe(kind: "local" | "session"): {
@@ -1336,24 +1389,6 @@ function commitLocalBridgeStorageTransaction(opts: {
 	let scrubbedOther = false;
 
 	const rollback = (): boolean => {
-		if (wroteConfig && local.storage) {
-			try {
-				if (prevRawConfig === null) {
-					local.storage.removeItem(LOCAL_BRIDGE_CONFIG_KEY);
-				} else if (
-					local.storage.getItem(LOCAL_BRIDGE_CONFIG_KEY) !== prevRawConfig
-				) {
-					local.storage.removeItem(LOCAL_BRIDGE_CONFIG_KEY);
-					local.storage.setItem(LOCAL_BRIDGE_CONFIG_KEY, prevRawConfig);
-				}
-			} catch {
-				restoreRawStorageKey(
-					local.storage,
-					LOCAL_BRIDGE_CONFIG_KEY,
-					prevRawConfig,
-				);
-			}
-		}
 		if (wroteDestToken || wroteDestTarget) {
 			try {
 				const curTok = dest.storage!.getItem(LOCAL_BRIDGE_TOKEN_KEY);
@@ -1398,6 +1433,24 @@ function commitLocalBridgeStorageTransaction(opts: {
 				restoredTgt.value !== prevDestTarget
 			) {
 				scrubTokenKeysFromStorage(dest.storage);
+			}
+		}
+		if (wroteConfig && local.storage) {
+			try {
+				if (prevRawConfig === null) {
+					local.storage.removeItem(LOCAL_BRIDGE_CONFIG_KEY);
+				} else if (
+					local.storage.getItem(LOCAL_BRIDGE_CONFIG_KEY) !== prevRawConfig
+				) {
+					local.storage.removeItem(LOCAL_BRIDGE_CONFIG_KEY);
+					local.storage.setItem(LOCAL_BRIDGE_CONFIG_KEY, prevRawConfig);
+				}
+			} catch {
+				restoreRawStorageKey(
+					local.storage,
+					LOCAL_BRIDGE_CONFIG_KEY,
+					prevRawConfig,
+				);
 			}
 		}
 		if (scrubbedOther && other.storage) {
@@ -2433,6 +2486,7 @@ export async function pairLocalBridge(
 				error: "Failed to store bridge credential in browser storage",
 			};
 		}
+		resetLocalBridgeRelayTransport();
 		setLastLocalBridgeHealth({ ok: true }, pairedTargetKey);
 		return {
 			ok: true,

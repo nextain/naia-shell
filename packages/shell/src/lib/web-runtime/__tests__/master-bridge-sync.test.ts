@@ -2818,4 +2818,196 @@ describe("MasterBridgeSyncClient", () => {
 		expect(result?.endpoint).toBeUndefined();
 		expect(loadLocalBridgeConfig().endpoint).toBeUndefined();
 	});
+
+	it("R27 B2: in-flight pushDomainPatch with omitted bridgeId after cross-client alias switch returns ok:false and never poisons br_B cache", async () => {
+		const storage = createMemoryStorage();
+		let resolvePatchA: ((res: MasterBridgeRpcResponse) => void) | null = null;
+		const clientA = new MasterBridgeSyncClient({
+			transport: {
+				targetKey: "http|http://127.0.0.1:49270",
+				async request(req): Promise<MasterBridgeRpcResponse> {
+					if (req.path === "/v1/master-state/patch") {
+						return new Promise<MasterBridgeRpcResponse>((resolve) => {
+							resolvePatchA = resolve;
+						});
+					}
+					return {
+						status: 200,
+						body: {
+							protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+							schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+							bridgeId: "br_A",
+							masterEpoch: 1,
+							stateRev: 5,
+							unchanged: false,
+							data: { settings: { bridgeAdapter: "claude" } },
+							updatedAt: "2026-12-30T10:00:00Z",
+						},
+					};
+				},
+			},
+			bridgeId: "default",
+			deviceId: "dev-r27-a",
+			storage,
+		});
+
+		const clientB = new MasterBridgeSyncClient({
+			transport: {
+				targetKey: "http|http://127.0.0.1:49270",
+				async request(): Promise<MasterBridgeRpcResponse> {
+					return {
+						status: 200,
+						body: {
+							protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+							schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+							bridgeId: "br_B",
+							masterEpoch: 1,
+							stateRev: 1,
+							unchanged: false,
+							data: { settings: { bridgeAdapter: "codex" } },
+							updatedAt: "2026-12-30T10:05:00Z",
+						},
+					};
+				},
+			},
+			bridgeId: "default",
+			deviceId: "dev-r27-b",
+			storage,
+		});
+
+		// Prime clientA on br_A (stateRev 5)
+		await clientA.pullSnapshot(["settings"]);
+		expect(clientA.getCanonicalBridgeId()).toBe("br_A");
+		expect(clientA.getCachedState()?.bridgeId).toBe("br_A");
+
+		// Start in-flight pushDomainPatch on clientA
+		const patchPromise = clientA.pushDomainPatch("settings", {
+			bridgeAdapter: "agy",
+		});
+		await vi.waitFor(() => {
+			expect(resolvePatchA).not.toBeNull();
+		});
+
+		// Separate clientB switches shared canonical alias to br_B (stateRev 1)
+		await clientB.pullSnapshot(["settings"], { forceFull: true });
+		expect(clientB.getCanonicalBridgeId()).toBe("br_B");
+		// getCachedState() on clientA must immediately reflect cross-client canonical switch
+		expect(clientA.getCachedState()?.bridgeId).toBe("br_B");
+		expect(clientA.getCachedState()?.stateRev).toBe(1);
+
+		// Delayed patch response from br_A arrives WITHOUT bridgeId (real wire shape)
+		resolvePatchA!({
+			status: 200,
+			body: {
+				ok: true,
+				stateRev: 6,
+				domainRev: 6,
+				masterEpoch: 1,
+				domain: "settings",
+				updatedAt: "2026-12-30T10:06:00Z",
+			},
+		});
+		const patchRes = await patchPromise;
+		expect(patchRes.ok).toBe(false);
+		expect(patchRes.errorCode).toBe("stale_master_epoch");
+		// Alias and br_B cache must remain untouched
+		expect(clientB.getCanonicalBridgeId()).toBe("br_B");
+		expect(clientB.getCachedState()?.bridgeId).toBe("br_B");
+		expect(clientB.getCachedState()?.stateRev).toBe(1);
+		expect(
+			(clientB.getCachedState()?.domains.settings as { bridgeAdapter?: string })
+				?.bridgeAdapter,
+		).toBe("codex");
+	});
+
+	it("R27 B2: in-flight checkCompatibility from br_A after cross-client switch to br_B does not revert alias or status", async () => {
+		const storage = createMemoryStorage();
+		let resolveMetaA: ((res: MasterBridgeRpcResponse) => void) | null = null;
+		const clientA = new MasterBridgeSyncClient({
+			transport: {
+				targetKey: "http|http://127.0.0.1:49271",
+				async request(req): Promise<MasterBridgeRpcResponse> {
+					if (req.path === "/v1/master-state/meta") {
+						return new Promise<MasterBridgeRpcResponse>((resolve) => {
+							resolveMetaA = resolve;
+						});
+					}
+					return {
+						status: 200,
+						body: {
+							protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+							schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+							bridgeId: "br_A",
+							masterEpoch: 1,
+							stateRev: 2,
+							unchanged: false,
+							data: { settings: {} },
+							updatedAt: "2026-12-30T10:00:00Z",
+						},
+					};
+				},
+			},
+			bridgeId: "default",
+			deviceId: "dev-r27-meta-a",
+			storage,
+		});
+
+		const clientB = new MasterBridgeSyncClient({
+			transport: {
+				targetKey: "http|http://127.0.0.1:49271",
+				async request(): Promise<MasterBridgeRpcResponse> {
+					return {
+						status: 200,
+						body: {
+							protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+							schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+							bridgeId: "br_B",
+							masterEpoch: 2,
+							stateRev: 1,
+							unchanged: false,
+							data: { settings: {} },
+							updatedAt: "2026-12-30T10:05:00Z",
+						},
+					};
+				},
+			},
+			bridgeId: "default",
+			deviceId: "dev-r27-meta-b",
+			storage,
+		});
+
+		await clientA.pullSnapshot(["settings"]);
+		expect(clientA.getCanonicalBridgeId()).toBe("br_A");
+
+		const metaPromise = clientA.checkCompatibility();
+		await vi.waitFor(() => {
+			expect(resolveMetaA).not.toBeNull();
+		});
+
+		// Separate client switches canonical alias to br_B
+		await clientB.pullSnapshot(["settings"], { forceFull: true });
+		expect(clientB.getCanonicalBridgeId()).toBe("br_B");
+
+		// Delayed incompatible meta response from br_A arrives
+		resolveMetaA!({
+			status: 200,
+			body: {
+				protocolVersion: 999,
+				schemaVersion: 999,
+				bridgeId: "br_A",
+				role: "master",
+				masterEpoch: 1,
+				stateRev: 2,
+				domains: {},
+				updatedAt: "2026-12-30T10:00:00Z",
+			},
+		});
+		await metaPromise;
+
+		// Must NOT revert shared/persisted alias to br_A or poison clientA's compatibility/status
+		expect(clientB.getCanonicalBridgeId()).toBe("br_B");
+		expect(clientA.getCanonicalBridgeId()).toBe("br_B");
+		expect(clientA.getLastCompatibility()).toBeNull();
+		expect(clientA.getStatus()).not.toBe("version_mismatch");
+	});
 });

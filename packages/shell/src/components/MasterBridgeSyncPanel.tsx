@@ -484,8 +484,12 @@ export function MasterBridgeSyncPanel({
 	);
 	const devicesBridgeIdRef = useRef<string>(readCanonicalBridgeId());
 	const reconcileCanonicalBridgeId = useCallback(
-		(opts?: { preserveSyncRunToken?: symbol }): string => {
-			const currentId = readCanonicalBridgeId();
+		(opts?: {
+			preserveSyncRunToken?: symbol;
+			nextCanonicalBridgeId?: string;
+		}): string => {
+			const currentId =
+				opts?.nextCanonicalBridgeId?.trim() || readCanonicalBridgeId();
 			if (currentId !== devicesBridgeIdRef.current) {
 				devicesBridgeIdRef.current = currentId;
 				syncTargetSeqRef.current += 1;
@@ -833,10 +837,11 @@ export function MasterBridgeSyncPanel({
 		if (typeof client.subscribeCanonicalBridgeId !== "function") {
 			return;
 		}
-		return client.subscribeCanonicalBridgeId((_nextId, source) => {
-			reconcileCanonicalBridgeId(
-				source ? { preserveSyncRunToken: source } : undefined,
-			);
+		return client.subscribeCanonicalBridgeId((nextId, source) => {
+			reconcileCanonicalBridgeId({
+				nextCanonicalBridgeId: nextId,
+				...(source ? { preserveSyncRunToken: source } : {}),
+			});
 		});
 	}, [client, reconcileCanonicalBridgeId]);
 

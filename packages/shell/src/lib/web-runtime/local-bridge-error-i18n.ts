@@ -25,6 +25,17 @@ export function localizeBridgeError(
 	}
 
 	if (
+		/remote wss:\/\/ relay url and bridge id are required|mobile_loopback_blocked/i.test(
+			text,
+		)
+	) {
+		return t("localBridge.mobileRemoteWssRequired");
+	}
+	if (/relay url and bridge id are required/i.test(text)) {
+		return t("localBridge.relayConfigRequired");
+	}
+
+	if (
 		/failed to load|out of memory|vram|insufficient|cuda|\boom\b|vram_oom/i.test(
 			text,
 		)

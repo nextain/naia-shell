@@ -703,5 +703,77 @@ describe("isTemporaryWorktreePath (R26 N1)", () => {
 			),
 		).toBe(true);
 	});
+
+	it("R27 Astra NB2: resolvePairedAgent under a /tmp checkout accepts repo-root and sibling naia-agent-worktrees while rejecting external /tmp and nested tmp/ paths", () => {
+		const sandbox = mkdtempSync(join(tmpdir(), "naia-r27-nb2-"));
+		try {
+			const repoRoot = join(sandbox, "naia-shell");
+			const fakeShellDir = join(repoRoot, "packages", "shell");
+			const repoRootWorktree = join(repoRoot, "naia-agent-worktrees", "pinned");
+			const siblingWorktree = join(sandbox, "naia-agent-worktrees", "pinned");
+			const externalTmpWorktree = join(sandbox, "external-scratch", "naia-agent");
+			const nestedTmpWorktree = join(repoRoot, "naia-agent-worktrees", "tmp", "scratch");
+
+			const seedCheckout = (dir: string) => {
+				mkdirSync(join(dir, "scripts", "builds"), { recursive: true });
+				mkdirSync(join(dir, "src", "main", "adapters", "grpc"), { recursive: true });
+				writeFileSync(join(dir, "scripts", "builds", "agent-stdio-entry.mjs"), "// entry\n");
+				writeFileSync(join(dir, "src", "main", "adapters", "grpc", "naia_agent.proto"), "syntax = \"proto3\";\n");
+			};
+
+			mkdirSync(fakeShellDir, { recursive: true });
+			seedCheckout(repoRootWorktree);
+			seedCheckout(siblingWorktree);
+			seedCheckout(externalTmpWorktree);
+			seedCheckout(nestedTmpWorktree);
+
+			const gitStub = (_dir: string, args: string[]) => {
+				if (args[0] === "rev-parse") return REQUIRED_AGENT_COMMIT;
+				if (args[0] === "status") return "";
+				return null;
+			};
+			const hashStub = () => REQUIRED_PROTO_SHA256;
+
+			// 1) Repo-root worktree is accepted
+			const resolvedRepoRoot = resolvePairedAgent({
+				baseDir: fakeShellDir,
+				candidates: [repoRootWorktree],
+				gitOutput: gitStub,
+				hashProto: hashStub,
+			});
+			expect(resolvedRepoRoot.pairedAgent).toBe(resolve(repoRootWorktree));
+
+			// 2) Sibling naia-agent-worktrees/pinned is accepted
+			const resolvedSibling = resolvePairedAgent({
+				baseDir: fakeShellDir,
+				candidates: [siblingWorktree],
+				gitOutput: gitStub,
+				hashProto: hashStub,
+			});
+			expect(resolvedSibling.pairedAgent).toBe(resolve(siblingWorktree));
+
+			// 3) External unrelated /tmp/... worktree is still rejected
+			expect(() =>
+				resolvePairedAgent({
+					baseDir: fakeShellDir,
+					candidates: [externalTmpWorktree],
+					gitOutput: gitStub,
+					hashProto: hashStub,
+				}),
+			).toThrowError(/No clean paired naia-agent checkout/);
+
+			// 4) Nested tmp/ inside allowed worktree root is still rejected
+			expect(() =>
+				resolvePairedAgent({
+					baseDir: fakeShellDir,
+					candidates: [nestedTmpWorktree],
+					gitOutput: gitStub,
+					hashProto: hashStub,
+				}),
+			).toThrowError(/No clean paired naia-agent checkout/);
+		} finally {
+			rmSync(sandbox, { recursive: true, force: true });
+		}
+	});
 });
 

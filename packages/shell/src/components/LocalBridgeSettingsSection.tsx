@@ -3594,11 +3594,14 @@ export function LocalBridgeSettingsSection({
 	const isProbingLiveHealth = paired && !isLiveConnected && !isLiveUnreachable;
 	const isShowingDraftTarget = pendingDiscoveryDraft !== null;
 	const displayedHealth = isShowingDraftTarget ? draftProbeHealth : health;
-	const isIncompleteRelayDraft =
-		pendingDiscoveryDraft !== null &&
-		pendingDiscoveryDraft.transportMode === "relay" &&
-		(!pendingDiscoveryDraft.relayUrl?.trim() ||
-			!pendingDiscoveryDraft.bridgeId?.trim());
+	const activeFormTarget = pendingDiscoveryDraft ?? config;
+	const isIncompleteRelayTarget =
+		activeFormTarget.transportMode === "relay" &&
+		(!activeFormTarget.relayUrl?.trim() ||
+			!activeFormTarget.bridgeId?.trim());
+	const disableIncompleteRelayControls =
+		isIncompleteRelayTarget &&
+		(!requireRemoteRelay || pendingDiscoveryDraft !== null);
 	const displayedHealthIsPaired = !isShowingDraftTarget && paired;
 
 	return (
@@ -4234,12 +4237,21 @@ export function LocalBridgeSettingsSection({
 							type="button"
 							className="btn-secondary"
 							data-testid="local-bridge-probe-btn"
-							disabled={busy || isIncompleteRelayDraft}
+							data-track-id="settings.local-bridge.probe"
+							disabled={busy || disableIncompleteRelayControls}
 							onClick={() => void handleProbe()}
 						>
 							{t("localBridge.probeButton")}
 						</button>
 					</div>
+					{disableIncompleteRelayControls && (
+						<div
+							className="settings-hint"
+							data-testid="local-bridge-relay-incomplete-hint"
+						>
+							{t("localBridge.relayConfigRequired")}
+						</div>
+					)}
 					{displayedHealth && (
 						<div
 							className="settings-hint"
@@ -4328,8 +4340,11 @@ export function LocalBridgeSettingsSection({
 									: "btn-secondary"
 							}
 							data-testid="local-bridge-pair-btn"
+							data-track-id="settings.local-bridge.pair"
 							disabled={
-								busy || pairCode.trim().length === 0 || isIncompleteRelayDraft
+								busy ||
+								pairCode.trim().length === 0 ||
+								disableIncompleteRelayControls
 							}
 							onClick={() => void handlePair()}
 						>
