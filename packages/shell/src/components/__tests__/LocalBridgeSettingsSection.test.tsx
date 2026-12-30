@@ -9003,7 +9003,13 @@ describe("LocalBridgeSettingsSection", () => {
 			});
 
 			const discoveryClient = {
-				fetchAccountMaster: vi.fn(async () => null),
+				fetchAccountMaster: vi.fn(async () => {
+					throw new AccountMasterDiscoveryError(
+						"not_found",
+						"No account bridges",
+						{ status: 404 },
+					);
+				}),
 				promotePcAsMaster: vi.fn(),
 			} as unknown as AccountMasterDiscoveryClient;
 
@@ -9031,6 +9037,16 @@ describe("LocalBridgeSettingsSection", () => {
 					fetchImpl={fetchImpl as unknown as typeof fetch}
 				/>,
 			);
+
+			// Verify Account B's 404 discovery executed the not_found status branch (role="status", not role="alert")
+			await waitFor(() => {
+				expect(discoveryClient.fetchAccountMaster).toHaveBeenCalledTimes(2);
+				expect(
+					screen
+						.getByTestId("master-account-discovery-hint")
+						.getAttribute("role"),
+				).toBe("status");
+			});
 
 			// Must issue a fresh /v1/adapters probe, resolve 200, and show connected pill (not stuck on Checking...)
 			await waitFor(() => {
