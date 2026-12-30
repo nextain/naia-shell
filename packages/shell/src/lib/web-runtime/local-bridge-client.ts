@@ -778,17 +778,10 @@ function resolveDefaultLocalBridgeConfig(): LocalBridgeConfig {
 	return { ...DEFAULT_CONFIG };
 }
 
-/**
- * [L10] Safe JSON parsing + schema validation with default recovery.
- */
-export function loadLocalBridgeConfig(): LocalBridgeConfig {
+function parseLocalBridgeConfigRaw(raw: string | null): LocalBridgeConfig {
 	const policy = getMobileBridgeTransportPolicy();
 	const defaultCfg = resolveDefaultLocalBridgeConfig();
 	try {
-		if (typeof localStorage === "undefined") {
-			return defaultCfg;
-		}
-		const raw = localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY);
 		if (!raw) return defaultCfg;
 		const parsed = JSON.parse(raw) as Partial<LocalBridgeConfig> | null;
 		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -798,7 +791,9 @@ export function loadLocalBridgeConfig(): LocalBridgeConfig {
 			typeof parsed.baseUrl === "string" && parsed.baseUrl.trim().length > 0
 				? normalizeBaseUrl(parsed.baseUrl)
 				: DEFAULT_CONFIG.baseUrl;
-		const adapter: LocalBridgeAdapter = isValidLocalBridgeAdapterId(parsed.adapter)
+		const adapter: LocalBridgeAdapter = isValidLocalBridgeAdapterId(
+			parsed.adapter,
+		)
 			? parsed.adapter.trim()
 			: DEFAULT_CONFIG.adapter;
 		const persistToken = parsed.persistToken !== false;
@@ -810,20 +805,32 @@ export function loadLocalBridgeConfig(): LocalBridgeConfig {
 		return {
 			baseUrl,
 			adapter,
-			model: typeof parsed.model === "string" && parsed.model.trim() ? parsed.model.trim() : undefined,
-			reasoningEffort: normalizeLocalBridgeReasoningEffort(parsed.reasoningEffort),
-			target: typeof parsed.target === "string" && parsed.target.trim() ? parsed.target.trim() : undefined,
+			model:
+				typeof parsed.model === "string" && parsed.model.trim()
+					? parsed.model.trim()
+					: undefined,
+			reasoningEffort: normalizeLocalBridgeReasoningEffort(
+				parsed.reasoningEffort,
+			),
+			target:
+				typeof parsed.target === "string" && parsed.target.trim()
+					? parsed.target.trim()
+					: undefined,
 			endpoint:
 				typeof parsed.endpoint === "string" && parsed.endpoint.trim()
 					? parsed.endpoint.trim()
 					: undefined,
 			persistToken,
 			llmGpuIndex:
-				typeof parsed.llmGpuIndex === "number" && Number.isInteger(parsed.llmGpuIndex) && parsed.llmGpuIndex >= 0
+				typeof parsed.llmGpuIndex === "number" &&
+				Number.isInteger(parsed.llmGpuIndex) &&
+				parsed.llmGpuIndex >= 0
 					? parsed.llmGpuIndex
 					: undefined,
 			voiceGpuIndex:
-				typeof parsed.voiceGpuIndex === "number" && Number.isInteger(parsed.voiceGpuIndex) && parsed.voiceGpuIndex >= 0
+				typeof parsed.voiceGpuIndex === "number" &&
+				Number.isInteger(parsed.voiceGpuIndex) &&
+				parsed.voiceGpuIndex >= 0
 					? parsed.voiceGpuIndex
 					: undefined,
 			// VoxCPM2 local bridge voice is retired from service routing:
@@ -843,6 +850,22 @@ export function loadLocalBridgeConfig(): LocalBridgeConfig {
 					? parsed.embeddedSidecar
 					: undefined,
 		};
+	} catch {
+		return defaultCfg;
+	}
+}
+
+/**
+ * [L10] Safe JSON parsing + schema validation with default recovery.
+ */
+export function loadLocalBridgeConfig(): LocalBridgeConfig {
+	const defaultCfg = resolveDefaultLocalBridgeConfig();
+	try {
+		if (typeof localStorage === "undefined") {
+			return defaultCfg;
+		}
+		const raw = localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY);
+		return parseLocalBridgeConfigRaw(raw);
 	} catch {
 		return defaultCfg;
 	}
@@ -935,7 +958,9 @@ export function saveLocalBridgeConfig(config: LocalBridgeConfig): boolean {
 		return false;
 	}
 	const prevRawConfig = prevConfigRead.value;
-	const prevTargetKey = getLocalBridgeTargetKey(loadLocalBridgeConfig());
+	const prevTargetKey = getLocalBridgeTargetKey(
+		parseLocalBridgeConfigRaw(prevRawConfig),
+	);
 	const nextTargetKey = getLocalBridgeTargetKey(sanitized);
 
 	let legacyStorage: Storage | null = null;
@@ -1215,6 +1240,27 @@ export function getLocalBridgeTokenTargetKey(): string | null {
 	return readStoredLocalBridgeTokenEntry()?.targetKey ?? null;
 }
 
+export function getLocalBridgeTokenStorageKind(
+	expectedTargetKey?: string,
+): "local" | "session" | null {
+	const entry = readStoredLocalBridgeTokenEntry();
+	if (!entry) return null;
+	if (getMobileBridgeTransportPolicy().requireRemoteRelay) {
+		const effectiveTargetKey = expectedTargetKey ?? entry.targetKey;
+		if (!isRemoteWssRelayTargetKey(effectiveTargetKey)) {
+			return null;
+		}
+	}
+	if (
+		expectedTargetKey !== undefined &&
+		entry.targetKey !== null &&
+		entry.targetKey !== expectedTargetKey
+	) {
+		return null;
+	}
+	return entry.storage;
+}
+
 export function isRemoteWssRelayUrl(rawUrl: string | undefined): boolean {
 	if (typeof rawUrl !== "string") return false;
 	const trimmed = rawUrl.trim();
@@ -1389,34 +1435,78 @@ function commitLocalBridgeStorageTransaction(opts: {
 	let scrubbedOther = false;
 
 	const rollback = (): boolean => {
+		// Phase 1: Reclaim ALL changed keys first so quota-tight storages have space
+		// before restoring any previous values.
+		if (wroteConfig && local.storage) {
+			try {
+				local.storage.removeItem(LOCAL_BRIDGE_CONFIG_KEY);
+			} catch {
+				// best-effort space reclaim
+			}
+		}
 		if (wroteDestToken || wroteDestTarget) {
 			try {
-				const curTok = dest.storage!.getItem(LOCAL_BRIDGE_TOKEN_KEY);
-				const curTgt = dest.storage!.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
-				if (curTok !== prevDestToken || curTgt !== prevDestTarget) {
-					dest.storage!.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
-					dest.storage!.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
-					if (prevDestToken !== null) {
-						dest.storage!.setItem(LOCAL_BRIDGE_TOKEN_KEY, prevDestToken);
-					}
-					if (prevDestTarget !== null) {
-						dest.storage!.setItem(
-							LOCAL_BRIDGE_TOKEN_TARGET_KEY,
-							prevDestTarget,
-						);
-					}
-				}
+				dest.storage!.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
 			} catch {
+				// best-effort space reclaim
+			}
+			try {
+				dest.storage!.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
+			} catch {
+				// best-effort space reclaim
+			}
+		}
+
+		// Phase 2: Restore ALL previous values and verify every key.
+		if (wroteConfig && local.storage) {
+			if (prevRawConfig !== null) {
+				try {
+					local.storage.setItem(LOCAL_BRIDGE_CONFIG_KEY, prevRawConfig);
+				} catch {
+					restoreRawStorageKey(
+						local.storage,
+						LOCAL_BRIDGE_CONFIG_KEY,
+						prevRawConfig,
+					);
+				}
+			}
+			const restoredCfg = tryReadRawStorageKey(
+				local.storage,
+				LOCAL_BRIDGE_CONFIG_KEY,
+			);
+			if (!restoredCfg.ok || restoredCfg.value !== prevRawConfig) {
 				restoreRawStorageKey(
-					dest.storage,
-					LOCAL_BRIDGE_TOKEN_KEY,
-					prevDestToken,
+					local.storage,
+					LOCAL_BRIDGE_CONFIG_KEY,
+					prevRawConfig,
 				);
-				restoreRawStorageKey(
-					dest.storage,
-					LOCAL_BRIDGE_TOKEN_TARGET_KEY,
-					prevDestTarget,
-				);
+			}
+		}
+		if (wroteDestToken || wroteDestTarget) {
+			if (prevDestToken !== null) {
+				try {
+					dest.storage!.setItem(LOCAL_BRIDGE_TOKEN_KEY, prevDestToken);
+				} catch {
+					restoreRawStorageKey(
+						dest.storage,
+						LOCAL_BRIDGE_TOKEN_KEY,
+						prevDestToken,
+					);
+				}
+			}
+			if (prevDestTarget !== null) {
+				try {
+					dest.storage!.setItem(
+						LOCAL_BRIDGE_TOKEN_TARGET_KEY,
+						prevDestTarget,
+					);
+				} catch {
+					restoreRawStorageKey(
+						dest.storage,
+						LOCAL_BRIDGE_TOKEN_TARGET_KEY,
+						prevDestTarget,
+					);
+				}
 			}
 			const restoredTok = tryReadRawStorageKey(
 				dest.storage,
@@ -1433,24 +1523,6 @@ function commitLocalBridgeStorageTransaction(opts: {
 				restoredTgt.value !== prevDestTarget
 			) {
 				scrubTokenKeysFromStorage(dest.storage);
-			}
-		}
-		if (wroteConfig && local.storage) {
-			try {
-				if (prevRawConfig === null) {
-					local.storage.removeItem(LOCAL_BRIDGE_CONFIG_KEY);
-				} else if (
-					local.storage.getItem(LOCAL_BRIDGE_CONFIG_KEY) !== prevRawConfig
-				) {
-					local.storage.removeItem(LOCAL_BRIDGE_CONFIG_KEY);
-					local.storage.setItem(LOCAL_BRIDGE_CONFIG_KEY, prevRawConfig);
-				}
-			} catch {
-				restoreRawStorageKey(
-					local.storage,
-					LOCAL_BRIDGE_CONFIG_KEY,
-					prevRawConfig,
-				);
 			}
 		}
 		if (scrubbedOther && other.storage) {
@@ -1593,6 +1665,80 @@ export function commitPairedLocalBridgeSession(opts: {
 	config?: LocalBridgeConfig;
 }): boolean {
 	return commitLocalBridgeStorageTransaction(opts);
+}
+
+export function setLocalBridgePersistTokenPreference(nextPersist: boolean): {
+	ok: boolean;
+	migrated: boolean;
+	configSaved: boolean;
+	sessionInvalidated: boolean;
+} {
+	const latestCfg = loadLocalBridgeConfig();
+	const currentTargetKey = getLocalBridgeTargetKey(latestCfg);
+	const existingToken = getLocalBridgeToken(currentTargetKey);
+	if (!nextPersist) {
+		if (existingToken !== null) {
+			const migrated = migrateLocalBridgeTokenStorage(false);
+			if (!migrated) {
+				clearLocalBridgeToken();
+				const configSaved = saveLocalBridgeConfig({
+					...latestCfg,
+					persistToken: false,
+				});
+				return {
+					ok: false,
+					migrated: false,
+					configSaved,
+					sessionInvalidated: true,
+				};
+			}
+			const configSaved = saveLocalBridgeConfig({
+				...latestCfg,
+				persistToken: false,
+			});
+			return {
+				ok: configSaved,
+				migrated: true,
+				configSaved,
+				sessionInvalidated: false,
+			};
+		}
+		const configSaved = saveLocalBridgeConfig({
+			...latestCfg,
+			persistToken: false,
+		});
+		return {
+			ok: configSaved,
+			migrated: false,
+			configSaved,
+			sessionInvalidated: false,
+		};
+	}
+
+	if (existingToken !== null) {
+		const committed = commitPairedLocalBridgeSession({
+			token: existingToken,
+			persistToken: true,
+			targetKey: currentTargetKey,
+			config: { ...latestCfg, persistToken: true },
+		});
+		return {
+			ok: committed,
+			migrated: committed,
+			configSaved: committed,
+			sessionInvalidated: false,
+		};
+	}
+	const configSaved = saveLocalBridgeConfig({
+		...latestCfg,
+		persistToken: true,
+	});
+	return {
+		ok: configSaved,
+		migrated: false,
+		configSaved,
+		sessionInvalidated: false,
+	};
 }
 
 let cachedRelayTransport: WssRelayTransport | null = null;

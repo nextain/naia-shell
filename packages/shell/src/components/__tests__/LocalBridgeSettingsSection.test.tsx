@@ -12525,5 +12525,114 @@ describe("LocalBridgeSettingsSection", () => {
 				resetLocalBridgeRelayTransport();
 			}
 		});
+
+		it("R28 B4: unchecking persistToken reclaims localStorage token space first under tight quota and surfaces error when config write still fails", async () => {
+			localStorage.clear();
+			sessionStorage.clear();
+			const httpUrl = "http://127.0.0.1:3940";
+			const targetKey = `http|${httpUrl}`;
+			saveLocalBridgeConfig({
+				baseUrl: httpUrl,
+				adapter: "agy",
+				persistToken: true,
+				transportMode: "http",
+			});
+			setLocalBridgeToken("tok_r28_b4_persistent_token", true, targetKey);
+
+			const fetchImpl = vi.fn(async () =>
+				jsonResponse({
+					ok: true,
+					version: "2.0.0",
+					adapters: [{ id: "agy", available: true }],
+				}),
+			);
+
+			// (a) Tight quota: LOCAL_BRIDGE_CONFIG_KEY cannot grow by 1 byte ("true"->"false") while token is still in localStorage
+			const origSetItem = Storage.prototype.setItem;
+			const origGetItem = Storage.prototype.getItem;
+			const tightSpy = vi
+				.spyOn(Storage.prototype, "setItem")
+				.mockImplementation(function (this: Storage, key: string, value: string) {
+					if (
+						this === localStorage &&
+						key === LOCAL_BRIDGE_CONFIG_KEY &&
+						origGetItem.call(this, LOCAL_BRIDGE_TOKEN_KEY) !== null
+					) {
+						throw new DOMException("QuotaExceededError", "QuotaExceededError");
+					}
+					return origSetItem.call(this, key, value);
+				});
+
+			try {
+				const { unmount } = render(
+					<LocalBridgeSettingsSection
+						viewMode="full"
+						fetchImpl={fetchImpl as unknown as typeof fetch}
+					/>,
+				);
+				const checkbox = screen.getByTestId(
+					"local-bridge-persist-token",
+				) as HTMLInputElement;
+				expect(checkbox.checked).toBe(true);
+
+				fireEvent.click(checkbox);
+
+				// Reclaiming localStorage token space first lets BOTH migration and persistToken:false succeed!
+				expect(checkbox.checked).toBe(false);
+				expect(loadLocalBridgeConfig().persistToken).toBe(false);
+				expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+				expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
+					"tok_r28_b4_persistent_token",
+				);
+				unmount();
+			} finally {
+				tightSpy.mockRestore();
+			}
+
+			// (b) When LOCAL_BRIDGE_CONFIG_KEY write still throws even after space reclaim, checkbox stays synced to true and localized error is shown
+			localStorage.clear();
+			sessionStorage.clear();
+			saveLocalBridgeConfig({
+				baseUrl: httpUrl,
+				adapter: "agy",
+				persistToken: true,
+				transportMode: "http",
+			});
+			setLocalBridgeToken("tok_r28_b4_fail_cfg", true, targetKey);
+
+			const alwaysThrowCfgSpy = vi
+				.spyOn(Storage.prototype, "setItem")
+				.mockImplementation(function (this: Storage, key: string, value: string) {
+					if (this === localStorage && key === LOCAL_BRIDGE_CONFIG_KEY) {
+						throw new DOMException("QuotaExceededError", "QuotaExceededError");
+					}
+					return origSetItem.call(this, key, value);
+				});
+
+			try {
+				render(
+					<LocalBridgeSettingsSection
+						viewMode="full"
+						fetchImpl={fetchImpl as unknown as typeof fetch}
+					/>,
+				);
+				const checkbox = screen.getByTestId(
+					"local-bridge-persist-token",
+				) as HTMLInputElement;
+				expect(checkbox.checked).toBe(true);
+
+				fireEvent.click(checkbox);
+
+				expect(checkbox.checked).toBe(true);
+				expect(loadLocalBridgeConfig().persistToken).toBe(true);
+				expect(
+					screen.getByText((content) =>
+						content.includes(t("localBridge.persistOptOutFailed")),
+					),
+				).toBeTruthy();
+			} finally {
+				alwaysThrowCfgSpy.mockRestore();
+			}
+		});
 	});
 });

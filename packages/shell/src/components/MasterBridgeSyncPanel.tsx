@@ -474,6 +474,9 @@ export function MasterBridgeSyncPanel({
 	const promoteAbortRef = useRef<AbortController | null>(null);
 	const syncTargetSeqRef = useRef<number>(0);
 	const syncRunSeqRef = useRef<number>(0);
+	const activeDevicesLoadSeqRef = useRef<number>(0);
+	const activeSyncNowSeqRef = useRef<number>(0);
+	const activeRevokeSeqRef = useRef<number>(0);
 	const activeSyncNowTokenRef = useRef<symbol | null>(null);
 	const readCanonicalBridgeId = useCallback(
 		(): string =>
@@ -500,13 +503,21 @@ export function MasterBridgeSyncPanel({
 					syncRunSeqRef.current += 1;
 					setSyncBusy(false);
 				}
+				const nextCached = client.getCachedState();
+				const matchedCached =
+					nextCached && nextCached.bridgeId === currentId ? nextCached : null;
+				setStateRev(matchedCached?.stateRev ?? null);
+				setLastSyncedAt(
+					matchedCached?.updatedAt || matchedCached?.cachedAt || "",
+				);
+				setSyncStatus(matchedCached ? "offline_cached" : "idle");
 				setDevicesState({ bridgeId: currentId, items: [], loaded: false });
 				setDevicesBusy(false);
 				setRevokingTokenId(null);
 			}
 			return currentId;
 		},
-		[readCanonicalBridgeId],
+		[client, readCanonicalBridgeId],
 	);
 	const accountEpochRef = useRef(0);
 	const prevAccountContextRef = useRef<{
@@ -1160,6 +1171,7 @@ export function MasterBridgeSyncPanel({
 
 	const loadDevices = useCallback(async () => {
 		if (!paired) return;
+		const reqLoadSeq = ++activeDevicesLoadSeqRef.current;
 		const reqSeq = syncTargetSeqRef.current;
 		const reqAccountEpoch = accountEpochRef.current;
 		const reqTokenGen = getLocalBridgeTokenGeneration();
@@ -1180,9 +1192,20 @@ export function MasterBridgeSyncPanel({
 			if (isStale()) return;
 			handleSyncError(err);
 		} finally {
-			if (!isStale()) setDevicesBusy(false);
+			if (mountedRef.current && activeDevicesLoadSeqRef.current === reqLoadSeq) {
+				setDevicesBusy(false);
+				if (readCanonicalBridgeId() !== reqCanonicalId) {
+					reconcileCanonicalBridgeId();
+				}
+			}
 		}
-	}, [client, paired, handleSyncError]);
+	}, [
+		client,
+		paired,
+		handleSyncError,
+		readCanonicalBridgeId,
+		reconcileCanonicalBridgeId,
+	]);
 
 	const shouldAutoLoad = autoLoadDevices ?? Boolean(syncClient);
 	useEffect(() => {
@@ -1192,9 +1215,11 @@ export function MasterBridgeSyncPanel({
 
 	const handleSyncNow = useCallback(async () => {
 		if (!paired || syncBusy) return;
+		const reqSyncSeq = ++activeSyncNowSeqRef.current;
 		const reqRunSeq = syncRunSeqRef.current;
 		const reqAccountEpoch = accountEpochRef.current;
 		const reqTokenGen = getLocalBridgeTokenGeneration();
+		const startCanonicalId = readCanonicalBridgeId();
 		const isStale = () =>
 			!mountedRef.current ||
 			syncRunSeqRef.current !== reqRunSeq ||
@@ -1256,7 +1281,12 @@ export function MasterBridgeSyncPanel({
 			if (isStale()) return;
 			handleSyncError(err);
 		} finally {
-			if (!isStale()) setSyncBusy(false);
+			if (mountedRef.current && activeSyncNowSeqRef.current === reqSyncSeq) {
+				setSyncBusy(false);
+				if (readCanonicalBridgeId() !== startCanonicalId) {
+					reconcileCanonicalBridgeId();
+				}
+			}
 		}
 	}, [
 		client,
@@ -1279,6 +1309,7 @@ export function MasterBridgeSyncPanel({
 				reconcileCanonicalBridgeId();
 				return;
 			}
+			const reqRevokeSeq = ++activeRevokeSeqRef.current;
 			const reqSeq = syncTargetSeqRef.current;
 			const reqAccountEpoch = accountEpochRef.current;
 			const reqTokenGen = getLocalBridgeTokenGeneration();
@@ -1314,7 +1345,12 @@ export function MasterBridgeSyncPanel({
 				if (isStale()) return;
 				handleSyncError(err);
 			} finally {
-				if (!isStale()) setRevokingTokenId(null);
+				if (mountedRef.current && activeRevokeSeqRef.current === reqRevokeSeq) {
+					setRevokingTokenId(null);
+					if (readCanonicalBridgeId() !== reqCanonicalId) {
+						reconcileCanonicalBridgeId();
+					}
+				}
 			}
 		},
 		[

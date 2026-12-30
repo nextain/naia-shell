@@ -61,7 +61,6 @@ import {
 	isRelayModeConfig,
 	isRemoteWssRelayUrl,
 	loadLocalBridgeConfig,
-	migrateLocalBridgeTokenStorage,
 	normalizeBaseUrl,
 	normalizeLocalBridgeReasoningEffort,
 	normalizeLoopbackEndpointInput,
@@ -72,6 +71,7 @@ import {
 	revokeLocalBridge,
 	saveLocalBridgeConfig,
 	setLastLocalBridgeHealth,
+	setLocalBridgePersistTokenPreference,
 	startManagedLocalLlm,
 	stopManagedLocalLlm,
 	subscribeLocalBridgeHealth,
@@ -4448,23 +4448,24 @@ export function LocalBridgeSettingsSection({
 						checked={config.persistToken}
 						onChange={(e) => {
 							const nextPersist = e.target.checked;
-							const currentTargetKey = getLocalBridgeTargetKey(config);
-							const hadToken = Boolean(getLocalBridgeToken(currentTargetKey));
-							updateConfig({ persistToken: nextPersist });
-							if (hadToken) {
-								const migrated = migrateLocalBridgeTokenStorage(nextPersist);
-								if (!migrated) {
-									if (!nextPersist) {
-										invalidateLocalBridgeSession();
-										onBridgeDeactivated?.();
-										setStatusMessage(t("localBridge.persistOptOutFailed"));
-									} else {
-										updateConfig({ persistToken: false });
-										setStatusMessage(t("localBridge.persistOptInFailed"));
-									}
+							const res = setLocalBridgePersistTokenPreference(nextPersist);
+							const syncedCfg = loadLocalBridgeConfig();
+							configRef.current = syncedCfg;
+							setConfig(syncedCfg);
+							if (!res.ok) {
+								if (res.sessionInvalidated) {
+									invalidateLocalBridgeSession();
+									onBridgeDeactivated?.();
+									setStatusMessage(t("localBridge.persistOptOutFailed"));
 								} else {
-									setStatusMessage(null);
+									setStatusMessage(
+										nextPersist
+											? t("localBridge.persistOptInFailed")
+											: t("localBridge.persistOptOutFailed"),
+									);
 								}
+							} else {
+								setStatusMessage(null);
 							}
 						}}
 					/>

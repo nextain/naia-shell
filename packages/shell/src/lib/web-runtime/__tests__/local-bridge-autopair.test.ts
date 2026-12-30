@@ -1521,4 +1521,71 @@ describe("runPendingLocalBridgeAutoPair adapter fallback", () => {
 		expect(saved.bridgeId).toBe("br_embedded_autopair");
 		expect(getLocalBridgeToken(`http|${httpUrl}`)).toBe("tok_autopair_nb1");
 	});
+
+	it("R28 B3: cross-tab pairing committed directly into localStorage during auto-pair exchange prevents older auto-pair from overwriting newer session", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		resetLocalBridgeAutoPairForTests();
+		activateMock.mockClear();
+
+		const olderUrl = "http://127.0.0.1:3940";
+		const newerUrl = "http://127.0.0.1:3947";
+		const newerTargetKey = `http|${newerUrl}`;
+
+		bootstrapLocalBridgeHashDiscovery(
+			fakeWindow(`#naia-bridge?url=${encodeURIComponent(olderUrl)}&code=112233`),
+		);
+
+		let releaseOlderExchange: ((res: Response) => void) | null = null;
+		const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url.includes("/v1/pair/exchange")) {
+				return await new Promise<Response>((resolve) => {
+					releaseOlderExchange = resolve;
+				});
+			}
+			return jsonResponse({
+				ok: true,
+				adapters: [{ id: "agy", available: true }],
+			});
+		});
+
+		const autoPairPromise = runPendingLocalBridgeAutoPair({
+			fetchImpl: fetchImpl as unknown as typeof fetch,
+			accountTokenOverride: null,
+		});
+
+		await vi.waitFor(() => {
+			expect(releaseOlderExchange).not.toBeNull();
+		});
+
+		// Simulate Tab 2 committing a newer pairing directly into localStorage (without touching this tab's in-memory tokenGen)
+		localStorage.setItem(
+			LOCAL_BRIDGE_CONFIG_KEY,
+			JSON.stringify({
+				baseUrl: newerUrl,
+				adapter: "claude",
+				persistToken: true,
+				useLocalBridgeVoice: false,
+				transportMode: "http",
+			}),
+		);
+		localStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok_tab2_3947");
+		localStorage.setItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY, newerTargetKey);
+
+		// Now release Tab 1's older 3940 exchange
+		releaseOlderExchange!(
+			jsonResponse({
+				token: "tok_tab1_stale_3940",
+				tokenId: "tid-stale-3940",
+				expiresAt: Date.now() + 60_000,
+			}),
+		);
+
+		expect(await autoPairPromise).toBe(false);
+		expect(loadLocalBridgeConfig().baseUrl).toBe(newerUrl);
+		expect(getLocalBridgeToken(newerTargetKey)).toBe("tok_tab2_3947");
+		expect(getLocalBridgeToken(`http|${olderUrl}`)).toBeNull();
+		expect(activateMock).not.toHaveBeenCalled();
+	});
 });

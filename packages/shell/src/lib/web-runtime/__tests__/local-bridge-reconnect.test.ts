@@ -1963,4 +1963,161 @@ describe("reconnectPersistedLocalBridgeOnBoot", () => {
 			globalThis.WebSocket = origWebSocket;
 		}
 	});
+
+	it("R28 B6: saveLocalBridgeConfig derives prevTargetKey directly from verified prevRawConfig snapshot without a second localStorage read", () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		const prevUrl = "http://127.0.0.1:3943";
+		const nextUrl = "http://127.0.0.1:3949";
+		saveLocalBridgeConfig({
+			baseUrl: prevUrl,
+			adapter: "agy",
+			persistToken: true,
+			transportMode: "http",
+		});
+		// Seed a legacy untargeted token that must be tagged with prevTargetKey (3943, NOT default 3940)
+		localStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok_legacy_3943");
+		localStorage.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
+
+		const origGetItem = Storage.prototype.getItem;
+		const origSetItem = Storage.prototype.setItem;
+		let configReadsBeforeWrite = 0;
+		let configWritten = false;
+		const setSpy = vi
+			.spyOn(Storage.prototype, "setItem")
+			.mockImplementation(function (this: Storage, key: string, value: string) {
+				if (this === localStorage && key === LOCAL_BRIDGE_CONFIG_KEY) {
+					configWritten = true;
+				}
+				return origSetItem.call(this, key, value);
+			});
+		const getSpy = vi
+			.spyOn(Storage.prototype, "getItem")
+			.mockImplementation(function (this: Storage, key: string) {
+				if (this === localStorage && key === LOCAL_BRIDGE_CONFIG_KEY && !configWritten) {
+					configReadsBeforeWrite += 1;
+					if (configReadsBeforeWrite >= 2) {
+						throw new DOMException("SecurityError", "SecurityError");
+					}
+				}
+				return origGetItem.call(this, key);
+			});
+
+		try {
+			const ok = saveLocalBridgeConfig({
+				baseUrl: nextUrl,
+				adapter: "agy",
+				persistToken: true,
+				transportMode: "http",
+			});
+			expect(ok).toBe(true);
+			expect(configReadsBeforeWrite).toBe(1);
+		} finally {
+			getSpy.mockRestore();
+			setSpy.mockRestore();
+		}
+
+		// Legacy token must be tagged with 3943 (from verified prevRawConfig), never default 3940
+		expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)).toBe(
+			`http|${prevUrl}`,
+		);
+		expect(getLocalBridgeToken(`http|${prevUrl}`)).toBe("tok_legacy_3943");
+		expect(getLocalBridgeToken(`http|${nextUrl}`)).toBeNull();
+	});
+
+	it("R28 B7: two-phase rollback reclaims grown replacement config before restoring longer previous credential under tight quota", () => {
+		localStorage.clear();
+		sessionStorage.clear();
+
+		// Seed previous session with a long relay target key and short HTTP-like config
+		const prevCfg = {
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+		const prevTarget =
+			"relay|wss://very-long-relay-hostname.example.test/v1/bridge/relay|br_previous_long_id_01";
+		const prevToken = "tok_previous_session_credential_123456";
+		saveLocalBridgeConfig(prevCfg);
+		setLocalBridgeToken(prevToken, true, prevTarget);
+
+		const prevRawCfg = localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY)!;
+		const totalSize = () => {
+			let sum = 0;
+			for (let i = 0; i < localStorage.length; i++) {
+				const k = localStorage.key(i)!;
+				sum += k.length + (localStorage.getItem(k)?.length ?? 0);
+			}
+			return sum;
+		};
+
+		// Quota allows the previous state + small headroom (enough for replacement token+grown config,
+		// but NOT enough to hold grown replacement config AND restored long prevTarget simultaneously!)
+		const prevBytes = totalSize();
+		const quotaCap = prevBytes + 10;
+
+		const origSetItem = Storage.prototype.setItem;
+		const origGetItem = Storage.prototype.getItem;
+		let configReadbackFailedOnce = false;
+		const setSpy = vi
+			.spyOn(Storage.prototype, "setItem")
+			.mockImplementation(function (this: Storage, key: string, value: string) {
+				if (this === localStorage) {
+					const existing = origGetItem.call(this, key);
+					const delta =
+						(existing === null ? key.length : 0) +
+						value.length -
+						(existing?.length ?? 0);
+					if (totalSize() + delta > quotaCap) {
+						throw new DOMException("QuotaExceededError", "QuotaExceededError");
+					}
+				}
+				return origSetItem.call(this, key, value);
+			});
+		const getSpy = vi
+			.spyOn(Storage.prototype, "getItem")
+			.mockImplementation(function (this: Storage, key: string) {
+				const val = origGetItem.call(this, key);
+				if (
+					this === localStorage &&
+					key === LOCAL_BRIDGE_CONFIG_KEY &&
+					!configReadbackFailedOnce &&
+					val !== null &&
+					val !== prevRawCfg
+				) {
+					// Trigger rollback right after grown replacement config is written
+					configReadbackFailedOnce = true;
+					return "corrupted-readback";
+				}
+				return val;
+			});
+
+		try {
+			// Replacement has SHORTER target (-50+ chars) and GROWN config (+22+ chars)
+			const ok = commitPairedLocalBridgeSession({
+				token: "tok_short_new",
+				persistToken: true,
+				targetKey: "http|http://127.0.0.1:3940",
+				config: {
+					baseUrl: "http://127.0.0.1:3940",
+					adapter: "claude",
+					model: "claude-sonnet-4-20250514",
+					persistToken: true,
+					transportMode: "http",
+				},
+			});
+			expect(ok).toBe(false);
+		} finally {
+			setSpy.mockRestore();
+			getSpy.mockRestore();
+		}
+
+		// Phase 1 freed grown replacement config first, so BOTH previous config and longer previous token+target restored cleanly!
+		expect(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY)).toBe(prevRawCfg);
+		expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(prevToken);
+		expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)).toBe(
+			prevTarget,
+		);
+	});
 });

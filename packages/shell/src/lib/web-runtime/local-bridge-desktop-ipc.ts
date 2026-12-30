@@ -4,6 +4,7 @@ import {
 	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
 	getLocalBridgeTokenGeneration,
+	getLocalBridgeTokenStorageKind,
 	getLocalBridgeTokenTargetKey,
 	isLoopbackTargetUrl,
 	loadLocalBridgeConfig,
@@ -531,7 +532,12 @@ export async function autoStartAndPairDesktopBridge(
 			persistToken: effectivePersistToken,
 			bridgeId: activeSnapshot.bridgeId?.trim() || undefined,
 		};
-		if (storedTokenTarget === null) {
+		const actualStorageKind = getLocalBridgeTokenStorageKind(httpTargetKey);
+		const needsStorageMigration =
+			storedTokenTarget === null ||
+			(actualStorageKind !== null &&
+				(actualStorageKind === "local") !== effectivePersistToken);
+		if (needsStorageMigration) {
 			const stored = commitPairedLocalBridgeSession({
 				token: existingToken,
 				persistToken: effectivePersistToken,
@@ -563,7 +569,7 @@ export async function autoStartAndPairDesktopBridge(
 			getLocalBridgeToken(httpTargetKey) === existingToken &&
 			(checkTarget
 				? getLocalBridgeTargetKey(loadLocalBridgeConfig()) === httpTargetKey
-				: storedTokenTarget === null || !isAborted());
+				: needsStorageMigration || !isAborted());
 		if (!canCommitPostReuse(true)) {
 			return {
 				ok: false,

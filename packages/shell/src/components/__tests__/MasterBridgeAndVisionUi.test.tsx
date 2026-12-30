@@ -2372,4 +2372,92 @@ describe("Wave 2 B3 UI Components", () => {
 			).toBeNull();
 		});
 	});
+
+	it("R28 Astra NB2: rehydrates/clears stateRev on canonical identity switch and releases devicesBusy when external alias switch invalidates in-flight loadDevices", async () => {
+		const storage = createMemoryStorage();
+		const cache = new MasterStateLocalCache(storage);
+		const targetKey = "http|http://127.0.0.1:45811";
+		const targetAlias = `target:${targetKey}`;
+		let resolveDevices: ((res: MasterBridgeRpcResponse) => void) | null = null;
+
+		cache.write({
+			bridgeId: "br_B",
+			masterEpoch: 2,
+			stateRev: 22,
+			domains: { settings: {} },
+			updatedAt: "2026-12-30T13:22:00Z",
+			cachedAt: "2026-12-30T13:22:00Z",
+		});
+
+		const panelClient = new MasterBridgeSyncClient({
+			transport: {
+				targetKey,
+				async request(req: MasterBridgeRpcRequest): Promise<MasterBridgeRpcResponse> {
+					if (req.path === "/v1/master-state/devices") {
+						return await new Promise<MasterBridgeRpcResponse>((resolve) => {
+							resolveDevices = resolve;
+						});
+					}
+					return {
+						status: 200,
+						body: {
+							protocolVersion: 1,
+							schemaVersion: 1,
+							bridgeId: "br_A",
+							masterEpoch: 1,
+							stateRev: 777,
+							unchanged: false,
+							updatedAt: "2026-12-30T13:00:00Z",
+							data: { settings: {} },
+						},
+					};
+				},
+			},
+			bridgeId: "default",
+			deviceId: "dev-r28-nb2-panel",
+			storage,
+		});
+
+		await panelClient.pullSnapshot(["settings"]);
+		expect(panelClient.getCanonicalBridgeId()).toBe("br_A");
+
+		render(
+			<MasterBridgeSyncPanel
+				paired={true}
+				syncClient={panelClient}
+				autoLoadDevices={true}
+			/>,
+		);
+
+		expect(screen.getByText(/v777/)).toBeTruthy();
+
+		// Wait until initial loadDevices is in flight and Refresh button is disabled
+		const refreshBtn = screen.getByTestId(
+			"master-sync-refresh-devices-btn",
+		) as HTMLButtonElement;
+		await waitFor(() => {
+			expect(resolveDevices).not.toBeNull();
+			expect(refreshBtn.disabled).toBe(true);
+		});
+
+		// External tab switches alias to br_B (without firing in-memory listener)
+		cache.writeCanonicalBridgeId(targetAlias, "br_B");
+
+		// Complete stale br_A devices request -> finally must release devicesBusy & reconcile to br_B (v22)
+		resolveDevices!({
+			status: 200,
+			body: {
+				devices: [
+					{ tokenId: "tok-stale-br-a", deviceName: "Stale A", platform: "linux" },
+				],
+			},
+		});
+
+		await waitFor(() => {
+			expect(refreshBtn.disabled).toBe(false);
+			expect(screen.getByText(/v22/)).toBeTruthy();
+		});
+		expect(screen.queryByText(/v777/)).toBeNull();
+		expect(screen.queryByText("Stale A")).toBeNull();
+	});
 });

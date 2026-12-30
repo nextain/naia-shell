@@ -1732,4 +1732,60 @@ describe("LocalBridgeDesktopIpc & LocalBridgeSettingsSection (Phase 2d)", () => 
 			setItemSpy.mockRestore();
 		}
 	});
+
+	it("R28 B5: tryReuseExistingToken atomically migrates already-targeted desktop token across persistent->session and session->persistent", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		const sameUrl = "http://127.0.0.1:3944";
+		const sameTargetKey = `http|${sameUrl}`;
+		const invokeFn: DesktopIpcInvoke = vi.fn(async (cmd) => {
+			if (cmd === "naia_bridge_sidecar_start") {
+				return {
+					running: true,
+					mode: "embedded",
+					host: "127.0.0.1",
+					port: 3944,
+					pairingCode: null,
+					bridgeId: "br_embedded_b5",
+					error: null,
+				};
+			}
+			return null;
+		});
+
+		// 1) persistent -> session (persistToken: false)
+		saveLocalBridgeConfig({
+			baseUrl: sameUrl,
+			adapter: "agy",
+			persistToken: true,
+			transportMode: "http",
+			embeddedSidecar: true,
+		});
+		setLocalBridgeToken("tok_b5_migrate", true, sameTargetKey);
+		expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe("tok_b5_migrate");
+		expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+
+		const toSession = await autoStartAndPairDesktopBridge({
+			invokeFn,
+			persistToken: false,
+		});
+		expect(toSession.ok).toBe(true);
+		expect(loadLocalBridgeConfig().persistToken).toBe(false);
+		expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
+			"tok_b5_migrate",
+		);
+		expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+		expect(getLocalBridgeToken(sameTargetKey)).toBe("tok_b5_migrate");
+
+		// 2) session -> persistent (persistToken: true)
+		const toPersistent = await autoStartAndPairDesktopBridge({
+			invokeFn,
+			persistToken: true,
+		});
+		expect(toPersistent.ok).toBe(true);
+		expect(loadLocalBridgeConfig().persistToken).toBe(true);
+		expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe("tok_b5_migrate");
+		expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+		expect(getLocalBridgeToken(sameTargetKey)).toBe("tok_b5_migrate");
+	});
 });

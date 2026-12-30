@@ -6,8 +6,14 @@ import {
 	type ActivateLocalBridgeOptions,
 } from "./local-bridge-lifecycle";
 import {
+	LOCAL_BRIDGE_CONFIG_KEY,
+	LOCAL_BRIDGE_TOKEN_KEY,
+	LOCAL_BRIDGE_TOKEN_TARGET_KEY,
 	bindLocalBridgeAccount,
 	ensureAvailableLocalBridgeAdapter,
+	getLocalBridgeTargetKey,
+	getLocalBridgeToken,
+	getLocalBridgeTokenGeneration,
 	hasSavedLocalBridgeConfig,
 	isRemoteWssRelayUrl,
 	loadLocalBridgeConfig,
@@ -28,6 +34,91 @@ export interface PendingLocalBridgeAutoPairOptions {
 }
 
 let autoPairPromise: Promise<boolean> | null = null;
+
+type RawStorageRead = { ok: true; value: string | null } | { ok: false };
+
+function tryReadStorageKey(
+	kind: "local" | "session",
+	key: string,
+): RawStorageRead {
+	try {
+		const storage =
+			kind === "local"
+				? typeof localStorage !== "undefined"
+					? localStorage
+					: null
+				: typeof sessionStorage !== "undefined"
+					? sessionStorage
+					: null;
+		if (!storage) return { ok: true, value: null };
+		return { ok: true, value: storage.getItem(key) };
+	} catch {
+		return { ok: false };
+	}
+}
+
+interface RawBridgeStorageSnapshot {
+	config: string | null;
+	localToken: string | null;
+	localTarget: string | null;
+	sessionToken: string | null;
+	sessionTarget: string | null;
+}
+
+function tryCaptureRawBridgeStorageSnapshot():
+	| { ok: true; snapshot: RawBridgeStorageSnapshot }
+	| { ok: false } {
+	const config = tryReadStorageKey("local", LOCAL_BRIDGE_CONFIG_KEY);
+	const localToken = tryReadStorageKey("local", LOCAL_BRIDGE_TOKEN_KEY);
+	const localTarget = tryReadStorageKey("local", LOCAL_BRIDGE_TOKEN_TARGET_KEY);
+	const sessionToken = tryReadStorageKey("session", LOCAL_BRIDGE_TOKEN_KEY);
+	const sessionTarget = tryReadStorageKey(
+		"session",
+		LOCAL_BRIDGE_TOKEN_TARGET_KEY,
+	);
+	if (
+		!config.ok ||
+		!localToken.ok ||
+		!localTarget.ok ||
+		!sessionToken.ok ||
+		!sessionTarget.ok
+	) {
+		return { ok: false };
+	}
+	return {
+		ok: true,
+		snapshot: {
+			config: config.value,
+			localToken: localToken.value,
+			localTarget: localTarget.value,
+			sessionToken: sessionToken.value,
+			sessionTarget: sessionTarget.value,
+		},
+	};
+}
+
+function areRawTokensUnchanged(
+	current: RawBridgeStorageSnapshot,
+	expected: RawBridgeStorageSnapshot,
+): boolean {
+	return (
+		current.localToken === expected.localToken &&
+		current.localTarget === expected.localTarget &&
+		current.sessionToken === expected.sessionToken &&
+		current.sessionTarget === expected.sessionTarget
+	);
+}
+
+function isRawBridgeStorageSnapshotUnchanged(
+	expected: RawBridgeStorageSnapshot,
+): boolean {
+	const current = tryCaptureRawBridgeStorageSnapshot();
+	if (!current.ok) return false;
+	return (
+		current.snapshot.config === expected.config &&
+		areRawTokensUnchanged(current.snapshot, expected)
+	);
+}
 
 /**
  * Boot-time deep-link auto pairing for loopback-HTTP (`#naia-bridge?url=...&code=...`)
@@ -94,6 +185,9 @@ async function runPendingLocalBridgeAutoPairOnce(
 			return false;
 		}
 		const baseUrl = existingCfg.baseUrl;
+		const startTokenGen = getLocalBridgeTokenGeneration();
+		const startSnapshot = tryCaptureRawBridgeStorageSnapshot();
+		if (!startSnapshot.ok) return false;
 		const relayCommitConfig = {
 			...loadLocalBridgeConfig(),
 			transportMode: "relay" as const,
@@ -111,12 +205,39 @@ async function runPendingLocalBridgeAutoPairOnce(
 				relayUrl,
 				bridgeId,
 				commitConfig: relayCommitConfig,
+				shouldCommit: () =>
+					getLocalBridgeTokenGeneration() === startTokenGen &&
+					isRawBridgeStorageSnapshotUnchanged(startSnapshot.snapshot),
 				...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
 			});
 		} catch {
 			return false;
 		}
 		if (res.ok !== true) return false;
+		const committedTokenGen = getLocalBridgeTokenGeneration();
+		const committedSnapshot = tryCaptureRawBridgeStorageSnapshot();
+		if (!committedSnapshot.ok) return false;
+		const committedTargetKey = getLocalBridgeTargetKey(relayCommitConfig);
+		const isCommittedStillCurrent = (): boolean =>
+			getLocalBridgeTokenGeneration() === committedTokenGen &&
+			isRawBridgeStorageSnapshotUnchanged(committedSnapshot.snapshot) &&
+			getLocalBridgeToken(committedTargetKey) !== null;
+		const isCommittedTokenAndTargetStillCurrent = (): boolean => {
+			if (getLocalBridgeTokenGeneration() !== committedTokenGen) return false;
+			const current = tryCaptureRawBridgeStorageSnapshot();
+			if (
+				!current.ok ||
+				!areRawTokensUnchanged(current.snapshot, committedSnapshot.snapshot)
+			) {
+				return false;
+			}
+			return (
+				getLocalBridgeTargetKey(loadLocalBridgeConfig()) ===
+					committedTargetKey &&
+				getLocalBridgeToken(committedTargetKey) !== null
+			);
+		};
+		if (!isCommittedStillCurrent()) return false;
 		await bestEffortBindAuthenticatedAccount({
 			baseUrl,
 			transportMode: "relay",
@@ -124,14 +245,25 @@ async function runPendingLocalBridgeAutoPairOnce(
 			bridgeId,
 			opts,
 		});
+		if (!isCommittedStillCurrent()) return false;
+		let adapterSwitched = false;
 		try {
-			await ensureAvailableLocalBridgeAdapter({
+			const adapterRes = await ensureAvailableLocalBridgeAdapter({
 				baseUrl,
 				...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
 				preferPriorityOrder: !hadSavedConfig,
+				shouldCommit: isCommittedStillCurrent,
 			});
+			adapterSwitched = Boolean(adapterRes?.changed);
 		} catch {
 			// keep the paired config as is
+		}
+		if (
+			!(adapterSwitched
+				? isCommittedTokenAndTargetStillCurrent()
+				: isCommittedStillCurrent())
+		) {
+			return false;
 		}
 		activateLocalBridgeEngine({ ...opts.activateOptions, baseUrl });
 		return true;
@@ -141,6 +273,9 @@ async function runPendingLocalBridgeAutoPairOnce(
 		return false;
 	}
 	const baseUrl = discovered.baseUrl;
+	const startTokenGen = getLocalBridgeTokenGeneration();
+	const startSnapshot = tryCaptureRawBridgeStorageSnapshot();
+	if (!startSnapshot.ok) return false;
 	const prevCfg = loadLocalBridgeConfig();
 	const preserveEmbeddedHttp =
 		prevCfg.transportMode !== "relay" &&
@@ -161,6 +296,9 @@ async function runPendingLocalBridgeAutoPairOnce(
 			getPersistToken: resolvePersist,
 			transportMode: "http",
 			commitConfig: httpCommitConfig,
+			shouldCommit: () =>
+				getLocalBridgeTokenGeneration() === startTokenGen &&
+				isRawBridgeStorageSnapshotUnchanged(startSnapshot.snapshot),
 			...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
 		});
 	} catch {
@@ -168,20 +306,54 @@ async function runPendingLocalBridgeAutoPairOnce(
 	}
 	// Never clobber a working config with an expired/forged link.
 	if (res.ok !== true) return false;
+	const committedTokenGen = getLocalBridgeTokenGeneration();
+	const committedSnapshot = tryCaptureRawBridgeStorageSnapshot();
+	if (!committedSnapshot.ok) return false;
+	const committedTargetKey = getLocalBridgeTargetKey(httpCommitConfig);
+	const isCommittedStillCurrent = (): boolean =>
+		getLocalBridgeTokenGeneration() === committedTokenGen &&
+		isRawBridgeStorageSnapshotUnchanged(committedSnapshot.snapshot) &&
+		getLocalBridgeToken(committedTargetKey) !== null;
+	const isCommittedTokenAndTargetStillCurrent = (): boolean => {
+		if (getLocalBridgeTokenGeneration() !== committedTokenGen) return false;
+		const current = tryCaptureRawBridgeStorageSnapshot();
+		if (
+			!current.ok ||
+			!areRawTokensUnchanged(current.snapshot, committedSnapshot.snapshot)
+		) {
+			return false;
+		}
+		return (
+			getLocalBridgeTargetKey(loadLocalBridgeConfig()) === committedTargetKey &&
+			getLocalBridgeToken(committedTargetKey) !== null
+		);
+	};
+	if (!isCommittedStillCurrent()) return false;
 	await bestEffortBindAuthenticatedAccount({
 		baseUrl,
 		transportMode: "http",
 		opts,
 	});
+	if (!isCommittedStillCurrent()) return false;
+	let adapterSwitched = false;
 	try {
 		// Saves the fallback adapter itself; a failed probe never breaks pairing.
-		await ensureAvailableLocalBridgeAdapter({
+		const adapterRes = await ensureAvailableLocalBridgeAdapter({
 			baseUrl,
 			...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
 			preferPriorityOrder: !hadSavedConfig,
+			shouldCommit: isCommittedStillCurrent,
 		});
+		adapterSwitched = Boolean(adapterRes?.changed);
 	} catch {
 		// keep the paired config as is
+	}
+	if (
+		!(adapterSwitched
+			? isCommittedTokenAndTargetStillCurrent()
+			: isCommittedStillCurrent())
+	) {
+		return false;
 	}
 	activateLocalBridgeEngine({ ...opts.activateOptions, baseUrl });
 	return true;

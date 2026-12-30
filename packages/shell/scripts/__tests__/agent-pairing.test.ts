@@ -707,11 +707,13 @@ describe("isTemporaryWorktreePath (R26 N1)", () => {
 	it("R27 Astra NB2: resolvePairedAgent under a /tmp checkout accepts repo-root and sibling naia-agent-worktrees while rejecting external /tmp and nested tmp/ paths", () => {
 		const sandbox = mkdtempSync(join(tmpdir(), "naia-r27-nb2-"));
 		try {
-			const repoRoot = join(sandbox, "naia-shell");
+			const tmpRoot = join(sandbox, "tmp");
+			mkdirSync(tmpRoot, { recursive: true });
+			const repoRoot = join(tmpRoot, "naia-shell");
 			const fakeShellDir = join(repoRoot, "packages", "shell");
 			const repoRootWorktree = join(repoRoot, "naia-agent-worktrees", "pinned");
-			const siblingWorktree = join(sandbox, "naia-agent-worktrees", "pinned");
-			const externalTmpWorktree = join(sandbox, "external-scratch", "naia-agent");
+			const siblingWorktree = join(tmpRoot, "naia-agent-worktrees", "pinned");
+			const externalTmpWorktree = join(tmpRoot, "external-scratch", "naia-agent");
 			const nestedTmpWorktree = join(repoRoot, "naia-agent-worktrees", "tmp", "scratch");
 
 			const seedCheckout = (dir: string) => {
