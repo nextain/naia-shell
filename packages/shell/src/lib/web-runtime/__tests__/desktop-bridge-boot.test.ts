@@ -26,8 +26,14 @@ import {
 import {
 	forgetInstalledChatEngineForTests,
 	syncWebChatEngineWithAuth,
+	syncWebChatEngineWithStoredChoice,
 } from "../web-chat-engine-choice";
-import { setLocalBridgeAgent, setWebChatEngine } from "../web-engine-select";
+import {
+	getLocalBridgeAgent,
+	getWebChatEngine,
+	setLocalBridgeAgent,
+	setWebChatEngine,
+} from "../web-engine-select";
 
 describe("desktop-bridge-boot (#11 zero-setup auto-master boot)", () => {
 	beforeEach(() => {
@@ -1278,11 +1284,13 @@ describe("desktop-bridge-boot (#11 zero-setup auto-master boot)", () => {
 			});
 			expect(bootRes.status).toBe("skipped");
 
-			await syncWebChatEngineWithAuth({
+			const authOfflineRes = await syncWebChatEngineWithAuth({
 				canAutoStartDesktopBridge: () => true,
 				probeLocalBridgeHealth: async () => ({ ok: false }),
 				resolveEngine: () => "direct",
 			});
+			expect(authOfflineRes).toBe("unavailable");
+			expect(getWebChatEngine()).toBe("local-bridge");
 
 			const afterCfg = loadLocalBridgeConfig();
 			expect(afterCfg.transportMode).toBe("relay");
@@ -1294,6 +1302,30 @@ describe("desktop-bridge-boot (#11 zero-setup auto-master boot)", () => {
 			expect(
 				fetchCalls.filter((u) => u.includes("/v1/pair/exchange")),
 			).toHaveLength(0);
+
+			const storedOfflineRes = await syncWebChatEngineWithStoredChoice({
+				canAutoStartDesktopBridge: () => true,
+				probeLocalBridgeHealth: async () => ({ ok: false }),
+			});
+			expect(storedOfflineRes).toBe("unavailable");
+			expect(getWebChatEngine()).toBe("local-bridge");
+
+			const reconnectedAgent = {
+				send: vi.fn(),
+			} as unknown as Parameters<typeof setLocalBridgeAgent>[0];
+			const activateLocalBridge = vi.fn(() => {
+				setLocalBridgeAgent(reconnectedAgent);
+			});
+			const authOnlineRes = await syncWebChatEngineWithAuth({
+				canAutoStartDesktopBridge: () => true,
+				probeLocalBridgeHealth: async () => ({ ok: true }),
+				activateLocalBridge,
+				resolveEngine: () => "direct",
+			});
+			expect(authOnlineRes).toBe("ready");
+			expect(activateLocalBridge).toHaveBeenCalledTimes(1);
+			expect(getLocalBridgeAgent()).toBe(reconnectedAgent);
+			expect(getWebChatEngine()).toBe("local-bridge");
 		} finally {
 			win.__TAURI_INTERNALS__ = prevTauriInternals;
 			globalThis.WebSocket = prevWebSocket;

@@ -138,7 +138,7 @@ let inFlightInstall: {
 } | null = null;
 let inFlightDesktopBridgeHydrate: {
 	epoch: number;
-	promise: Promise<"ready" | "fallback">;
+	promise: Promise<"ready" | "preserved" | "fallback">;
 } | null = null;
 
 /** 단위 시험이 설치 손잡이와 in-flight 잠금을 버릴 때만 쓴다. */
@@ -168,7 +168,11 @@ export interface LocalBridgeHydrateDeps {
 	restoreLocalBridge?: () => Promise<boolean>;
 	canAutoStartDesktopBridge?: () => boolean;
 	probeLocalBridgeHealth?: () => Promise<{ ok: boolean; baseUrl?: string }>;
-	autoStartDesktopBridge?: () => Promise<{ ok: boolean; baseUrl?: string }>;
+	autoStartDesktopBridge?: () => Promise<{
+		ok: boolean;
+		baseUrl?: string;
+		message?: string;
+	}>;
 	activateLocalBridge?: (opts?: { baseUrl?: string }) => void | Promise<void>;
 }
 
@@ -198,7 +202,7 @@ async function activateHydratedLocalBridge(
 async function hydrateStoredLocalBridge(
 	readStored: () => WebChatEngine,
 	deps?: LocalBridgeHydrateDeps,
-): Promise<"ready" | "fallback"> {
+): Promise<"ready" | "preserved" | "fallback"> {
 	const hasTok = (
 		deps?.hasLocalBridgeToken ?? (() => Boolean(readLocalBridgeTokenFast()))
 	)();
@@ -245,7 +249,7 @@ async function hydrateStoredLocalBridge(
 		return inFlightDesktopBridgeHydrate.promise;
 	}
 	const myEpoch = installEpoch;
-	const promise = (async (): Promise<"ready" | "fallback"> => {
+	const promise = (async (): Promise<"ready" | "preserved" | "fallback"> => {
 		try {
 			if (hasTok) {
 				const probeHealth =
@@ -277,7 +281,11 @@ async function hydrateStoredLocalBridge(
 			}
 			const autoStart =
 				deps?.autoStartDesktopBridge ??
-				(async () => {
+				(async (): Promise<{
+					ok: boolean;
+					baseUrl?: string;
+					message?: string;
+				}> => {
 					const [
 						{
 							getLocalBridgeTargetKey,
@@ -326,6 +334,9 @@ async function hydrateStoredLocalBridge(
 			if (res.ok) {
 				await activateHydratedLocalBridge(deps, res.baseUrl);
 				return "ready";
+			}
+			if (res.message === "external_session_active") {
+				return "preserved";
 			}
 			return "fallback";
 		} catch {
@@ -463,6 +474,9 @@ export async function syncWebChatEngineWithStoredChoice(
 		if (hydrated === "ready") {
 			return "ready";
 		}
+		if (hydrated === "preserved") {
+			return "unavailable";
+		}
 		if (readStored() === "local-bridge" && !getLocalBridgeAgent()) {
 			store("direct");
 		}
@@ -531,6 +545,9 @@ export async function syncWebChatEngineWithAuth(
 				readStored() !== "local-bridge")
 		) {
 			return "ready";
+		}
+		if (hydrated === "preserved") {
+			return "unavailable";
 		}
 		if (readStored() === "local-bridge") {
 			store("direct");
