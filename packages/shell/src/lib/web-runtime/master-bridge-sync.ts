@@ -127,6 +127,7 @@ export interface MasterBridgeRpcResponse {
 }
 
 export interface MasterBridgeRpcTransport {
+	readonly targetKey?: string;
 	request(req: MasterBridgeRpcRequest): Promise<MasterBridgeRpcResponse>;
 }
 
@@ -376,6 +377,16 @@ export function stripSecretsForMasterSync<T>(payload: T): T {
 
 export const MASTER_STATE_CACHE_KEY_PREFIX = "naia-master-state-cache-v1:";
 
+const PLACEHOLDER_MASTER_BRIDGE_IDS = new Set([
+	"default",
+	"local-master-bridge",
+	"local",
+]);
+
+export function isPlaceholderMasterBridgeId(bridgeId: string): boolean {
+	return PLACEHOLDER_MASTER_BRIDGE_IDS.has(bridgeId.trim());
+}
+
 let nextMasterCacheWriteSeq = 0;
 const lastWriteSeqByStorageAndKey = new WeakMap<
 	KeyValueStorage,
@@ -422,6 +433,32 @@ export class MasterStateLocalCache {
 	keyFor(bridgeId: string): string {
 		const id = bridgeId.trim() || "default";
 		return `${MASTER_STATE_CACHE_KEY_PREFIX}${id}`;
+	}
+
+	aliasKeyFor(aliasScope: string): string {
+		return `${MASTER_STATE_CACHE_KEY_PREFIX}alias:${aliasScope.trim() || "default"}`;
+	}
+
+	readCanonicalBridgeId(aliasScope: string): string | null {
+		if (!this.storage) return null;
+		try {
+			const raw = this.storage.getItem(this.aliasKeyFor(aliasScope));
+			const trimmed = typeof raw === "string" ? raw.trim() : "";
+			return trimmed.length > 0 ? trimmed : null;
+		} catch {
+			return null;
+		}
+	}
+
+	writeCanonicalBridgeId(aliasScope: string, canonicalBridgeId: string): void {
+		if (!this.storage) return;
+		const trimmed = canonicalBridgeId.trim();
+		if (!trimmed) return;
+		try {
+			this.storage.setItem(this.aliasKeyFor(aliasScope), trimmed);
+		} catch {
+			// ignore storage quota/privacy errors
+		}
 	}
 
 	read(bridgeId: string): MasterStateCacheRecord | null {
@@ -545,6 +582,7 @@ export interface MasterBridgeSyncClientOptions {
 	deviceId: string;
 	cache?: MasterStateLocalCache;
 	storage?: KeyValueStorage | null;
+	cacheAliasScope?: string;
 	now?: () => Date;
 	shouldCommitCache?: () => boolean;
 }
@@ -560,6 +598,7 @@ export class MasterBridgeSyncClient {
 	readonly deviceId: string;
 	private readonly transport: MasterBridgeRpcTransport;
 	private readonly cache: MasterStateLocalCache;
+	private readonly cacheAliasKey: string;
 	private readonly now: () => Date;
 	private readonly shouldCommitCache?: () => boolean;
 
@@ -571,10 +610,16 @@ export class MasterBridgeSyncClient {
 	constructor(options: MasterBridgeSyncClientOptions) {
 		this.transport = options.transport;
 		this.bridgeId = options.bridgeId.trim() || "default";
-		this.cacheBridgeId = this.bridgeId;
 		this.deviceId = options.deviceId.trim() || "unknown-device";
 		this.cache =
 			options.cache ?? new MasterStateLocalCache(options.storage);
+		this.cacheAliasKey =
+			options.cacheAliasScope?.trim() ||
+			(isPlaceholderMasterBridgeId(this.bridgeId) && options.transport.targetKey
+				? `target:${options.transport.targetKey}`
+				: this.bridgeId);
+		this.cacheBridgeId =
+			this.cache.readCanonicalBridgeId(this.cacheAliasKey) ?? this.bridgeId;
 		this.now = options.now ?? (() => new Date());
 		this.shouldCommitCache = options.shouldCommitCache;
 	}
@@ -584,6 +629,13 @@ export class MasterBridgeSyncClient {
 			return rawBridgeId.trim();
 		}
 		return this.cacheBridgeId;
+	}
+
+	private commitCanonicalBridgeId(canonicalBridgeId: string): void {
+		this.cacheBridgeId = canonicalBridgeId;
+		if (canonicalBridgeId !== this.cacheAliasKey) {
+			this.cache.writeCanonicalBridgeId(this.cacheAliasKey, canonicalBridgeId);
+		}
 	}
 
 	getStatus(): MasterSyncStatus {
@@ -672,7 +724,7 @@ export class MasterBridgeSyncClient {
 			raw.bridgeId.trim().length > 0 &&
 			(!this.shouldCommitCache || this.shouldCommitCache())
 		) {
-			this.cacheBridgeId = canonicalBridgeId;
+			this.commitCanonicalBridgeId(canonicalBridgeId);
 		}
 
 		const protocolMatch =
@@ -878,7 +930,7 @@ export class MasterBridgeSyncClient {
 						updatedAt,
 					};
 				}
-				this.cacheBridgeId = bridgeId;
+				this.commitCanonicalBridgeId(bridgeId);
 				const refreshed: MasterStateCacheRecord = {
 					bridgeId,
 					masterEpoch,
@@ -916,7 +968,7 @@ export class MasterBridgeSyncClient {
 					updatedAt,
 				};
 			}
-			this.cacheBridgeId = bridgeId;
+			this.commitCanonicalBridgeId(bridgeId);
 			const emptyEpochRecord: MasterStateCacheRecord = {
 				bridgeId,
 				masterEpoch,
@@ -965,7 +1017,7 @@ export class MasterBridgeSyncClient {
 			};
 		}
 
-		this.cacheBridgeId = bridgeId;
+		this.commitCanonicalBridgeId(bridgeId);
 		const nextRecord: MasterStateCacheRecord = {
 			bridgeId,
 			masterEpoch,
@@ -1133,7 +1185,7 @@ export class MasterBridgeSyncClient {
 				startWriteSeq,
 			) && isMasterStateSuperseded(latestCached, nextEpoch, nextRev);
 		if (!this.shouldCommitCache || this.shouldCommitCache()) {
-			this.cacheBridgeId = nextBridgeId;
+			this.commitCanonicalBridgeId(nextBridgeId);
 			if (!supersededByConcurrentWrite) {
 				const sameEpochCached =
 					latestCached?.masterEpoch === nextEpoch
@@ -1364,7 +1416,9 @@ export interface CreateLocalBridgeMasterSyncTransportOptions {
 export function createLocalBridgeMasterSyncTransport(
 	options?: CreateLocalBridgeMasterSyncTransportOptions,
 ): MasterBridgeRpcTransport {
+	const initialCfg = options?.config ?? loadLocalBridgeConfig();
 	return {
+		targetKey: getLocalBridgeTargetKey(initialCfg),
 		async request(req: MasterBridgeRpcRequest): Promise<MasterBridgeRpcResponse> {
 			const cfg = options?.config ?? loadLocalBridgeConfig();
 			const token =

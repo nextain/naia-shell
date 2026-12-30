@@ -1959,4 +1959,200 @@ describe("MasterBridgeSyncClient", () => {
 			domains: { settings: { theme: "fresh-new-bridge" } },
 		});
 	});
+
+	it("R20 Fix3: persists canonical bridgeId alias across client remounts (with and without targetKey), prevents cross-target bleed, and shares target-scoped alias across placeholders", async () => {
+		const canonicalBridgeId = "br_persistent_42";
+
+		// --- Case A: Without targetKey (mock transport) ---
+		const storageNoTarget = createMemoryStorage();
+		const { transport: onlineTransportNoTarget } = createMockTransport(() => ({
+			status: 200,
+			body: {
+				protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+				schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+				bridgeId: canonicalBridgeId,
+				masterEpoch: 2,
+				stateRev: 9,
+				unchanged: false,
+				data: { settings: { theme: "no-target-v9" } },
+				updatedAt: "2026-12-30T11:00:00Z",
+			},
+		}));
+		const initialNoTarget = new MasterBridgeSyncClient({
+			transport: onlineTransportNoTarget,
+			bridgeId: "local-master-bridge",
+			deviceId: "dev-remount-1",
+			storage: storageNoTarget,
+		});
+		const initialSnap = await initialNoTarget.pullSnapshot(["settings"]);
+		expect(initialSnap.status).toBe("synced");
+		expect(initialSnap.bridgeId).toBe(canonicalBridgeId);
+
+		// Recreated client with same placeholder + same storage while bridge is offline
+		const { transport: offlineTransportNoTarget } = createMockTransport(() => {
+			throw new Error("bridge offline");
+		});
+		const recreatedNoTarget = new MasterBridgeSyncClient({
+			transport: offlineTransportNoTarget,
+			bridgeId: "local-master-bridge",
+			deviceId: "dev-remount-1",
+			storage: storageNoTarget,
+		});
+		expect(recreatedNoTarget.getCachedState()).toMatchObject({
+			bridgeId: canonicalBridgeId,
+			masterEpoch: 2,
+			stateRev: 9,
+			domains: { settings: { theme: "no-target-v9" } },
+		});
+		const offlineSnapNoTarget = await recreatedNoTarget.pullSnapshot(["settings"]);
+		expect(offlineSnapNoTarget).toMatchObject({
+			status: "offline_cached",
+			fromCache: true,
+			bridgeId: canonicalBridgeId,
+			masterEpoch: 2,
+			stateRev: 9,
+			domains: { settings: { theme: "no-target-v9" } },
+		});
+
+		// --- Case B: With createLocalBridgeMasterSyncTransport (targetKey-scoped) ---
+		const storageWithTarget = createMemoryStorage();
+		const bridgeAConfig = {
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+		const bridgeBConfig = {
+			baseUrl: "http://127.0.0.1:3955",
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+
+		const onlineFetchA = vi.fn(async () => {
+			return new Response(
+				JSON.stringify({
+					protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+					schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+					bridgeId: canonicalBridgeId,
+					masterEpoch: 3,
+					stateRev: 12,
+					unchanged: false,
+					data: { settings: { theme: "bridge-a-v12" } },
+					updatedAt: "2026-12-30T11:10:00Z",
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		});
+		const transportAOnline = createLocalBridgeMasterSyncTransport({
+			config: bridgeAConfig,
+			token: "tok-a",
+			fetchImpl: onlineFetchA as typeof fetch,
+		});
+		expect(transportAOnline.targetKey).toBe(getLocalBridgeTargetKey(bridgeAConfig));
+
+		const clientAInitial = new MasterBridgeSyncClient({
+			transport: transportAOnline,
+			bridgeId: "local-master-bridge",
+			deviceId: "dev-remount-2",
+			storage: storageWithTarget,
+		});
+		const snapA = await clientAInitial.pullSnapshot(["settings"]);
+		expect(snapA.status).toBe("synced");
+		expect(snapA.bridgeId).toBe(canonicalBridgeId);
+
+		// 1 & 2. Remounted client for Bridge A while offline finds canonical cache & returns offline_cached
+		const failingFetch = vi.fn(async () => {
+			throw new Error("ECONNREFUSED");
+		});
+		const transportAOffline = createLocalBridgeMasterSyncTransport({
+			config: bridgeAConfig,
+			token: "tok-a",
+			fetchImpl: failingFetch as typeof fetch,
+		});
+		const clientARecreated = new MasterBridgeSyncClient({
+			transport: transportAOffline,
+			bridgeId: "local-master-bridge",
+			deviceId: "dev-remount-2",
+			storage: storageWithTarget,
+		});
+		expect(clientARecreated.getCachedState()).toMatchObject({
+			bridgeId: canonicalBridgeId,
+			masterEpoch: 3,
+			stateRev: 12,
+			domains: { settings: { theme: "bridge-a-v12" } },
+		});
+		const offlineSnapA = await clientARecreated.pullSnapshot(["settings"]);
+		expect(offlineSnapA).toMatchObject({
+			status: "offline_cached",
+			fromCache: true,
+			bridgeId: canonicalBridgeId,
+			masterEpoch: 3,
+			stateRev: 12,
+			domains: { settings: { theme: "bridge-a-v12" } },
+		});
+
+		// 3. Switching baseUrl (Bridge B, different targetKey) does NOT bleed Bridge A's cache when offline
+		const transportBOffline = createLocalBridgeMasterSyncTransport({
+			config: bridgeBConfig,
+			token: "tok-b",
+			fetchImpl: failingFetch as typeof fetch,
+		});
+		expect(transportBOffline.targetKey).toBe(getLocalBridgeTargetKey(bridgeBConfig));
+		expect(transportBOffline.targetKey).not.toBe(transportAOffline.targetKey);
+
+		const clientBOffline = new MasterBridgeSyncClient({
+			transport: transportBOffline,
+			bridgeId: "local-master-bridge",
+			deviceId: "dev-remount-2",
+			storage: storageWithTarget,
+		});
+		expect(clientBOffline.getCachedState()).toBeNull();
+		await expect(clientBOffline.pullSnapshot(["settings"])).rejects.toThrow(
+			/ECONNREFUSED/,
+		);
+
+		// 4. Placeholder "default" (pushMasterBrainRouting pattern) shares the same target:<targetKey>
+		// canonical alias with "local-master-bridge" (MasterBridgeSyncPanel pattern) for the same baseUrl
+		const clientADefaultPlaceholder = new MasterBridgeSyncClient({
+			transport: transportAOffline,
+			bridgeId: "default",
+			deviceId: "dev-remount-2",
+			storage: storageWithTarget,
+		});
+		expect(clientADefaultPlaceholder.getCachedState()).toMatchObject({
+			bridgeId: canonicalBridgeId,
+			masterEpoch: 3,
+			stateRev: 12,
+			domains: { settings: { theme: "bridge-a-v12" } },
+		});
+		const offlineSnapDefault = await clientADefaultPlaceholder.pullSnapshot([
+			"settings",
+		]);
+		expect(offlineSnapDefault).toMatchObject({
+			status: "offline_cached",
+			fromCache: true,
+			bridgeId: canonicalBridgeId,
+			masterEpoch: 3,
+			stateRev: 12,
+			domains: { settings: { theme: "bridge-a-v12" } },
+		});
+
+		// 5. Commit guard: when shouldCommitCache() is false, canonical alias is NOT persisted
+		const storageGuarded = createMemoryStorage();
+		const guardedClient = new MasterBridgeSyncClient({
+			transport: transportAOnline,
+			bridgeId: "local-master-bridge",
+			deviceId: "dev-remount-guarded",
+			storage: storageGuarded,
+			shouldCommitCache: () => false,
+		});
+		const guardedSnap = await guardedClient.pullSnapshot(["settings"]);
+		expect(guardedSnap.status).toBe("idle");
+		expect(
+			new MasterStateLocalCache(storageGuarded).readCanonicalBridgeId(
+				`target:${getLocalBridgeTargetKey(bridgeAConfig)}`,
+			),
+		).toBeNull();
+	});
 });
