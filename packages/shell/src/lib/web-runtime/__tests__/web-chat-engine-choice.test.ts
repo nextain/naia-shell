@@ -473,4 +473,77 @@ describe("mobile vivari gate and in-flight install dedup lock", () => {
 		expect(restoreLocalBridge).not.toHaveBeenCalled();
 		expect(install).not.toHaveBeenCalled();
 	});
+
+	it("R18 Fable NB2: incomplete relay config binds fast token check to http|<baseUrl> (never relay||) and isolates tokens on baseUrl change", async () => {
+		reset();
+		const mod = await import("../web-chat-engine-choice");
+		setWebChatEngine("local-bridge");
+
+		// Incomplete relay config (transportMode: "relay" with empty relayUrl/bridgeId)
+		localStorage.setItem(
+			"naia-local-bridge-config",
+			JSON.stringify({
+				transportMode: "relay",
+				baseUrl: "http://127.0.0.1:45101/",
+				relayUrl: "",
+				bridgeId: "",
+				persistToken: true,
+			}),
+		);
+		localStorage.setItem("naia-local-bridge-token", "tok-bridge-a");
+		localStorage.setItem(
+			"naia-local-bridge-token-target",
+			"http|http://127.0.0.1:45101",
+		);
+
+		const restoreA = vi.fn(async () => true);
+		const statusA = await mod.syncWebChatEngineWithAuth({
+			install: vi.fn(async () => ({ dispose: vi.fn() })),
+			resolveEngine: () => "direct",
+			isMobile: () => false,
+			canAutoStartDesktopBridge: () => false,
+			activateLocalBridge: () => setLocalBridgeAgent({ sendLine: () => {} }),
+			restoreLocalBridge: restoreA,
+		});
+		expect(statusA).toBe("ready");
+		expect(restoreA).toHaveBeenCalledTimes(1);
+
+		// Change baseUrl -> stored token for 45101 must be isolated (not treated as matching)
+		setLocalBridgeAgent(null);
+		setWebChatEngine("local-bridge");
+		localStorage.setItem(
+			"naia-local-bridge-config",
+			JSON.stringify({
+				transportMode: "relay",
+				baseUrl: "http://127.0.0.1:45102",
+				relayUrl: "",
+				bridgeId: "",
+				persistToken: true,
+			}),
+		);
+		const restoreB = vi.fn(async () => true);
+		const statusB = await mod.syncWebChatEngineWithAuth({
+			install: vi.fn(async () => ({ dispose: vi.fn() })),
+			resolveEngine: () => "direct",
+			isMobile: () => false,
+			canAutoStartDesktopBridge: () => false,
+			restoreLocalBridge: restoreB,
+		});
+		expect(statusB).toBe("direct");
+		expect(restoreB).not.toHaveBeenCalled();
+
+		// A degenerate "relay||" target key must NOT match incomplete relay config
+		setWebChatEngine("local-bridge");
+		localStorage.setItem("naia-local-bridge-token-target", "relay||");
+		const restoreDegenerate = vi.fn(async () => true);
+		const statusDegenerate = await mod.syncWebChatEngineWithAuth({
+			install: vi.fn(async () => ({ dispose: vi.fn() })),
+			resolveEngine: () => "direct",
+			isMobile: () => false,
+			canAutoStartDesktopBridge: () => false,
+			restoreLocalBridge: restoreDegenerate,
+		});
+		expect(statusDegenerate).toBe("direct");
+		expect(restoreDegenerate).not.toHaveBeenCalled();
+	});
 });

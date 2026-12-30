@@ -376,6 +376,27 @@ export function stripSecretsForMasterSync<T>(payload: T): T {
 
 export const MASTER_STATE_CACHE_KEY_PREFIX = "naia-master-state-cache-v1:";
 
+let nextMasterCacheWriteSeq = 0;
+const lastWriteSeqByStorageAndKey = new WeakMap<
+	KeyValueStorage,
+	Map<string, number>
+>();
+
+function areCacheRecordVersionsEqual(
+	a: MasterStateCacheRecord | null,
+	b: MasterStateCacheRecord | null,
+): boolean {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	return (
+		a.bridgeId === b.bridgeId &&
+		a.masterEpoch === b.masterEpoch &&
+		a.stateRev === b.stateRev &&
+		a.updatedAt === b.updatedAt &&
+		a.cachedAt === b.cachedAt
+	);
+}
+
 function defaultStorage(): KeyValueStorage | null {
 	try {
 		if (typeof localStorage !== "undefined") {
@@ -445,13 +466,35 @@ export class MasterStateLocalCache {
 		}
 	}
 
+	private recordWriteSeq(key: string): void {
+		if (!this.storage) return;
+		nextMasterCacheWriteSeq += 1;
+		let byKey = lastWriteSeqByStorageAndKey.get(this.storage);
+		if (!byKey) {
+			byKey = new Map<string, number>();
+			lastWriteSeqByStorageAndKey.set(this.storage, byKey);
+		}
+		byKey.set(key, nextMasterCacheWriteSeq);
+	}
+
+	getGlobalWriteSeq(): number {
+		return nextMasterCacheWriteSeq;
+	}
+
+	getKeyWriteSeq(bridgeId: string): number {
+		if (!this.storage) return 0;
+		return (
+			lastWriteSeqByStorageAndKey.get(this.storage)?.get(this.keyFor(bridgeId)) ??
+			0
+		);
+	}
+
 	write(record: MasterStateCacheRecord): void {
 		if (!this.storage) return;
+		const key = this.keyFor(record.bridgeId);
 		try {
-			this.storage.setItem(
-				this.keyFor(record.bridgeId),
-				JSON.stringify(record),
-			);
+			this.storage.setItem(key, JSON.stringify(record));
+			this.recordWriteSeq(key);
 		} catch {
 			// ignore storage quota/privacy errors
 		}
@@ -459,8 +502,10 @@ export class MasterStateLocalCache {
 
 	clear(bridgeId: string): void {
 		if (!this.storage) return;
+		const key = this.keyFor(bridgeId);
 		try {
-			this.storage.removeItem(this.keyFor(bridgeId));
+			this.storage.removeItem(key);
+			this.recordWriteSeq(key);
 		} catch {
 			// ignore
 		}
@@ -546,6 +591,21 @@ export class MasterBridgeSyncClient {
 
 	getLastConflict(): MasterConflictInfo | null {
 		return this.lastConflict;
+	}
+
+	private didCacheChangeDuringRequest(
+		bridgeId: string,
+		startCached: MasterStateCacheRecord | null,
+		latestCached: MasterStateCacheRecord | null,
+		startWriteSeq: number,
+	): boolean {
+		if (this.cache.getKeyWriteSeq(bridgeId) > startWriteSeq) {
+			return true;
+		}
+		return (
+			this.cache.keyFor(bridgeId) === this.cache.keyFor(this.bridgeId) &&
+			!areCacheRecordVersionsEqual(startCached, latestCached)
+		);
 	}
 
 	/**
@@ -647,6 +707,7 @@ export class MasterBridgeSyncClient {
 			!opts?.signal?.aborted &&
 			(!opts?.shouldCommit || opts.shouldCommit()) &&
 			(!this.shouldCommitCache || this.shouldCommitCache());
+		const startWriteSeq = this.cache.getGlobalWriteSeq();
 		const cached = this.cache.read(this.bridgeId);
 		const requestedDomains =
 			domains && domains.length > 0 ? domains : MASTER_STATE_DOMAINS;
@@ -755,7 +816,16 @@ export class MasterBridgeSyncClient {
 		const unchanged = raw.unchanged === true;
 
 		const latestCached = this.cache.read(bridgeId);
-		if (isMasterStateSuperseded(latestCached, masterEpoch, stateRev)) {
+		const cacheChangedDuringRequest = this.didCacheChangeDuringRequest(
+			bridgeId,
+			cached,
+			latestCached,
+			startWriteSeq,
+		);
+		if (
+			cacheChangedDuringRequest &&
+			isMasterStateSuperseded(latestCached, masterEpoch, stateRev)
+		) {
 			return {
 				status: "idle",
 				unchanged: true,
@@ -775,6 +845,7 @@ export class MasterBridgeSyncClient {
 			if (
 				baseCached &&
 				sameEpochAsCache &&
+				baseCached.stateRev === stateRev &&
 				allRequestedDomainsCached(baseCached)
 			) {
 				if (!canCommit()) {
@@ -924,6 +995,7 @@ export class MasterBridgeSyncClient {
 		}
 
 		const sanitizedPayload = stripSecretsForMasterSync(payload);
+		const startWriteSeq = this.cache.getGlobalWriteSeq();
 		const cached = this.cache.read(this.bridgeId);
 		const baseRev = options?.baseRev ?? cached?.stateRev ?? 0;
 		const masterEpoch = options?.masterEpoch ?? cached?.masterEpoch ?? 0;
@@ -1032,9 +1104,16 @@ export class MasterBridgeSyncClient {
 
 		const nextBridgeId = asString(raw.bridgeId, cached?.bridgeId ?? this.bridgeId);
 		const latestCached = this.cache.read(nextBridgeId);
+		const supersededByConcurrentWrite =
+			this.didCacheChangeDuringRequest(
+				nextBridgeId,
+				cached,
+				latestCached,
+				startWriteSeq,
+			) && isMasterStateSuperseded(latestCached, nextEpoch, nextRev);
 		if (
 			(!this.shouldCommitCache || this.shouldCommitCache()) &&
-			!isMasterStateSuperseded(latestCached, nextEpoch, nextRev)
+			!supersededByConcurrentWrite
 		) {
 			const sameEpochCached =
 				latestCached?.masterEpoch === nextEpoch

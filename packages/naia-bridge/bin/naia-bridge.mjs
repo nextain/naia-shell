@@ -520,6 +520,8 @@ async function main() {
 		memoryStore: createFileMemoryStore({ stateDir: effectiveWorkspace }),
 	});
 	const controlToken = daemonLock ? await writeControlToken(opts.stateDir) : undefined;
+	const identity = await loadOrCreateBridgeIdentity(opts.stateDir);
+	const bridgeId = opts.bridgeId || identity.bridgeId;
 	let relayClient = null;
 	let controlShutdown = () => {};
 	let runtimeState;
@@ -527,6 +529,7 @@ async function main() {
 	const handle = await startBridgeServerWithPortFallback(
 		createBridgeServer,
 		{
+			bridgeId,
 			getRelayClient: () => relayClient,
 			controlToken,
 			...(controlToken ? { controlApiOptions: { serviceManager: buildServiceManager(opts), config: savedConfig ?? effective, runningConfig: effective, configPath: targetConfigPath, instanceId: daemonInstance, mode: runtimeMode, version: BRIDGE_VERSION, runningOverrides: { cli: opts.explicitFlags, env: opts.envOverrides }, getRelayClient: () => relayClient, shutdown: options => controlShutdown(options), onRebind: async (host, port) => { const base = `http://${probeHostForUrl(host)}:${port}`; relayClient?.setLocalBaseUrl(base); if (runtimeState) { runtimeState = { ...runtimeState, host, port, controlBaseUrl: base, dashboardUrl: `${base}/ui`, updatedAt: new Date().toISOString() }; await writeDaemonRuntimeState(opts.stateDir, runtimeState); } } } } : {}),
@@ -570,8 +573,6 @@ async function main() {
 		await writeDaemonRuntimeState(opts.stateDir, runtimeState);
 	}
 	if (effective.relayEnabled && opts.relayUrl) {
-		const identity = await loadOrCreateBridgeIdentity(opts.stateDir);
-		const bridgeId = opts.bridgeId || identity.bridgeId;
 		const savedBinding = await loadAccountBinding(opts.stateDir);
 		const effectiveAccountToken = opts.accountToken || savedBinding?.accountToken || undefined;
 		const effectiveDeviceName = opts.deviceName || savedBinding?.deviceName || os.hostname();

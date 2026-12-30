@@ -1165,7 +1165,7 @@ describe.skip("synthesizeTts — naia-local-voice (/v1/audio/speech Runtime cont
 			text: "게스트님, 안녕하세요.",
 			voice: "naia-default",
 			provider: "naia-local-voice",
-			vllmTtsHost: "https://bc250-0-voice.nextain.io",
+			vllmTtsHost: "https://voice.example.test",
 		});
 
 		let settled = false;

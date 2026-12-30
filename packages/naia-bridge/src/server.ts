@@ -1095,7 +1095,7 @@ export async function createBridgeServer(
 		store: masterStateStore,
 		pairingStore,
 		audit: auditLogger,
-		getBridgeId: () => options.bridgeId ?? options.controlApiOptions?.getRelayClient?.()?.bridgeId ?? "local",
+		getBridgeId: () => options.bridgeId ?? getActiveRelayClient()?.bridgeId ?? "local",
 		accountScoped,
 		master: resolveMasterLease,
 	});

@@ -167,6 +167,60 @@ describe("BG-C9 CLI default leaseManager & turnHooks wiring + R3-H1 public packa
 		expect(((await relRes.json()) as { released: boolean }).released).toBe(true);
 	});
 
+	it("R18 Fable NB1: serves persistent non-'local' bridgeId matching identity.json in --no-relay --print-ready-json sidecar mode", async () => {
+		const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "naia-bridge-cli-sidecar-id-"));
+		cleanups.push(() => fs.rm(stateDir, { recursive: true, force: true }));
+
+		const proc = spawnBridgeCli([
+			"--host",
+			"127.0.0.1",
+			"--port",
+			"0",
+			"--state-dir",
+			stateDir,
+			"--no-relay",
+			"--print-ready-json",
+		]);
+		cleanups.push(proc.stop);
+
+		const ready = await proc.ready;
+		expect(ready.type).toBe("ready");
+		expect(ready.port).toBeGreaterThan(0);
+
+		const identityRaw = JSON.parse(
+			await fs.readFile(path.join(stateDir, "identity.json"), "utf8"),
+		) as { bridgeId: string };
+		expect(typeof identityRaw.bridgeId).toBe("string");
+		expect(identityRaw.bridgeId.length).toBeGreaterThan(0);
+		expect(identityRaw.bridgeId).not.toBe("local");
+
+		const baseUrl = `http://${ready.host}:${ready.port}`;
+		const pairRes = await fetch(`${baseUrl}/v1/pair/exchange`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ code: ready.pairingCode }),
+		});
+		expect(pairRes.status).toBe(200);
+		const { token } = (await pairRes.json()) as { token: string };
+		const authHeaders = { Authorization: `Bearer ${token}` };
+
+		const metaRes = await fetch(`${baseUrl}/v1/master-state/meta`, {
+			headers: authHeaders,
+		});
+		expect(metaRes.status).toBe(200);
+		const metaJson = (await metaRes.json()) as { bridgeId: string };
+		expect(metaJson.bridgeId).toBe(identityRaw.bridgeId);
+		expect(metaJson.bridgeId).not.toBe("local");
+
+		const snapRes = await fetch(`${baseUrl}/v1/master-state/snapshot?domains=settings`, {
+			headers: authHeaders,
+		});
+		expect(snapRes.status).toBe(200);
+		const snapJson = (await snapRes.json()) as { bridgeId: string };
+		expect(snapJson.bridgeId).toBe(identityRaw.bridgeId);
+		expect(snapJson.bridgeId).not.toBe("local");
+	});
+
 	it("persists TurnMemoryHooks via file-backed memory store under --state-dir/memory with 0o600 and secret masking", async () => {
 		const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "naia-bridge-cli-hooks-"));
 		cleanups.push(() => fs.rm(stateDir, { recursive: true, force: true }));

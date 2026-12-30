@@ -1134,22 +1134,8 @@ export function setLocalBridgeToken(
 			}
 		}
 	};
-	if (session.storage) {
-		try {
-			session.storage.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
-			session.storage.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
-		} catch {
-			// ignore
-		}
-	}
-	if (local.storage) {
-		try {
-			local.storage.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
-			local.storage.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
-		} catch {
-			// ignore
-		}
-	}
+	scrubTokenKeysFromStorage(session.storage);
+	scrubTokenKeysFromStorage(local.storage);
 	const trimmedToken = token.trim();
 	const dest = persistToken ? local : session;
 	const other = persistToken ? session : local;
@@ -1193,24 +1179,16 @@ export function setLocalBridgeToken(
 			dest.storage.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)?.trim() ?? "";
 		if (
 			verifiedToken !== trimmedToken ||
-			(normalizedTarget !== undefined && verifiedTarget !== normalizedTarget)
+			(normalizedTarget !== undefined
+				? verifiedTarget !== normalizedTarget
+				: verifiedTarget.length > 0)
 		) {
-			try {
-				dest.storage.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
-				dest.storage.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
-			} catch {
-				// ignore rollback error
-			}
+			scrubTokenKeysFromStorage(dest.storage);
 			notifyClearedIfNeeded();
 			return false;
 		}
 	} catch {
-		try {
-			dest.storage.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
-			dest.storage.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
-		} catch {
-			// ignore rollback error
-		}
+		scrubTokenKeysFromStorage(dest.storage);
 		notifyClearedIfNeeded();
 		return false;
 	}
@@ -1444,9 +1422,8 @@ export function getLocalBridgeTargetKey(cfg: {
 	relayUrl?: string;
 	bridgeId?: string;
 }): string {
-	const mode = cfg.transportMode === "relay" ? "relay" : "http";
-	if (mode === "relay") {
-		return `relay|${(cfg.relayUrl ?? "").trim()}|${(cfg.bridgeId ?? "").trim()}`;
+	if (isRelayModeConfig(cfg)) {
+		return `relay|${cfg.relayUrl.trim()}|${cfg.bridgeId.trim()}`;
 	}
 	return `http|${normalizeBaseUrl(cfg.baseUrl)}`;
 }

@@ -578,6 +578,7 @@ describe("runPendingLocalBridgeAutoPair adapter fallback", () => {
 		sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY, targetKey);
 
 		const origRemoveItem = Storage.prototype.removeItem;
+		const origSetItem = Storage.prototype.setItem;
 		const removeSpy = vi
 			.spyOn(Storage.prototype, "removeItem")
 			.mockImplementation(function (this: Storage, key: string) {
@@ -585,6 +586,14 @@ describe("runPendingLocalBridgeAutoPair adapter fallback", () => {
 					throw new DOMException("SecurityError", "SecurityError");
 				}
 				return origRemoveItem.call(this, key);
+			});
+		const setSpy = vi
+			.spyOn(Storage.prototype, "setItem")
+			.mockImplementation(function (this: Storage, key: string, value: string) {
+				if (this === sessionStorage) {
+					throw new DOMException("SecurityError", "SecurityError");
+				}
+				return origSetItem.call(this, key, value);
 			});
 
 		try {
@@ -610,6 +619,7 @@ describe("runPendingLocalBridgeAutoPair adapter fallback", () => {
 			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
 		} finally {
 			removeSpy.mockRestore();
+			setSpy.mockRestore();
 		}
 	});
 
@@ -666,6 +676,111 @@ describe("runPendingLocalBridgeAutoPair adapter fallback", () => {
 			);
 		} finally {
 			removeSpy.mockRestore();
+		}
+	});
+
+	it("R18 Fable NB2: incomplete relay config falls back to http|<baseUrl> (never relay||) and isolates tokens across baseUrl changes", () => {
+		localStorage.clear();
+		sessionStorage.clear();
+
+		const keyEmptyRelay = getLocalBridgeTargetKey({
+			baseUrl: "http://127.0.0.1:44801/",
+			transportMode: "relay",
+			relayUrl: "",
+			bridgeId: "",
+		});
+		expect(keyEmptyRelay).toBe("http|http://127.0.0.1:44801");
+		expect(keyEmptyRelay).not.toBe("relay||");
+
+		const keyMissingBridgeId = getLocalBridgeTargetKey({
+			baseUrl: "http://127.0.0.1:44802",
+			transportMode: "relay",
+			relayUrl: "wss://relay.example.test",
+			bridgeId: "   ",
+		});
+		expect(keyMissingBridgeId).toBe("http|http://127.0.0.1:44802");
+
+		const keyCompleteRelay = getLocalBridgeTargetKey({
+			baseUrl: "http://127.0.0.1:44802",
+			transportMode: "relay",
+			relayUrl: "wss://relay.example.test",
+			bridgeId: "br-complete-1",
+		});
+		expect(keyCompleteRelay).toBe(
+			"relay|wss://relay.example.test|br-complete-1",
+		);
+
+		expect(setLocalBridgeToken("tok-bridge-a", true, keyEmptyRelay)).toBe(true);
+		expect(getLocalBridgeToken(keyEmptyRelay)).toBe("tok-bridge-a");
+		expect(getLocalBridgeToken(keyMissingBridgeId)).toBeNull();
+	});
+
+	it("R18 Neon Nit #1/#2: setLocalBridgeToken scrubs via setItem('') fallback when other.removeItem throws, and fails closed when omitted targetKey leaves stale target bytes", () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		const targetKey = "http|http://127.0.0.1:44901";
+
+		// (a) other.storage.removeItem throws on initial scrub -> scrubTokenKeysFromStorage falls back to setItem('', '') and write succeeds
+		sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok_old_session");
+		sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY, targetKey);
+		const origRemoveItem = Storage.prototype.removeItem;
+		const removeSpyA = vi
+			.spyOn(Storage.prototype, "removeItem")
+			.mockImplementation(function (this: Storage, key: string) {
+				if (this === sessionStorage) {
+					throw new DOMException("SecurityError", "SecurityError");
+				}
+				return origRemoveItem.call(this, key);
+			});
+		try {
+			expect(setLocalBridgeToken("tok_new_persistent", true, targetKey)).toBe(
+				true,
+			);
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
+				"tok_new_persistent",
+			);
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)).toBe(
+				targetKey,
+			);
+			expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe("");
+			expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)).toBe("");
+		} finally {
+			removeSpyA.mockRestore();
+		}
+
+		// (b) targetKey omitted, but stale target bytes in dest cannot be cleared -> fails closed and rolls back token
+		localStorage.clear();
+		sessionStorage.clear();
+		localStorage.setItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY, "http|http://stale:1");
+		const origSetItem = Storage.prototype.setItem;
+		const removeSpyB = vi
+			.spyOn(Storage.prototype, "removeItem")
+			.mockImplementation(function (this: Storage, key: string) {
+				if (this === localStorage && key === LOCAL_BRIDGE_TOKEN_TARGET_KEY) {
+					// Simulate silent no-op removal of target key
+					return;
+				}
+				return origRemoveItem.call(this, key);
+			});
+		const setSpyB = vi
+			.spyOn(Storage.prototype, "setItem")
+			.mockImplementation(function (this: Storage, key: string, value: string) {
+				if (
+					this === localStorage &&
+					key === LOCAL_BRIDGE_TOKEN_TARGET_KEY &&
+					value === ""
+				) {
+					// Simulate fallback scrub failing to clear stale target bytes
+					return;
+				}
+				return origSetItem.call(this, key, value);
+			});
+		try {
+			expect(setLocalBridgeToken("tok_without_target", true)).toBe(false);
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+		} finally {
+			removeSpyB.mockRestore();
+			setSpyB.mockRestore();
 		}
 	});
 });

@@ -30,15 +30,19 @@ function readExpectedLocalBridgeTargetKeyFast(): string {
 					bridgeId?: unknown;
 				} | null;
 				if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-					if (policy.requireRemoteRelay || parsed.transportMode === "relay") {
-						const relayUrl =
-							typeof parsed.relayUrl === "string"
-								? parsed.relayUrl.trim()
-								: "";
-						const bridgeId =
-							typeof parsed.bridgeId === "string"
-								? parsed.bridgeId.trim()
-								: "";
+					const relayUrl =
+						typeof parsed.relayUrl === "string"
+							? parsed.relayUrl.trim()
+							: "";
+					const bridgeId =
+						typeof parsed.bridgeId === "string"
+							? parsed.bridgeId.trim()
+							: "";
+					if (
+						(policy.requireRemoteRelay || parsed.transportMode === "relay") &&
+						relayUrl.length > 0 &&
+						bridgeId.length > 0
+					) {
 						return `relay|${relayUrl}|${bridgeId}`;
 					}
 					const baseUrl =
@@ -51,9 +55,6 @@ function readExpectedLocalBridgeTargetKeyFast(): string {
 		}
 	} catch {
 		// ignore
-	}
-	if (policy.requireRemoteRelay) {
-		return "relay||";
 	}
 	return `http|${DEFAULT_LOCAL_BRIDGE_BASE_URL}`;
 }
@@ -77,6 +78,12 @@ function isLocalBridgeTokenPersistenceAllowedFast(): boolean {
 
 function readLocalBridgeTokenFast(): string | null {
 	const expectedTargetKey = readExpectedLocalBridgeTargetKeyFast();
+	if (
+		getMobileBridgeTransportPolicy().requireRemoteRelay &&
+		!expectedTargetKey.startsWith("relay|")
+	) {
+		return null;
+	}
 	try {
 		if (typeof sessionStorage !== "undefined") {
 			const s = sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY);

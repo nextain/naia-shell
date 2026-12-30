@@ -390,7 +390,7 @@ describe("sentence TTS pipeline (FR-VOICE.16 Phase 2b)", () => {
 		const { deps, queue, reveal } = makeDeps({
 			getVoiceConfig: () => ({
 				ttsProvider: "naia-local-voice",
-				vllmTtsHost: "https://bc250-0-voice.nextain.io",
+				vllmTtsHost: "https://voice.example.test",
 				voice: "naia-default",
 			}),
 			getRenderer: () => ({

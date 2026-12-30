@@ -1424,4 +1424,365 @@ describe("MasterBridgeSyncClient", () => {
 		expect(e.fromCache).toBe(false);
 		expect(e.domains.apps).toEqual([{ appId: "notes-v2" }]);
 	});
+
+	it("R18 Fable B1: recovers from bridge epoch drop (epoch 3 rev 5 -> epoch 0 rev 5) with unchanged:true by re-pulling full snapshot and dropping stale epoch-3 domains", async () => {
+		const bridgeId = "br_r18_epoch_drop_unchanged";
+		const storage = createMemoryStorage();
+		const cache = new MasterStateLocalCache(storage);
+		cache.write({
+			bridgeId,
+			masterEpoch: 3,
+			stateRev: 5,
+			domains: {
+				settings: { theme: "stale-epoch-3" },
+				apps: [{ appId: "stale-epoch-3-app" }],
+			},
+			updatedAt: "2026-12-30T00:05:00Z",
+			cachedAt: "2026-12-30T00:05:00Z",
+		});
+
+		const requestPaths: string[] = [];
+		const transport: MasterBridgeRpcTransport = {
+			request: vi.fn(async (req): Promise<MasterBridgeRpcResponse> => {
+				requestPaths.push(req.path);
+				const url = new URL(`http://127.0.0.1${req.path}`);
+				const sinceRev = url.searchParams.get("sinceRev");
+				const unchanged = sinceRev !== null && Number(sinceRev) >= 5;
+				return {
+					status: 200,
+					body: {
+						protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+						schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+						bridgeId,
+						masterEpoch: 0,
+						stateRev: 5,
+						unchanged,
+						data: unchanged ? {} : { settings: { theme: "fresh-epoch-0" } },
+						updatedAt: "2026-12-30T01:05:00Z",
+					},
+				};
+			}),
+		};
+
+		const client = new MasterBridgeSyncClient({
+			transport,
+			bridgeId,
+			deviceId: "dev-r18-1",
+			cache,
+		});
+
+		const res = await client.pullSnapshot(["settings"]);
+		expect(requestPaths).toHaveLength(2);
+		expect(
+			new URL(`http://127.0.0.1${requestPaths[0]}`).searchParams.get("sinceRev"),
+		).toBe("5");
+		expect(
+			new URL(`http://127.0.0.1${requestPaths[1]}`).searchParams.has("sinceRev"),
+		).toBe(false);
+		expect(res.status).toBe("synced");
+		expect(res.fromCache).toBe(false);
+		expect(res.masterEpoch).toBe(0);
+		expect(res.stateRev).toBe(5);
+		expect(res.domains).toEqual({ settings: { theme: "fresh-epoch-0" } });
+		expect(cache.read(bridgeId)?.domains).toEqual({
+			settings: { theme: "fresh-epoch-0" },
+		});
+		expect(cache.read(bridgeId)?.domains.apps).toBeUndefined();
+	});
+
+	it("R18 Fable B1: commits lower epoch with unchanged:false and forceFull:true cleanly", async () => {
+		const bridgeId = "br_r18_epoch_drop_full";
+		const storage = createMemoryStorage();
+		const cache = new MasterStateLocalCache(storage);
+		cache.write({
+			bridgeId,
+			masterEpoch: 3,
+			stateRev: 5,
+			domains: {
+				settings: { theme: "stale-epoch-3" },
+				apps: [{ appId: "stale-app" }],
+			},
+			updatedAt: "2026-12-30T00:05:00Z",
+			cachedAt: "2026-12-30T00:05:00Z",
+		});
+
+		const { transport } = createMockTransport(() => ({
+			status: 200,
+			body: {
+				protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+				schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+				bridgeId,
+				masterEpoch: 0,
+				stateRev: 6,
+				unchanged: false,
+				data: { settings: { theme: "epoch-0-rev-6" } },
+				updatedAt: "2026-12-30T01:06:00Z",
+			},
+		}));
+
+		const client = new MasterBridgeSyncClient({
+			transport,
+			bridgeId,
+			deviceId: "dev-r18-2",
+			cache,
+		});
+
+		const incremental = await client.pullSnapshot(["settings"]);
+		expect(incremental.status).toBe("synced");
+		expect(incremental.masterEpoch).toBe(0);
+		expect(incremental.stateRev).toBe(6);
+		expect(incremental.domains).toEqual({
+			settings: { theme: "epoch-0-rev-6" },
+		});
+		expect(cache.read(bridgeId)?.domains.apps).toBeUndefined();
+
+		// Re-seed epoch 3 rev 5 and verify forceFull: true also commits epoch 0 rev 6
+		cache.write({
+			bridgeId,
+			masterEpoch: 3,
+			stateRev: 5,
+			domains: { settings: { theme: "stale-epoch-3" } },
+			updatedAt: "2026-12-30T00:05:00Z",
+			cachedAt: "2026-12-30T00:05:00Z",
+		});
+		const forced = await client.pullSnapshot(["settings"], { forceFull: true });
+		expect(forced.status).toBe("synced");
+		expect(forced.masterEpoch).toBe(0);
+		expect(forced.stateRev).toBe(6);
+		expect(forced.domains).toEqual({ settings: { theme: "epoch-0-rev-6" } });
+	});
+
+	it("R18 Fable B1: recovers from state-dir wipe (epoch 0 rev 5 -> epoch 0 rev 2) with unchanged:true by re-pulling full snapshot", async () => {
+		const bridgeId = "br_r18_state_wipe";
+		const storage = createMemoryStorage();
+		const cache = new MasterStateLocalCache(storage);
+		cache.write({
+			bridgeId,
+			masterEpoch: 0,
+			stateRev: 5,
+			domains: {
+				settings: { theme: "pre-wipe-rev-5" },
+				memory: { notes: ["stale"] },
+			},
+			updatedAt: "2026-12-30T00:05:00Z",
+			cachedAt: "2026-12-30T00:05:00Z",
+		});
+
+		const requestPaths: string[] = [];
+		const transport: MasterBridgeRpcTransport = {
+			request: vi.fn(async (req): Promise<MasterBridgeRpcResponse> => {
+				requestPaths.push(req.path);
+				const url = new URL(`http://127.0.0.1${req.path}`);
+				const sinceRev = url.searchParams.get("sinceRev");
+				const unchanged = sinceRev !== null && Number(sinceRev) >= 2;
+				return {
+					status: 200,
+					body: {
+						protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+						schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+						bridgeId,
+						masterEpoch: 0,
+						stateRev: 2,
+						unchanged,
+						data: unchanged ? {} : { settings: { theme: "post-wipe-rev-2" } },
+						updatedAt: "2026-12-30T02:02:00Z",
+					},
+				};
+			}),
+		};
+
+		const client = new MasterBridgeSyncClient({
+			transport,
+			bridgeId,
+			deviceId: "dev-r18-3",
+			cache,
+		});
+
+		const res = await client.pullSnapshot(["settings"]);
+		expect(requestPaths).toHaveLength(2);
+		expect(
+			new URL(`http://127.0.0.1${requestPaths[0]}`).searchParams.get("sinceRev"),
+		).toBe("5");
+		expect(
+			new URL(`http://127.0.0.1${requestPaths[1]}`).searchParams.has("sinceRev"),
+		).toBe(false);
+		expect(res.status).toBe("synced");
+		expect(res.fromCache).toBe(false);
+		expect(res.masterEpoch).toBe(0);
+		expect(res.stateRev).toBe(2);
+		expect(res.domains).toEqual({ settings: { theme: "post-wipe-rev-2" } });
+		expect(cache.read(bridgeId)?.domains).toEqual({
+			settings: { theme: "post-wipe-rev-2" },
+		});
+		expect(cache.read(bridgeId)?.domains.memory).toBeUndefined();
+	});
+
+	it("R18 Fable B1: pushDomainPatch commits reset epoch/rev when no concurrent write occurred, and skips overwrite when cache advanced concurrently", async () => {
+		const bridgeId = "br_r18_patch_reset";
+		const storage = createMemoryStorage();
+		const cache = new MasterStateLocalCache(storage);
+		cache.write({
+			bridgeId,
+			masterEpoch: 3,
+			stateRev: 5,
+			domains: {
+				settings: { theme: "old-epoch-3" },
+				apps: [{ appId: "stale-epoch-3-app" }],
+			},
+			updatedAt: "2026-12-30T00:05:00Z",
+			cachedAt: "2026-12-30T00:05:00Z",
+		});
+
+		// (a) No concurrent write -> reset epoch 0 rev 1 commits cleanly without merging stale epoch-3 domains
+		const { transport: resetTransport } = createMockTransport(() => ({
+			status: 200,
+			body: {
+				ok: true,
+				bridgeId,
+				masterEpoch: 0,
+				stateRev: 1,
+				updatedAt: "2026-12-30T01:01:00Z",
+			},
+		}));
+		const clientA = new MasterBridgeSyncClient({
+			transport: resetTransport,
+			bridgeId,
+			deviceId: "dev-r18-patch-a",
+			cache,
+		});
+		const patchRes = await clientA.pushDomainPatch(
+			"settings",
+			{ theme: "new-epoch-0" },
+			{ baseRev: 0, masterEpoch: 0 },
+		);
+		expect(patchRes.ok).toBe(true);
+		expect(patchRes.masterEpoch).toBe(0);
+		expect(patchRes.stateRev).toBe(1);
+		expect(cache.read(bridgeId)).toMatchObject({
+			bridgeId,
+			masterEpoch: 0,
+			stateRev: 1,
+			domains: { settings: { theme: "new-epoch-0" } },
+		});
+		expect(cache.read(bridgeId)?.domains.apps).toBeUndefined();
+
+		// (b) Concurrent in-flight write advances cache to (epoch 0, rev 10) while patch (rev 2) is in flight -> skip overwrite
+		let resolveSlowPatch!: (res: MasterBridgeRpcResponse) => void;
+		const slowPatchTransport: MasterBridgeRpcTransport = {
+			request: vi.fn(
+				() =>
+					new Promise<MasterBridgeRpcResponse>((resolve) => {
+						resolveSlowPatch = resolve;
+					}),
+			),
+		};
+		const clientB = new MasterBridgeSyncClient({
+			transport: slowPatchTransport,
+			bridgeId,
+			deviceId: "dev-r18-patch-b",
+			cache,
+		});
+		const slowPatchPromise = clientB.pushDomainPatch(
+			"settings",
+			{ theme: "slow-rev-2" },
+			{ baseRev: 1, masterEpoch: 0 },
+		);
+		// Concurrent writer advances cache to rev 10 while patch is in flight
+		cache.write({
+			bridgeId,
+			masterEpoch: 0,
+			stateRev: 10,
+			domains: { settings: { theme: "concurrent-rev-10" } },
+			updatedAt: "2026-12-30T01:10:00Z",
+			cachedAt: "2026-12-30T01:10:00Z",
+		});
+		resolveSlowPatch({
+			status: 200,
+			body: {
+				ok: true,
+				bridgeId,
+				masterEpoch: 0,
+				stateRev: 2,
+				updatedAt: "2026-12-30T01:02:00Z",
+			},
+		});
+		const slowRes = await slowPatchPromise;
+		expect(slowRes.ok).toBe(true);
+		// Cache must remain at rev 10, not regressed to rev 2
+		expect(cache.read(bridgeId)).toMatchObject({
+			masterEpoch: 0,
+			stateRev: 10,
+			domains: { settings: { theme: "concurrent-rev-10" } },
+		});
+	});
+
+	it("R18 Fable B1: concurrent raw localStorage advance during an in-flight pull still discards stale out-of-order response", async () => {
+		const bridgeId = "br_r18_raw_ls_race";
+		const cache = new MasterStateLocalCache();
+		cache.clear(bridgeId);
+		cache.write({
+			bridgeId,
+			masterEpoch: 1,
+			stateRev: 3,
+			domains: { settings: { v: 3 } },
+			updatedAt: "2026-12-30T00:03:00Z",
+			cachedAt: "2026-12-30T00:03:00Z",
+		});
+
+		let resolveSlowPull!: (res: MasterBridgeRpcResponse) => void;
+		const transport: MasterBridgeRpcTransport = {
+			request: vi.fn(
+				() =>
+					new Promise<MasterBridgeRpcResponse>((resolve) => {
+						resolveSlowPull = resolve;
+					}),
+			),
+		};
+
+		const client = new MasterBridgeSyncClient({
+			transport,
+			bridgeId,
+			deviceId: "dev-r18-raw-ls",
+			cache,
+		});
+
+		const pullPromise = client.pullSnapshot(["settings"]);
+		// Simulate another tab advancing raw localStorage directly (bypassing MasterStateLocalCache.write)
+		localStorage.setItem(
+			`${MASTER_STATE_CACHE_KEY_PREFIX}${bridgeId}`,
+			JSON.stringify({
+				bridgeId,
+				masterEpoch: 2,
+				stateRev: 8,
+				domains: { settings: { v: 8 } },
+				updatedAt: "2026-12-30T00:08:00Z",
+				cachedAt: "2026-12-30T00:08:00Z",
+			}),
+		);
+
+		resolveSlowPull({
+			status: 200,
+			body: {
+				protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+				schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+				bridgeId,
+				masterEpoch: 1,
+				stateRev: 4,
+				unchanged: false,
+				data: { settings: { v: 4 } },
+				updatedAt: "2026-12-30T00:04:00Z",
+			},
+		});
+
+		const result = await pullPromise;
+		expect(result.status).toBe("idle");
+		expect(result.unchanged).toBe(true);
+		expect(result.masterEpoch).toBe(2);
+		expect(result.stateRev).toBe(8);
+		expect(cache.read(bridgeId)).toMatchObject({
+			masterEpoch: 2,
+			stateRev: 8,
+			domains: { settings: { v: 8 } },
+		});
+	});
 });

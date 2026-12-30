@@ -360,7 +360,7 @@ describe("S3 kiosk isolation", () => {
 			model: "gemini-3-flash-preview",
 			apiKey: "",
 			ttsProvider: "naia-local-voice",
-			vllmTtsHost: "https://bc250-0-voice.nextain.io",
+			vllmTtsHost: "https://voice.example.test",
 			ttsVoice: "naia-default",
 		});
 		const loaded = loadConfig()!;
@@ -457,9 +457,15 @@ describe("S3 kiosk isolation", () => {
 			nvaModel: WEB_DEFAULT_NVA,
 		});
 		expect(resolveShellAvatarSelection(null)).toEqual({
+			avatarProvider: "naia-video-avatar",
+			nvaModel: WEB_DEFAULT_NVA,
+		});
+		setWebAssetsModeForTests(false);
+		expect(resolveShellAvatarSelection(null)).toEqual({
 			avatarProvider: "vrm",
 			nvaModel: "",
 		});
+		setWebAssetsModeForTests(null);
 		const normalLayout = resolveInitialShellChatLayout(800);
 		expect(normalLayout).toEqual({
 			naiaWidth: DEFAULT_SHELL_NAIA_WIDTH,
