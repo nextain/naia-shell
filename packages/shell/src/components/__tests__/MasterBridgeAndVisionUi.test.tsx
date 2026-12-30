@@ -1662,6 +1662,7 @@ describe("Wave 2 B3 UI Components", () => {
 		let failBSnapshotCalls = 0;
 		let deviceListCalls = 0;
 		let resolveDelayedBridgeADevices: ((res: MasterBridgeRpcResponse) => void) | null = null;
+		let resolveForceFullRetryB: ((res: MasterBridgeRpcResponse) => void) | null = null;
 		const transport: MasterBridgeRpcTransport = {
 			targetKey: "http|http://127.0.0.1:47222",
 			async request(req: MasterBridgeRpcRequest): Promise<MasterBridgeRpcResponse> {
@@ -1725,10 +1726,9 @@ describe("Wave 2 B3 UI Components", () => {
 							},
 						};
 					}
-					return {
-						status: 500,
-						body: { error: "internal_error" },
-					};
+					return await new Promise<MasterBridgeRpcResponse>((resolve) => {
+						resolveForceFullRetryB = resolve;
+					});
 				}
 				if (req.path.startsWith("/v1/master-state/devices")) {
 					deviceListCalls += 1;
@@ -1795,9 +1795,23 @@ describe("Wave 2 B3 UI Components", () => {
 			expect(resolveDelayedBridgeADevices).not.toBeNull();
 		});
 
-		// Second sync switches to br_B (unchanged:true), then forced forceFull retry returns HTTP 500
+		// Second sync switches to br_B (unchanged:true), then holds forced forceFull retry pending
 		phase = "fail_b";
 		fireEvent.click(screen.getByTestId("master-sync-now-btn"));
+
+		// Even WHILE the forced forceFull retry is still unresolved, Bridge A's device and Revoke button
+		// must ALREADY be cleared the instant canonical bridge identity shifts to br_B
+		await waitFor(() => {
+			expect(resolveForceFullRetryB).not.toBeNull();
+			expect(screen.queryByText("Bridge A Laptop")).toBeNull();
+			expect(screen.queryByTestId("master-sync-revoke-tok-a1")).toBeNull();
+		});
+
+		// Now fail the deferred forceFull retry with HTTP 500
+		resolveForceFullRetryB!({
+			status: 500,
+			body: { error: "internal_error" },
+		});
 
 		await waitFor(() => {
 			expect(

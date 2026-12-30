@@ -617,6 +617,9 @@ export class MasterBridgeSyncClient {
 	private status: MasterSyncStatus = "idle";
 	private lastCompatibility: MasterStateCompatibilityResult | null = null;
 	private lastConflict: MasterConflictInfo | null = null;
+	private readonly canonicalBridgeIdListeners = new Set<
+		(bridgeId: string) => void
+	>();
 
 	constructor(options: MasterBridgeSyncClientOptions) {
 		this.transport = options.transport;
@@ -649,6 +652,15 @@ export class MasterBridgeSyncClient {
 		return this.cacheBridgeId;
 	}
 
+	subscribeCanonicalBridgeId(
+		listener: (bridgeId: string) => void,
+	): () => void {
+		this.canonicalBridgeIdListeners.add(listener);
+		return () => {
+			this.canonicalBridgeIdListeners.delete(listener);
+		};
+	}
+
 	private adoptCanonicalBridgeId(rawBridgeId: unknown): string {
 		if (typeof rawBridgeId === "string") {
 			const trimmed = rawBridgeId.trim();
@@ -666,14 +678,26 @@ export class MasterBridgeSyncClient {
 	}
 
 	private commitCanonicalBridgeId(canonicalBridgeId: string): void {
+		const prev = this.cacheBridgeId;
 		this.cacheBridgeId = canonicalBridgeId;
-		if (!this.canPersistAlias) {
-			return;
+		if (this.canPersistAlias) {
+			if (canonicalBridgeId !== this.cacheAliasKey) {
+				this.cache.writeCanonicalBridgeId(
+					this.cacheAliasKey,
+					canonicalBridgeId,
+				);
+			} else {
+				this.cache.clearCanonicalBridgeId(this.cacheAliasKey);
+			}
 		}
-		if (canonicalBridgeId !== this.cacheAliasKey) {
-			this.cache.writeCanonicalBridgeId(this.cacheAliasKey, canonicalBridgeId);
-		} else {
-			this.cache.clearCanonicalBridgeId(this.cacheAliasKey);
+		if (canonicalBridgeId !== prev) {
+			for (const listener of this.canonicalBridgeIdListeners) {
+				try {
+					listener(canonicalBridgeId);
+				} catch {
+					// Listener errors must never break sync execution
+				}
+			}
 		}
 	}
 

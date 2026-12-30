@@ -11118,6 +11118,9 @@ describe("LocalBridgeSettingsSection", () => {
 			const tokenClearedSpy = vi.fn();
 			const unsubCleared = onLocalBridgeTokenCleared(tokenClearedSpy);
 
+			let failedPairAttempts = 0;
+			const failedPairUrls: string[] = [];
+
 			class MockFailingRelayWs {
 				static readonly CONNECTING = 0;
 				static readonly OPEN = 1;
@@ -11143,6 +11146,20 @@ describe("LocalBridgeSettingsSection", () => {
 				}
 				send(raw: string) {
 					const msg = JSON.parse(raw) as { type?: string; requestId?: string; path?: string };
+					if (msg.type === "client_pair") {
+						failedPairAttempts += 1;
+						failedPairUrls.push(this.url);
+						queueMicrotask(() => {
+							this.emit("message", {
+								data: JSON.stringify({
+									type: "client_pair_result",
+									ok: false,
+									errorCode: "invalid_pairing_code",
+								}),
+							});
+						});
+						return;
+					}
 					if (msg.type === "relay_http_request" && msg.requestId) {
 						queueMicrotask(() => {
 							const status = msg.path?.includes("/v1/pair/exchange") ? 401 : 200;
@@ -11259,9 +11276,16 @@ describe("LocalBridgeSettingsSection", () => {
 				});
 				fireEvent.click(screen.getByTestId("local-bridge-pair-btn"));
 				await waitFor(() => {
+					expect(failedPairAttempts).toBe(1);
+					expect(failedPairUrls[0]).toContain("other.example.test");
+					expect(failedPairUrls[0]).toContain("bridgeId=br_other");
+					expect(
+						(screen.getByTestId("local-bridge-pair-btn") as HTMLButtonElement)
+							.disabled,
+					).toBe(false);
 					expect(
 						screen.getByTestId("local-bridge-pair-status").textContent ?? "",
-					).not.toBe("");
+					).toContain(t("localBridge.statusPairFailedFallback"));
 				});
 				expect(loadLocalBridgeConfig().relayUrl).toBe(goodRelayUrl);
 				expect(loadLocalBridgeConfig().bridgeId).toBe(goodBridgeId);
