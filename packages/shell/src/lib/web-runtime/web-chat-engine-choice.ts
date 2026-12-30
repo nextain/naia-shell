@@ -1,3 +1,4 @@
+import { getMobileBridgeTransportPolicy } from "../mobile/capacitor-runtime";
 import { isDesktopBridgeIpcAvailable } from "./local-bridge-desktop-ipc";
 import { installVivariCodexEngineFromBuild } from "./vivari-codex-assets";
 import { isMasWebCore, isWebMode } from "./web-assets";
@@ -17,6 +18,7 @@ const LOCAL_BRIDGE_TOKEN_TARGET_KEY = "naia-local-bridge-token-target";
 const DEFAULT_LOCAL_BRIDGE_BASE_URL = "http://127.0.0.1:3940";
 
 function readExpectedLocalBridgeTargetKeyFast(): string {
+	const policy = getMobileBridgeTransportPolicy();
 	try {
 		if (typeof localStorage !== "undefined") {
 			const raw = localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY);
@@ -28,7 +30,7 @@ function readExpectedLocalBridgeTargetKeyFast(): string {
 					bridgeId?: unknown;
 				} | null;
 				if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-					if (parsed.transportMode === "relay") {
+					if (policy.requireRemoteRelay || parsed.transportMode === "relay") {
 						const relayUrl =
 							typeof parsed.relayUrl === "string"
 								? parsed.relayUrl.trim()
@@ -49,6 +51,9 @@ function readExpectedLocalBridgeTargetKeyFast(): string {
 		}
 	} catch {
 		// ignore
+	}
+	if (policy.requireRemoteRelay) {
+		return "relay||";
 	}
 	return `http|${DEFAULT_LOCAL_BRIDGE_BASE_URL}`;
 }
@@ -253,14 +258,45 @@ async function hydrateStoredLocalBridge(
 			const autoStart =
 				deps?.autoStartDesktopBridge ??
 				(async () => {
-					const [{ loadLocalBridgeConfig }, { autoStartAndPairDesktopBridge }] =
-						await Promise.all([
-							import("./local-bridge-client"),
-							import("./local-bridge-desktop-ipc"),
-						]);
-					return autoStartAndPairDesktopBridge({
-						persistToken: loadLocalBridgeConfig().persistToken,
+					const [
+						{
+							getLocalBridgeTargetKey,
+							getLocalBridgeToken,
+							getLocalBridgeTokenGeneration,
+							loadLocalBridgeConfig,
+						},
+						{ autoStartAndPairDesktopBridge },
+					] = await Promise.all([
+						import("./local-bridge-client"),
+						import("./local-bridge-desktop-ipc"),
+					]);
+					const startTargetKey = getLocalBridgeTargetKey(
+						loadLocalBridgeConfig(),
+					);
+					const startTokenGen = getLocalBridgeTokenGeneration();
+					const result = await autoStartAndPairDesktopBridge({
+						getPersistToken: () => loadLocalBridgeConfig().persistToken,
+						shouldCommit: () =>
+							myEpoch === installEpoch &&
+							getLocalBridgeTokenGeneration() === startTokenGen &&
+							getLocalBridgeTargetKey(loadLocalBridgeConfig()) ===
+								startTargetKey,
 					});
+					if (result.ok) {
+						const committedTargetKey = getLocalBridgeTargetKey({
+							...loadLocalBridgeConfig(),
+							transportMode: "http",
+							baseUrl: result.baseUrl,
+						});
+						const liveToken = getLocalBridgeToken(committedTargetKey);
+						if (
+							myEpoch !== installEpoch ||
+							(liveToken !== null && liveToken !== result.token)
+						) {
+							return { ok: false };
+						}
+					}
+					return result;
 				});
 			const res = await autoStart();
 			if (

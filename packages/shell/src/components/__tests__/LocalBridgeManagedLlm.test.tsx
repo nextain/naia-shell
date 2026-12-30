@@ -1759,4 +1759,170 @@ describe("LocalBridgeSettingsSection Managed Local LLM & Zero-Friction UX", () =
 			{ timeout: 4000 },
 		);
 	});
+
+	it("R14 N4: mode tabs and managed tier tabs support WAI-ARIA keyboard navigation, roving tabIndex, and tabpanel associations", async () => {
+		const catalog = {
+			catalogVersion: "2026.12.23",
+			recommendedTier: "12_16gb" as const,
+			recommendedModelId: "qwen3-14b-q4",
+			detectedGpus: [
+				{
+					index: 0,
+					name: "RTX 4070 Ti",
+					memoryTotalMb: 16384,
+					memoryFreeMb: 15000,
+					memoryUsedMb: 1384,
+				},
+			],
+			models: [
+				{ ...MOCK_CATALOG.models[3], minFreeVramMb: 18500 },
+				{ ...MOCK_CATALOG.models[2], minFreeVramMb: 10000 },
+				{ ...MOCK_CATALOG.models[0], minFreeVramMb: 5500 },
+			],
+		};
+
+		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url.endsWith("/v1/hardware")) {
+				return jsonRes({
+					gpus: catalog.detectedGpus,
+					gpuCount: 1,
+					voiceEngine: { reachable: false, ttsReady: false, url: "" },
+				});
+			}
+			if (url.endsWith("/v1/capabilities")) {
+				return jsonRes({ capabilities: ["local_llm"] });
+			}
+			if (url.endsWith("/v1/adapters")) {
+				return jsonRes({
+					adapters: [{ id: "local-openai", available: true }],
+				});
+			}
+			if (url.includes("/v1/models")) {
+				return jsonRes({ source: "fallback", models: [] });
+			}
+			if (url.endsWith("/v1/local-llm/managed/catalog")) {
+				return jsonRes(catalog);
+			}
+			if (url.endsWith("/v1/local-llm/managed/status")) {
+				return jsonRes({
+					phase: "idle",
+					activeModelId: null,
+					activeAlias: null,
+					endpoint: null,
+					port: null,
+					gpuIndex: null,
+					pid: null,
+					downloadProgress: null,
+					lastError: null,
+				});
+			}
+			return jsonRes({}, 404);
+		});
+
+		render(
+			<LocalBridgeSettingsSection
+				viewMode="brain-only"
+				fetchImpl={fetchMock as unknown as typeof fetch}
+			/>,
+		);
+
+		await waitFor(() => {
+			expect(screen.getByTestId("local-bridge-managed-llm-panel")).toBeTruthy();
+		});
+
+		// 1. Mode tabs: ARIA attributes, roving tabIndex, and ArrowRight / ArrowLeft / Home / End
+		const managedTab = screen.getByTestId(
+			"local-bridge-mode-managed-tab",
+		) as HTMLButtonElement;
+		const cliTab = screen.getByTestId(
+			"local-bridge-mode-cli-tab",
+		) as HTMLButtonElement;
+		const managedPanel = screen.getByTestId("local-bridge-managed-llm-panel");
+
+		expect(managedTab.id).toBe("local-bridge-mode-managed-tab");
+		expect(managedTab.getAttribute("aria-controls")).toBe(
+			"local-bridge-mode-managed-panel",
+		);
+		expect(managedTab.tabIndex).toBe(0);
+		expect(cliTab.tabIndex).toBe(-1);
+		expect(managedPanel.getAttribute("role")).toBe("tabpanel");
+		expect(managedPanel.id).toBe("local-bridge-mode-managed-panel");
+		expect(managedPanel.getAttribute("aria-labelledby")).toBe(
+			"local-bridge-mode-managed-tab",
+		);
+
+		managedTab.focus();
+		fireEvent.keyDown(managedTab, { key: "ArrowRight" });
+		expect(cliTab.getAttribute("aria-selected")).toBe("true");
+		expect(cliTab.tabIndex).toBe(0);
+		expect(managedTab.tabIndex).toBe(-1);
+		expect(document.activeElement).toBe(cliTab);
+		const cliPanel = document.getElementById("local-bridge-mode-cli-panel");
+		expect(cliPanel?.getAttribute("role")).toBe("tabpanel");
+		expect(cliPanel?.getAttribute("aria-labelledby")).toBe(
+			"local-bridge-mode-cli-tab",
+		);
+
+		fireEvent.keyDown(cliTab, { key: "Home" });
+		expect(managedTab.getAttribute("aria-selected")).toBe("true");
+		expect(document.activeElement).toBe(managedTab);
+
+		fireEvent.keyDown(managedTab, { key: "End" });
+		expect(cliTab.getAttribute("aria-selected")).toBe("true");
+		expect(document.activeElement).toBe(cliTab);
+
+		fireEvent.keyDown(cliTab, { key: "ArrowLeft" });
+		expect(managedTab.getAttribute("aria-selected")).toBe("true");
+		expect(document.activeElement).toBe(managedTab);
+
+		// 2. Managed tier tabs: skips disabled 24gb_plus, roving tabIndex, tabpanel association
+		const tier24 = screen.getByTestId(
+			"local-bridge-managed-tier-24gb_plus",
+		) as HTMLButtonElement;
+		const tier16 = screen.getByTestId(
+			"local-bridge-managed-tier-12_16gb",
+		) as HTMLButtonElement;
+		const tier8 = screen.getByTestId(
+			"local-bridge-managed-tier-8gb_fallback",
+		) as HTMLButtonElement;
+		const tierPanel = document.getElementById(
+			"local-bridge-managed-tier-panel",
+		);
+
+		expect(tier24.disabled).toBe(true);
+		expect(tier16.getAttribute("aria-selected")).toBe("true");
+		expect(tier16.tabIndex).toBe(0);
+		expect(tier8.tabIndex).toBe(-1);
+		expect(tier16.getAttribute("aria-controls")).toBe(
+			"local-bridge-managed-tier-panel",
+		);
+		expect(tierPanel?.getAttribute("role")).toBe("tabpanel");
+		expect(tierPanel?.getAttribute("aria-labelledby")).toBe(
+			"local-bridge-managed-tier-tab-12_16gb",
+		);
+
+		tier16.focus();
+		fireEvent.keyDown(tier16, { key: "ArrowRight" });
+		expect(tier8.getAttribute("aria-selected")).toBe("true");
+		expect(tier8.tabIndex).toBe(0);
+		expect(tier16.tabIndex).toBe(-1);
+		expect(document.activeElement).toBe(tier8);
+		expect(tierPanel?.getAttribute("aria-labelledby")).toBe(
+			"local-bridge-managed-tier-tab-8gb_fallback",
+		);
+
+		// ArrowRight from 8gb_fallback wraps around to 12_16gb (skipping disabled 24gb_plus)
+		fireEvent.keyDown(tier8, { key: "ArrowRight" });
+		expect(tier16.getAttribute("aria-selected")).toBe("true");
+		expect(document.activeElement).toBe(tier16);
+
+		fireEvent.keyDown(tier16, { key: "End" });
+		expect(tier8.getAttribute("aria-selected")).toBe("true");
+		expect(document.activeElement).toBe(tier8);
+
+		fireEvent.keyDown(tier8, { key: "Home" });
+		expect(tier16.getAttribute("aria-selected")).toBe("true");
+		expect(document.activeElement).toBe(tier16);
+	});
 });

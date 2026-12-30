@@ -950,25 +950,45 @@ function readStoredLocalBridgeTokenEntry(): {
 export function migrateLocalBridgeTokenStorage(persistToken: boolean): boolean {
 	const entry = readStoredLocalBridgeTokenEntry();
 	if (!entry) return false;
+	const targetStorage = persistToken ? "local" : "session";
+	if (entry.storage === targetStorage) return true;
+	const dest = persistToken
+		? typeof localStorage !== "undefined"
+			? localStorage
+			: null
+		: typeof sessionStorage !== "undefined"
+			? sessionStorage
+			: null;
+	if (!dest) return false;
 	try {
-		if (persistToken) {
-			if (typeof localStorage === "undefined") return false;
-			localStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, entry.token);
-			if (entry.targetKey) {
-				localStorage.setItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY, entry.targetKey);
-			} else {
-				localStorage.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
-			}
+		dest.setItem(LOCAL_BRIDGE_TOKEN_KEY, entry.token);
+		if (entry.targetKey) {
+			dest.setItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY, entry.targetKey);
 		} else {
-			if (typeof sessionStorage === "undefined") return false;
-			sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, entry.token);
-			if (entry.targetKey) {
-				sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY, entry.targetKey);
-			} else {
-				sessionStorage.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
+			dest.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
+		}
+		const verifiedToken = dest.getItem(LOCAL_BRIDGE_TOKEN_KEY)?.trim() ?? "";
+		const verifiedTarget =
+			dest.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)?.trim() ?? "";
+		if (
+			verifiedToken !== entry.token ||
+			(entry.targetKey !== null && verifiedTarget !== entry.targetKey)
+		) {
+			try {
+				dest.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
+				dest.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
+			} catch {
+				// ignore rollback error
 			}
+			return false;
 		}
 	} catch {
+		try {
+			dest.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
+			dest.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
+		} catch {
+			// ignore rollback error
+		}
 		return false;
 	}
 	try {
@@ -982,7 +1002,7 @@ export function migrateLocalBridgeTokenStorage(persistToken: boolean): boolean {
 			localStorage.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
 		}
 	} catch {
-		// Destination already holds the token; ignore source cleanup failure.
+		// Destination already holds the verified token; ignore source cleanup failure.
 	}
 	return true;
 }
@@ -1014,7 +1034,7 @@ export function setLocalBridgeToken(
 	token: string,
 	persistToken = true,
 	targetKey?: string,
-): void {
+): boolean {
 	localBridgeTokenGeneration += 1;
 	try {
 		if (typeof sessionStorage !== "undefined") {
@@ -1032,45 +1052,51 @@ export function setLocalBridgeToken(
 	} catch {
 		// ignore
 	}
+	const trimmedToken = token.trim();
+	if (!trimmedToken) {
+		return false;
+	}
 	const normalizedTarget = targetKey?.trim() || undefined;
+	const dest = persistToken
+		? typeof localStorage !== "undefined"
+			? localStorage
+			: null
+		: typeof sessionStorage !== "undefined"
+			? sessionStorage
+			: null;
+	if (!dest) {
+		return false;
+	}
 	try {
-		if (persistToken) {
-			if (typeof localStorage !== "undefined") {
-				localStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, token);
-				if (normalizedTarget) {
-					try {
-						localStorage.setItem(
-							LOCAL_BRIDGE_TOKEN_TARGET_KEY,
-							normalizedTarget,
-						);
-					} catch {
-						try {
-							localStorage.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
-						} catch {
-							// ignore
-						}
-					}
-				}
+		dest.setItem(LOCAL_BRIDGE_TOKEN_KEY, token);
+		if (normalizedTarget) {
+			dest.setItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY, normalizedTarget);
+		} else {
+			dest.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
+		}
+		const verifiedToken = dest.getItem(LOCAL_BRIDGE_TOKEN_KEY)?.trim() ?? "";
+		const verifiedTarget =
+			dest.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)?.trim() ?? "";
+		if (
+			verifiedToken !== trimmedToken ||
+			(normalizedTarget !== undefined && verifiedTarget !== normalizedTarget)
+		) {
+			try {
+				dest.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
+				dest.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
+			} catch {
+				// ignore rollback error
 			}
-		} else if (typeof sessionStorage !== "undefined") {
-			sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, token);
-			if (normalizedTarget) {
-				try {
-					sessionStorage.setItem(
-						LOCAL_BRIDGE_TOKEN_TARGET_KEY,
-						normalizedTarget,
-					);
-				} catch {
-					try {
-						sessionStorage.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
-					} catch {
-						// ignore
-					}
-				}
-			}
+			return false;
 		}
 	} catch {
-		// ignore storage errors
+		try {
+			dest.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
+			dest.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
+		} catch {
+			// ignore rollback error
+		}
+		return false;
 	}
 	for (const listener of tokenSetListeners) {
 		try {
@@ -1079,6 +1105,7 @@ export function setLocalBridgeToken(
 			// ignore listener error
 		}
 	}
+	return true;
 }
 
 let cachedRelayTransport: WssRelayTransport | null = null;
@@ -1579,11 +1606,17 @@ export async function pairLocalBridge(
 				return { ok: false, error: "aborted" };
 			}
 			const effectivePersistToken = resolvePersistToken();
-			setLocalBridgeToken(
+			const stored = setLocalBridgeToken(
 				pairRes.token,
 				effectivePersistToken,
 				pairedTargetKey,
 			);
+			if (!stored) {
+				return {
+					ok: false,
+					error: "Failed to store bridge credential in browser storage",
+				};
+			}
 			setLastLocalBridgeHealth({ ok: true }, pairedTargetKey);
 			transport.setBearerToken(pairRes.token);
 			return {
@@ -1645,7 +1678,17 @@ export async function pairLocalBridge(
 			return { ok: false, error: "aborted" };
 		}
 		const effectivePersistToken = resolvePersistToken();
-		setLocalBridgeToken(data.token, effectivePersistToken, pairedTargetKey);
+		const stored = setLocalBridgeToken(
+			data.token,
+			effectivePersistToken,
+			pairedTargetKey,
+		);
+		if (!stored) {
+			return {
+				ok: false,
+				error: "Failed to store bridge credential in browser storage",
+			};
+		}
 		setLastLocalBridgeHealth({ ok: true }, pairedTargetKey);
 		return {
 			ok: true,
@@ -1846,13 +1889,19 @@ export async function connectToAccountBridge(options: {
 			bridgeId,
 			persistToken: effectivePersistToken,
 		};
-		saveLocalBridgeConfig(nextCfg);
 		const pairedTargetKey = getLocalBridgeTargetKey(nextCfg);
-		setLocalBridgeToken(
+		const stored = setLocalBridgeToken(
 			pairRes.token,
 			effectivePersistToken,
 			pairedTargetKey,
 		);
+		if (!stored) {
+			return {
+				ok: false,
+				error: "Failed to store bridge credential in browser storage",
+			};
+		}
+		saveLocalBridgeConfig(nextCfg);
 		transport.setBearerToken(pairRes.token);
 		setLastLocalBridgeHealth({ ok: true }, pairedTargetKey);
 		return {

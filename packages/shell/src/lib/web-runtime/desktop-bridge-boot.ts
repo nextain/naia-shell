@@ -3,11 +3,17 @@ import { Logger } from "../logger";
 import {
 	bindLocalBridgeAccount,
 	type BindLocalBridgeAccountResult,
+	getLocalBridgeTargetKey,
+	getLocalBridgeToken,
+	getLocalBridgeTokenGeneration,
 	loadLocalBridgeConfig,
+	onLocalBridgeTokenCleared,
+	onLocalBridgeTokenSet,
 } from "./local-bridge-client";
 import {
 	autoStartAndPairDesktopBridge,
 	isDesktopBridgeIpcAvailable,
+	onDesktopSidecarStopped,
 	type AutoStartAndPairResult,
 	type DesktopBridgeIpcDeps,
 } from "./local-bridge-desktop-ipc";
@@ -53,6 +59,63 @@ let lastStartedBaseUrl: string | null = null;
 let lastStartedBridgeId: string | null = null;
 let lastStartedToken: string | null = null;
 let lastBoundDedupeKey: string | null = null;
+let desktopBootSeq = 0;
+let desktopBootDisconnected = false;
+let desktopBootListenersInstalled = false;
+
+function ensureDesktopBootTokenListeners(): void {
+	if (desktopBootListenersInstalled) return;
+	desktopBootListenersInstalled = true;
+	onDesktopSidecarStopped(() => {
+		invalidateDesktopBridgeBootState();
+	});
+	onLocalBridgeTokenCleared(() => {
+		desktopBootSeq += 1;
+		lastStartedBaseUrl = null;
+		lastStartedBridgeId = null;
+		lastStartedToken = null;
+		lastBoundDedupeKey = null;
+		desktopBootDisconnected = true;
+	});
+	onLocalBridgeTokenSet(() => {
+		const cfg = loadLocalBridgeConfig();
+		const liveTargetKey = getLocalBridgeTargetKey(cfg);
+		const liveToken = getLocalBridgeToken(liveTargetKey);
+		const expectedTargetKey = lastStartedBaseUrl
+			? getLocalBridgeTargetKey({
+					...cfg,
+					transportMode: "http",
+					baseUrl: lastStartedBaseUrl,
+				})
+			: null;
+		const matchesLastStarted =
+			Boolean(lastStartedBaseUrl) &&
+			Boolean(lastStartedToken) &&
+			liveTargetKey === expectedTargetKey &&
+			liveToken === lastStartedToken;
+		if (lastStartedBaseUrl !== null && !matchesLastStarted) {
+			desktopBootSeq += 1;
+			lastStartedBaseUrl = null;
+			lastStartedBridgeId = null;
+			lastStartedToken = null;
+			lastBoundDedupeKey = null;
+		}
+		if (desktopBootDisconnected && cfg.transportMode === "http" && liveToken) {
+			desktopBootDisconnected = false;
+		}
+	});
+}
+
+ensureDesktopBootTokenListeners();
+
+export function invalidateDesktopBridgeBootState(): void {
+	desktopBootSeq += 1;
+	lastStartedBaseUrl = null;
+	lastStartedBridgeId = null;
+	lastStartedToken = null;
+	lastBoundDedupeKey = null;
+	desktopBootDisconnected = true;
+}
 
 function readDefaultAccountToken(): string | null {
 	const webKey = getWebAuthKey()?.trim();
@@ -69,12 +132,14 @@ export function resetDesktopBridgeBootStateForTests(): void {
 	lastStartedBridgeId = null;
 	lastStartedToken = null;
 	lastBoundDedupeKey = null;
+	desktopBootSeq = 0;
+	desktopBootDisconnected = false;
 }
 
 /**
  * Zero-setup Desktop WebCore Auto-Master Boot (#11):
  * - Runs strictly when `isDesktopWebCore() && !isMasWebCore() && isDesktopBridgeIpcAvailable()`.
- * - Auto-starts & pairs the embedded `naia-bridge` sidecar (`persistToken: true`).
+ * - Auto-starts & pairs the embedded `naia-bridge` sidecar (honoring the live saved `persistToken` preference).
  * - Activates `local-bridge` engine (`activateLocalBridgeEngine({ baseUrl })`).
  * - Whenever a Naia account token (`naiaKey` / `naia-remote-key`) is available,
  *   automatically binds the embedded bridge as the account's `"pc"` Master
@@ -106,13 +171,60 @@ export async function ensureDesktopBridgeAutoMasterBoot(
 			deps.getStoredBridgeId ?? (() => loadLocalBridgeConfig().bridgeId ?? null);
 
 		try {
+			ensureDesktopBootTokenListeners();
+			const initialCfg = loadLocalBridgeConfig();
+			const initialTargetKey = getLocalBridgeTargetKey(initialCfg);
+			const initialLiveToken = getLocalBridgeToken(initialTargetKey);
+
+			if (desktopBootDisconnected) {
+				if (initialCfg.transportMode === "http" && initialLiveToken) {
+					desktopBootDisconnected = false;
+				} else {
+					return { status: "skipped" };
+				}
+			}
+
 			let baseUrl = lastStartedBaseUrl;
 			let bridgeId = lastStartedBridgeId;
 			let bridgeToken = lastStartedToken;
 
+			if (baseUrl && bridgeToken) {
+				const cachedTargetKey = getLocalBridgeTargetKey({
+					...initialCfg,
+					transportMode: "http",
+					baseUrl,
+				});
+				const liveCachedToken = getLocalBridgeToken(cachedTargetKey);
+				if (
+					(initialLiveToken !== null &&
+						(initialTargetKey !== cachedTargetKey ||
+							liveCachedToken !== bridgeToken)) ||
+					(liveCachedToken !== null && liveCachedToken !== bridgeToken)
+				) {
+					lastStartedBaseUrl = null;
+					lastStartedBridgeId = null;
+					lastStartedToken = null;
+					lastBoundDedupeKey = null;
+					baseUrl = null;
+					bridgeId = null;
+					bridgeToken = null;
+				}
+			}
+
+			const myBootSeq = desktopBootSeq;
+
 			if (!baseUrl || !bridgeToken) {
+				const startCfg = loadLocalBridgeConfig();
+				const startTargetKey = getLocalBridgeTargetKey(startCfg);
+				const startTokenGen = getLocalBridgeTokenGeneration();
 				const startResult = await autoStart({
-					persistToken: loadLocalBridgeConfig().persistToken,
+					persistToken: startCfg.persistToken,
+					getPersistToken: () => loadLocalBridgeConfig().persistToken,
+					shouldCommit: () =>
+						myBootSeq === desktopBootSeq &&
+						!desktopBootDisconnected &&
+						getLocalBridgeTokenGeneration() === startTokenGen &&
+						getLocalBridgeTargetKey(loadLocalBridgeConfig()) === startTargetKey,
 				});
 				if (!startResult.ok) {
 					Logger.warn(
@@ -122,6 +234,32 @@ export async function ensureDesktopBridgeAutoMasterBoot(
 					);
 					return { status: "failed", error: startResult.message };
 				}
+				const committedCfg = loadLocalBridgeConfig();
+				const committedHttpTargetKey = getLocalBridgeTargetKey({
+					...committedCfg,
+					transportMode: "http",
+					baseUrl: startResult.baseUrl,
+				});
+				const currentTargetKey = getLocalBridgeTargetKey(committedCfg);
+				const liveCurrentToken = getLocalBridgeToken(currentTargetKey);
+				const liveExpectedToken = getLocalBridgeToken(committedHttpTargetKey);
+				const tokenMutatedExternally =
+					getLocalBridgeTokenGeneration() !== startTokenGen &&
+					liveExpectedToken !== startResult.token;
+				const replacedByDifferentTarget =
+					liveCurrentToken !== null &&
+					(currentTargetKey !== committedHttpTargetKey ||
+						liveExpectedToken !== startResult.token);
+				if (
+					myBootSeq !== desktopBootSeq ||
+					desktopBootDisconnected ||
+					tokenMutatedExternally ||
+					replacedByDifferentTarget ||
+					(liveExpectedToken !== null &&
+						liveExpectedToken !== startResult.token)
+				) {
+					return { status: "skipped" };
+				}
 				baseUrl = startResult.baseUrl;
 				bridgeId = startResult.snapshot.bridgeId ?? getStoredBridgeId();
 				bridgeToken = startResult.token;
@@ -129,6 +267,10 @@ export async function ensureDesktopBridgeAutoMasterBoot(
 				lastStartedBridgeId = bridgeId;
 				lastStartedToken = bridgeToken;
 				activate({ baseUrl });
+			}
+
+			if (myBootSeq !== desktopBootSeq || desktopBootDisconnected) {
+				return { status: "skipped" };
 			}
 
 			const accountToken = getAccountToken()?.trim() ?? "";
@@ -171,6 +313,10 @@ export async function ensureDesktopBridgeAutoMasterBoot(
 					bridgeId: effectiveBridgeId || null,
 					error: bindResult.error ?? "bind_failed",
 				};
+			}
+
+			if (myBootSeq !== desktopBootSeq || desktopBootDisconnected) {
+				return { status: "skipped" };
 			}
 
 			lastBoundDedupeKey = dedupeKey;

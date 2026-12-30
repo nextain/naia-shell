@@ -46,6 +46,7 @@ import {
 import {
 	LOCAL_BRIDGE_CONFIG_KEY,
 	LOCAL_BRIDGE_TOKEN_KEY,
+	LOCAL_BRIDGE_TOKEN_TARGET_KEY,
 	clearLocalBridgeToken,
 	connectToAccountBridge,
 	formatLocalBridgeFetchError,
@@ -10100,6 +10101,133 @@ describe("LocalBridgeSettingsSection", () => {
 				"tok_b_before",
 			);
 			expect(onBridgeDeactivated2).not.toHaveBeenCalled();
+		});
+
+		it("R14 B1: unchecking persistToken fails closed when sessionStorage.setItem throws", async () => {
+			localStorage.clear();
+			sessionStorage.clear();
+			const cfg = {
+				baseUrl: "http://127.0.0.1:41955",
+				adapter: "agy" as const,
+				persistToken: true,
+				transportMode: "http" as const,
+			};
+			saveLocalBridgeConfig(cfg);
+			setLocalBridgeToken("tok_persist_fail_closed", true, getLocalBridgeTargetKey(cfg));
+
+			const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.endsWith("/v1/adapters")) {
+					return jsonResponse({ adapters: [{ id: "agy", available: true }] });
+				}
+				return jsonResponse({ ok: true });
+			});
+
+			render(
+				<LocalBridgeSettingsSection
+					viewMode="full"
+					fetchImpl={fetchImpl as unknown as typeof fetch}
+				/>,
+			);
+
+			const checkbox = (await screen.findByTestId(
+				"local-bridge-persist-token",
+			)) as HTMLInputElement;
+			expect(checkbox.checked).toBe(true);
+			await waitFor(() => {
+				expect(screen.getByTestId("local-bridge-revoke-btn")).toBeDefined();
+			});
+
+			const origSetItem = Storage.prototype.setItem;
+			const setItemSpy = vi
+				.spyOn(Storage.prototype, "setItem")
+				.mockImplementation(function (this: Storage, key: string, value: string) {
+					if (this === sessionStorage && key === LOCAL_BRIDGE_TOKEN_KEY) {
+						throw new DOMException("QuotaExceededError", "QuotaExceededError");
+					}
+					return origSetItem.call(this, key, value);
+				});
+
+			try {
+				fireEvent.click(checkbox);
+				await waitFor(() => {
+					expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+					expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+				});
+				expect(loadLocalBridgeConfig().persistToken).toBe(false);
+				expect(getLocalBridgeToken(getLocalBridgeTargetKey(cfg))).toBeNull();
+				const pairStatusText =
+					screen.getByTestId("local-bridge-pair-status").textContent ?? "";
+				expect(pairStatusText).toContain(t("localBridge.brainStatusUnconnected"));
+				expect(pairStatusText).toContain("session storage");
+			} finally {
+				setItemSpy.mockRestore();
+			}
+		});
+
+		it("R14 N1: pairing with target-key storage failure does not activate bridge or report paired", async () => {
+			localStorage.clear();
+			sessionStorage.clear();
+			const cfg = {
+				baseUrl: "http://127.0.0.1:41956",
+				adapter: "agy" as const,
+				persistToken: true,
+				transportMode: "http" as const,
+			};
+			saveLocalBridgeConfig(cfg);
+
+			const onBridgeActivated = vi.fn();
+			const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.endsWith("/v1/pair/exchange")) {
+					return jsonResponse({
+						token: "tok_pair_storage_fail",
+						tokenId: "tid-storage-fail",
+						expiresAt: Date.now() + 60_000,
+					});
+				}
+				return jsonResponse({ ok: true, adapters: [] });
+			});
+
+			render(
+				<LocalBridgeSettingsSection
+					viewMode="full"
+					onBridgeActivated={onBridgeActivated}
+					fetchImpl={fetchImpl as unknown as typeof fetch}
+				/>,
+			);
+
+			const origSetItem = Storage.prototype.setItem;
+			const setItemSpy = vi
+				.spyOn(Storage.prototype, "setItem")
+				.mockImplementation(function (this: Storage, key: string, value: string) {
+					if (key === LOCAL_BRIDGE_TOKEN_TARGET_KEY) {
+						throw new DOMException("QuotaExceededError", "QuotaExceededError");
+					}
+					return origSetItem.call(this, key, value);
+				});
+
+			try {
+				fireEvent.change(screen.getByTestId("local-bridge-pair-code"), {
+					target: { value: "123456" },
+				});
+				fireEvent.click(screen.getByTestId("local-bridge-pair-btn"));
+				await waitFor(() => {
+					expect(
+						fetchImpl.mock.calls.some(([u]) =>
+							String(u).endsWith("/v1/pair/exchange"),
+						),
+					).toBe(true);
+				});
+				await new Promise((r) => setTimeout(r, 30));
+				expect(onBridgeActivated).not.toHaveBeenCalled();
+				expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+				expect(
+					screen.getByTestId("local-bridge-pair-status").textContent ?? "",
+				).toContain(t("localBridge.brainStatusUnconnected"));
+			} finally {
+				setItemSpy.mockRestore();
+			}
 		});
 	});
 });

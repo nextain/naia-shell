@@ -2068,19 +2068,43 @@ async function writeNaiaConfigNow(
 export function writeNaiaConfigPreservingUiPreferences(
 	getConfig: () => Record<string, unknown> | null,
 	adkPathOverride?: string | null,
+	options?: WriteNaiaConfigOptions,
 ): Promise<void> {
 	if (configHydrationPending) return Promise.resolve();
 	const pathSnapshot = resolveAdkPath(adkPathOverride);
+	const originFs =
+		options?.fs ??
+		(isWebMode() && pathSnapshot === WEB_ADK_PATH ? getWebFs() : undefined);
 	const operation = naiaConfigWriteTail.then(async () => {
 		if (!pathSnapshot) return;
 		const effectiveConfig = await withWebConfigLock(async () => {
 			if (configHydrationPending) return null;
+			if (
+				originFs &&
+				isWebMode() &&
+				pathSnapshot === WEB_ADK_PATH &&
+				getWebFs() !== originFs
+			) {
+				return null;
+			}
+			if (options?.assertBeforeCommit) {
+				try {
+					options.assertBeforeCommit();
+				} catch {
+					return null;
+				}
+			}
 			const raw = getConfig();
 			if (!raw) return null;
 			const configSnapshot = snapshotConfig(raw);
 			let persistedUi: Record<string, unknown> | null;
 			try {
-				persistedUi = await readNaiaUiConfigUnlocked(pathSnapshot);
+				persistedUi = await readNaiaUiConfigUnlocked(
+					pathSnapshot,
+					originFs
+						? { fs: originFs, adkOpfsDir: options?.adkOpfsDir }
+						: undefined,
+				);
 			} catch (error) {
 				Logger.warn(
 					"adk-store",
@@ -2092,16 +2116,35 @@ export function writeNaiaConfigPreservingUiPreferences(
 				);
 				return null;
 			}
+			if (
+				originFs &&
+				isWebMode() &&
+				pathSnapshot === WEB_ADK_PATH &&
+				getWebFs() !== originFs
+			) {
+				return null;
+			}
 			const persistedPrefs = isPlainRecord(persistedUi?.uiPreferences)
 				? persistedUi.uiPreferences
 				: null;
 			const mergedConfig = persistedPrefs
 				? { ...configSnapshot, uiPreferences: persistedPrefs }
 				: configSnapshot;
-			await writeNaiaConfigUnlocked(mergedConfig, pathSnapshot);
+			await writeNaiaConfigUnlocked(mergedConfig, pathSnapshot, {
+				...options,
+				...(originFs ? { fs: originFs } : {}),
+			});
 			return mergedConfig;
 		});
 		if (effectiveConfig) {
+			if (
+				originFs &&
+				isWebMode() &&
+				pathSnapshot === WEB_ADK_PATH &&
+				getWebFs() !== originFs
+			) {
+				return;
+			}
 			await finishNaiaConfigWrite(effectiveConfig, pathSnapshot);
 		}
 	});

@@ -3,11 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as agentBridge from "../agent-bridge";
 import {
 	createLocalBridgeAgent,
+	getLastLocalBridgeHealth,
 	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
 	LOCAL_BRIDGE_TOKEN_KEY,
 	LOCAL_BRIDGE_TOKEN_TARGET_KEY,
 	loadLocalBridgeConfig,
+	migrateLocalBridgeTokenStorage,
+	onLocalBridgeTokenSet,
+	pairLocalBridge,
 	saveLocalBridgeConfig,
 	setLocalBridgeToken,
 } from "../local-bridge-client";
@@ -497,6 +501,80 @@ describe("reconnectPersistedLocalBridgeOnBoot", () => {
 			expect(getLocalBridgeToken("http|http://127.0.0.1:4999")).toBeNull();
 			expect(loadLocalBridgeConfig().baseUrl).toBe("http://127.0.0.1:4999");
 		} finally {
+			setItemSpy.mockRestore();
+		}
+	});
+
+	it("R14 B1: migrateLocalBridgeTokenStorage rolls back destination token on target-key QuotaExceededError", () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		const targetA = "http|http://127.0.0.1:4101";
+		const targetB = "http|http://127.0.0.1:4202";
+		expect(setLocalBridgeToken("tok_session_a", false, targetA)).toBe(true);
+
+		const origSetItem = Storage.prototype.setItem;
+		const setItemSpy = vi
+			.spyOn(Storage.prototype, "setItem")
+			.mockImplementation(function (this: Storage, key: string, value: string) {
+				if (this === localStorage && key === LOCAL_BRIDGE_TOKEN_TARGET_KEY) {
+					throw new DOMException("QuotaExceededError", "QuotaExceededError");
+				}
+				return origSetItem.call(this, key, value);
+			});
+
+		try {
+			expect(migrateLocalBridgeTokenStorage(true)).toBe(false);
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)).toBeNull();
+			expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
+				"tok_session_a",
+			);
+			expect(getLocalBridgeToken(targetA)).toBe("tok_session_a");
+			expect(getLocalBridgeToken(targetB)).toBeNull();
+		} finally {
+			setItemSpy.mockRestore();
+		}
+	});
+
+	it("R14 N1: setLocalBridgeToken returns false on storage failure without firing listeners and pairLocalBridge fails closed", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		const listener = vi.fn();
+		const off = onLocalBridgeTokenSet(listener);
+
+		const origSetItem = Storage.prototype.setItem;
+		const setItemSpy = vi
+			.spyOn(Storage.prototype, "setItem")
+			.mockImplementation(function (this: Storage, key: string, value: string) {
+				if (key === LOCAL_BRIDGE_TOKEN_TARGET_KEY) {
+					throw new DOMException("QuotaExceededError", "QuotaExceededError");
+				}
+				return origSetItem.call(this, key, value);
+			});
+
+		try {
+			const targetKey = "http|http://127.0.0.1:4199";
+			expect(setLocalBridgeToken("tok_fail", true, targetKey)).toBe(false);
+			expect(listener).not.toHaveBeenCalled();
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)).toBeNull();
+
+			const fetchImpl = vi.fn(async () =>
+				jsonResponse({
+					token: "tok_pair_fail",
+					tokenId: "tid-fail",
+					expiresAt: Date.now() + 60_000,
+				}),
+			);
+			const res = await pairLocalBridge("http://127.0.0.1:4199", "123456", {
+				persistToken: true,
+				fetchImpl: fetchImpl as unknown as typeof fetch,
+			});
+			expect(res.ok).toBe(false);
+			expect(listener).not.toHaveBeenCalled();
+			expect(getLastLocalBridgeHealth(targetKey)).toBeNull();
+		} finally {
+			off();
 			setItemSpy.mockRestore();
 		}
 	});

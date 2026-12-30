@@ -33,6 +33,7 @@ import {
 	saveLocalBridgeConfig,
 } from "./local-bridge-client";
 import { isWebMode } from "./web-assets";
+import { getWebFs } from "./web-fs";
 
 export {
 	applyMasterPersonaToConfig,
@@ -741,7 +742,22 @@ export class MasterBridgeSyncClient {
 		const updatedAt = asString(raw.updatedAt, cached?.updatedAt ?? nowIso);
 		const unchanged = raw.unchanged === true;
 
-		if (unchanged && cached) {
+		const latestCached = this.cache.read(bridgeId);
+		if (isMasterStateSuperseded(latestCached, masterEpoch, stateRev)) {
+			return {
+				status: "idle",
+				unchanged: true,
+				fromCache: false,
+				bridgeId: latestCached!.bridgeId,
+				masterEpoch: latestCached!.masterEpoch,
+				stateRev: latestCached!.stateRev,
+				domains: {},
+				updatedAt: latestCached!.updatedAt,
+			};
+		}
+
+		const baseCached = latestCached ?? cached;
+		if (unchanged && baseCached) {
 			if (!canCommit()) {
 				return {
 					status: "idle",
@@ -758,7 +774,7 @@ export class MasterBridgeSyncClient {
 				bridgeId,
 				masterEpoch,
 				stateRev,
-				domains: { ...cached.domains },
+				domains: { ...baseCached.domains },
 				updatedAt,
 				cachedAt: nowIso,
 			};
@@ -778,7 +794,7 @@ export class MasterBridgeSyncClient {
 		}
 
 		const mergedDomains: Partial<Record<MasterStateDomain, unknown>> = {
-			...(cached?.domains ?? {}),
+			...(baseCached?.domains ?? {}),
 		};
 		if (isPlainObject(raw.data)) {
 			for (const d of MASTER_STATE_DOMAINS) {
@@ -957,18 +973,25 @@ export class MasterBridgeSyncClient {
 				? raw.conflictBackupPath
 				: undefined;
 
-		const nextRecord: MasterStateCacheRecord = {
-			bridgeId: asString(raw.bridgeId, cached?.bridgeId ?? this.bridgeId),
-			masterEpoch: nextEpoch,
-			stateRev: nextRev,
-			domains: {
-				...(cached?.domains ?? {}),
-				[domain]: sanitizedPayload,
-			},
-			updatedAt,
-			cachedAt: nowIso,
-		};
-		this.cache.write(nextRecord);
+		const nextBridgeId = asString(raw.bridgeId, cached?.bridgeId ?? this.bridgeId);
+		const latestCached = this.cache.read(nextBridgeId);
+		if (
+			(!this.shouldCommitCache || this.shouldCommitCache()) &&
+			!isMasterStateSuperseded(latestCached, nextEpoch, nextRev)
+		) {
+			const nextRecord: MasterStateCacheRecord = {
+				bridgeId: nextBridgeId,
+				masterEpoch: nextEpoch,
+				stateRev: nextRev,
+				domains: {
+					...(latestCached?.domains ?? cached?.domains ?? {}),
+					[domain]: sanitizedPayload,
+				},
+				updatedAt,
+				cachedAt: nowIso,
+			};
+			this.cache.write(nextRecord);
+		}
 		this.status = "synced";
 		this.lastConflict = null;
 
@@ -1268,6 +1291,22 @@ function buildBrainRoutingPayload(cfg: LocalBridgeConfig): MasterBrainRouting {
 	};
 }
 
+export function isMasterStateSuperseded(
+	current: MasterStateCacheRecord | null,
+	incomingEpoch: number,
+	incomingRev: number,
+): boolean {
+	if (!current) return false;
+	if (incomingEpoch < current.masterEpoch) return true;
+	if (
+		incomingEpoch === current.masterEpoch &&
+		incomingRev < current.stateRev
+	) {
+		return true;
+	}
+	return false;
+}
+
 let settingsPushQueue: Promise<unknown> = Promise.resolve();
 
 /**
@@ -1286,7 +1325,26 @@ export function pushMasterBrainRouting(
 		webSocketFactory?: (url: string) => WebSocket;
 	},
 ): Promise<boolean> {
-	const run = (): Promise<boolean> => pushMasterBrainRoutingOnce(cfg, opts);
+	const originBridgeCfg: LocalBridgeConfig = { ...cfg };
+	const startTargetKey = getLocalBridgeTargetKey(originBridgeCfg);
+	const startTokenGen = getLocalBridgeTokenGeneration();
+	const startStoredToken = getLocalBridgeToken(startTargetKey);
+	const effectiveToken =
+		opts?.token !== undefined ? opts.token : startStoredToken;
+	if (!effectiveToken) return Promise.resolve(false);
+	const isOriginStillCurrent = (): boolean =>
+		getLocalBridgeTargetKey(loadLocalBridgeConfig()) === startTargetKey &&
+		getLocalBridgeTokenGeneration() === startTokenGen &&
+		(startStoredToken === null ||
+			getLocalBridgeToken(startTargetKey) === startStoredToken);
+
+	const run = (): Promise<boolean> =>
+		pushMasterBrainRoutingOnce(
+			originBridgeCfg,
+			effectiveToken,
+			isOriginStillCurrent,
+			opts,
+		);
 	const next = settingsPushQueue.then(run, run);
 	settingsPushQueue = next.catch(() => false);
 	return next;
@@ -1294,6 +1352,8 @@ export function pushMasterBrainRouting(
 
 async function pushMasterBrainRoutingOnce(
 	cfg: LocalBridgeConfig,
+	token: string,
+	isOriginStillCurrent: () => boolean,
 	opts?: {
 		fetchImpl?: typeof fetch;
 		token?: string | null;
@@ -1301,11 +1361,7 @@ async function pushMasterBrainRoutingOnce(
 		webSocketFactory?: (url: string) => WebSocket;
 	},
 ): Promise<boolean> {
-	const token =
-		opts?.token !== undefined
-			? opts.token
-			: getLocalBridgeToken(getLocalBridgeTargetKey(cfg));
-	if (!token) return false;
+	if (!isOriginStillCurrent()) return false;
 	const bridgeId = cfg.bridgeId?.trim() || "default";
 	const transport = createLocalBridgeMasterSyncTransport({
 		config: cfg,
@@ -1318,6 +1374,7 @@ async function pushMasterBrainRoutingOnce(
 		transport,
 		bridgeId,
 		deviceId: opts?.deviceId ?? resolveSyncDeviceId(),
+		shouldCommitCache: isOriginStillCurrent,
 	});
 
 	const routingPatch = buildBrainRoutingPayload(cfg);
@@ -1336,7 +1393,12 @@ async function pushMasterBrainRoutingOnce(
 	};
 
 	try {
-		const snap = await client.pullSnapshot(["settings"], { forceFull: true });
+		if (!isOriginStillCurrent()) return false;
+		const snap = await client.pullSnapshot(["settings"], {
+			forceFull: true,
+			shouldCommit: isOriginStillCurrent,
+		});
+		if (!isOriginStillCurrent()) return false;
 		if (snap.status !== "synced") return false;
 		const payload = applyMergedSettings(snap.domains.settings);
 		const first = await client.pushDomainPatch("settings", payload, {
@@ -1348,9 +1410,12 @@ async function pushMasterBrainRoutingOnce(
 			first.errorCode === "state_conflict" ||
 			first.errorCode === "stale_master_epoch"
 		) {
+			if (!isOriginStillCurrent()) return false;
 			const retrySnap = await client.pullSnapshot(["settings"], {
 				forceFull: true,
+				shouldCommit: isOriginStillCurrent,
 			});
+			if (!isOriginStillCurrent()) return false;
 			if (retrySnap.status !== "synced") return false;
 			const retryPayload = applyMergedSettings(retrySnap.domains.settings);
 			const retry = await client.pushDomainPatch("settings", retryPayload, {
@@ -1514,7 +1579,29 @@ export function pushMasterPersonaSettings(
 		webSocketFactory?: (url: string) => WebSocket;
 	},
 ): Promise<boolean> {
-	const run = (): Promise<boolean> => pushMasterPersonaSettingsOnce(cfg, opts);
+	const originBridgeCfg: LocalBridgeConfig = {
+		...(opts?.bridgeConfig ?? loadLocalBridgeConfig()),
+	};
+	const startTargetKey = getLocalBridgeTargetKey(originBridgeCfg);
+	const startTokenGen = getLocalBridgeTokenGeneration();
+	const startStoredToken = getLocalBridgeToken(startTargetKey);
+	const effectiveToken =
+		opts?.token !== undefined ? opts.token : startStoredToken;
+	if (!effectiveToken) return Promise.resolve(false);
+	const isOriginStillCurrent = (): boolean =>
+		getLocalBridgeTargetKey(loadLocalBridgeConfig()) === startTargetKey &&
+		getLocalBridgeTokenGeneration() === startTokenGen &&
+		(startStoredToken === null ||
+			getLocalBridgeToken(startTargetKey) === startStoredToken);
+
+	const run = (): Promise<boolean> =>
+		pushMasterPersonaSettingsOnce(
+			cfg,
+			originBridgeCfg,
+			effectiveToken,
+			isOriginStillCurrent,
+			opts,
+		);
 	const next = settingsPushQueue.then(run, run);
 	settingsPushQueue = next.catch(() => false);
 	return next;
@@ -1522,6 +1609,9 @@ export function pushMasterPersonaSettings(
 
 async function pushMasterPersonaSettingsOnce(
 	cfg: AppConfig,
+	bridgeCfg: LocalBridgeConfig,
+	token: string,
+	isOriginStillCurrent: () => boolean,
 	opts?: {
 		bridgeConfig?: LocalBridgeConfig;
 		fetchImpl?: typeof fetch;
@@ -1530,12 +1620,7 @@ async function pushMasterPersonaSettingsOnce(
 		webSocketFactory?: (url: string) => WebSocket;
 	},
 ): Promise<boolean> {
-	const bridgeCfg = opts?.bridgeConfig ?? loadLocalBridgeConfig();
-	const token =
-		opts?.token !== undefined
-			? opts.token
-			: getLocalBridgeToken(getLocalBridgeTargetKey(bridgeCfg));
-	if (!token) return false;
+	if (!isOriginStillCurrent()) return false;
 	const bridgeId = bridgeCfg.bridgeId?.trim() || "default";
 	const transport = createLocalBridgeMasterSyncTransport({
 		config: bridgeCfg,
@@ -1548,6 +1633,7 @@ async function pushMasterPersonaSettingsOnce(
 		transport,
 		bridgeId,
 		deviceId: opts?.deviceId ?? resolveSyncDeviceId(),
+		shouldCommitCache: isOriginStillCurrent,
 	});
 
 	const personaSync = stripSecretsForMasterSync(buildPersonaSyncPayload(cfg));
@@ -1560,7 +1646,12 @@ async function pushMasterPersonaSettingsOnce(
 	};
 
 	try {
-		const snap = await client.pullSnapshot(["settings"], { forceFull: true });
+		if (!isOriginStillCurrent()) return false;
+		const snap = await client.pullSnapshot(["settings"], {
+			forceFull: true,
+			shouldCommit: isOriginStillCurrent,
+		});
+		if (!isOriginStillCurrent()) return false;
 		if (snap.status !== "synced") return false;
 		const payload = applyMergedSettings(snap.domains.settings);
 		const first = await client.pushDomainPatch("settings", payload, {
@@ -1572,9 +1663,12 @@ async function pushMasterPersonaSettingsOnce(
 			first.errorCode === "state_conflict" ||
 			first.errorCode === "stale_master_epoch"
 		) {
+			if (!isOriginStillCurrent()) return false;
 			const retrySnap = await client.pullSnapshot(["settings"], {
 				forceFull: true,
+				shouldCommit: isOriginStillCurrent,
 			});
+			if (!isOriginStillCurrent()) return false;
 			if (retrySnap.status !== "synced") return false;
 			const retryPayload = applyMergedSettings(retrySnap.domains.settings);
 			const retry = await client.pushDomainPatch("settings", retryPayload, {
@@ -1609,6 +1703,7 @@ export async function pullAndApplyMasterPersonaSettings(opts?: {
 		return { applied: false, config: null };
 	}
 	const bridgeCfg = opts?.config ?? loadLocalBridgeConfig();
+	const originFs = getWebFs();
 	const startTargetKey = getLocalBridgeTargetKey(bridgeCfg);
 	const startTokenGen = getLocalBridgeTokenGeneration();
 	const startStoredToken = getLocalBridgeToken(startTargetKey);
@@ -1654,9 +1749,21 @@ export async function pullAndApplyMasterPersonaSettings(opts?: {
 		if (!changed) return { applied: false, config: current };
 		if (!isStillCurrent()) return { applied: false, config: null };
 		saveConfig(next);
-		if (isWebMode() && isStillCurrent()) {
+		if (isWebMode() && isStillCurrent() && getWebFs() === originFs) {
 			void writeNaiaConfigPreservingUiPreferences(
-				() => next as unknown as Record<string, unknown>,
+				() =>
+					isStillCurrent() && getWebFs() === originFs
+						? (next as unknown as Record<string, unknown>)
+						: null,
+				undefined,
+				{
+					fs: originFs,
+					assertBeforeCommit: () => {
+						if (!isStillCurrent() || getWebFs() !== originFs) {
+							throw new Error("master_persona_writeback_aborted");
+						}
+					},
+				},
 			).catch(() => {});
 		}
 		return { applied: true, config: next };

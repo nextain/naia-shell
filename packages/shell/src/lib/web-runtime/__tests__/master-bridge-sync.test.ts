@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AppConfig } from "../../config";
 import { SECRET_KEYS } from "../../secure-store";
 import {
 	createLocalBridgeAgent,
@@ -26,6 +27,8 @@ import {
 	MasterStateLocalCache,
 	MasterSyncError,
 	pullAndApplyMasterBrainRouting,
+	pushMasterBrainRouting,
+	pushMasterPersonaSettings,
 	stripSecretsForMasterSync,
 	SUPPORTED_STATE_PROTOCOL_VERSION,
 	SUPPORTED_STATE_SCHEMA_VERSION,
@@ -876,5 +879,233 @@ describe("MasterBridgeSyncClient", () => {
 		expect(new MasterStateLocalCache().read("br_same_target_b4")?.stateRev).toBe(
 			30,
 		);
+	});
+
+	it("R14 B4: queued persona push for Bridge A is discarded after switching to Bridge B", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		const cfgA = {
+			baseUrl: "http://127.0.0.1:41961",
+			adapter: "agy" as const,
+			model: "model-a",
+			persistToken: true,
+			transportMode: "http" as const,
+			bridgeId: "br_r14_b4_a",
+		};
+		const cfgB = {
+			baseUrl: "http://127.0.0.1:41962",
+			adapter: "codex" as const,
+			model: "model-b",
+			persistToken: true,
+			transportMode: "http" as const,
+			bridgeId: "br_r14_b4_b",
+		};
+		saveLocalBridgeConfig(cfgA);
+		setLocalBridgeToken("tok_a_b4", true, getLocalBridgeTargetKey(cfgA));
+
+		let releaseRoutingPull!: (res: Response) => void;
+		const routingFetch = vi.fn(
+			() =>
+				new Promise<Response>((resolve) => {
+					releaseRoutingPull = resolve;
+				}),
+		);
+		const personaPatchUrls: string[] = [];
+		const personaFetch = vi.fn(async (input: RequestInfo | URL) => {
+			personaPatchUrls.push(String(input));
+			return new Response(
+				JSON.stringify({
+					protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+					schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+					bridgeId: "br_r14_b4_b",
+					masterEpoch: 1,
+					stateRev: 2,
+					unchanged: false,
+					data: { settings: {} },
+					updatedAt: "2026-12-30T00:00:00Z",
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		});
+
+		// Hold the shared settingsPushQueue with a routing push for A
+		const routingPush = pushMasterBrainRouting(cfgA, {
+			fetchImpl: routingFetch as unknown as typeof fetch,
+		});
+		// Enqueue persona push for A while A is still active
+		const personaCfgA = {
+			agentName: "PersonaFromA",
+			userName: "User",
+			honorific: "",
+			persona: "A secret persona",
+			personaDisabled: false,
+			uiPreferences: { b2cPersonaUpdatedAt: 5000 },
+		} as unknown as AppConfig;
+		const personaPush = pushMasterPersonaSettings(personaCfgA, {
+			fetchImpl: personaFetch as unknown as typeof fetch,
+		});
+
+		await vi.waitFor(() => expect(routingFetch).toHaveBeenCalledTimes(1));
+
+		// Switch active bridge & token to Bridge B before queue drains
+		saveLocalBridgeConfig(cfgB);
+		setLocalBridgeToken("tok_b_b4", true, getLocalBridgeTargetKey(cfgB));
+
+		// Release the held routing push
+		releaseRoutingPull(
+			new Response(
+				JSON.stringify({
+					protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+					schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+					bridgeId: "br_r14_b4_a",
+					masterEpoch: 1,
+					stateRev: 1,
+					unchanged: false,
+					data: { settings: {} },
+					updatedAt: "2026-12-30T00:00:00Z",
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			),
+		);
+
+		expect(await routingPush).toBe(false);
+		expect(await personaPush).toBe(false);
+		expect(personaPatchUrls).toEqual([]);
+	});
+
+	it("R14 B6: overlapping same-session rev 20 then delayed rev 5 does not roll back cache or routing, while rev 21 and higher epoch commit", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		const cfg = {
+			baseUrl: "http://127.0.0.1:41963",
+			adapter: "agy" as const,
+			model: "initial-model",
+			persistToken: true,
+			transportMode: "http" as const,
+			bridgeId: "br_r14_b6",
+		};
+		saveLocalBridgeConfig(cfg);
+		setLocalBridgeToken("tok_r14_b6", true, getLocalBridgeTargetKey(cfg));
+
+		let resolveSlowRev5!: (res: Response) => void;
+		const slowFetch = vi.fn(
+			() =>
+				new Promise<Response>((resolve) => {
+					resolveSlowRev5 = resolve;
+				}),
+		);
+		const fastRev20Fetch = vi.fn(async () =>
+			new Response(
+				JSON.stringify({
+					protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+					schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+					bridgeId: "br_r14_b6",
+					masterEpoch: 1,
+					stateRev: 20,
+					unchanged: false,
+					data: {
+						settings: {
+							bridgeAdapter: "claude",
+							bridgeModel: "new-model",
+						},
+					},
+					updatedAt: "2026-12-30T02:00:00Z",
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			),
+		);
+
+		// Start slow pull (will return rev 5) and fast pull (returns rev 20 first)
+		const slowPull = pullAndApplyMasterBrainRouting({
+			fetchImpl: slowFetch as unknown as typeof fetch,
+		});
+		const fastPull = pullAndApplyMasterBrainRouting({
+			fetchImpl: fastRev20Fetch as unknown as typeof fetch,
+		});
+
+		const fastResult = await fastPull;
+		expect(fastResult?.model).toBe("new-model");
+		expect(new MasterStateLocalCache().read("br_r14_b6")?.stateRev).toBe(20);
+
+		// Now delayed rev 5 arrives for the same masterEpoch (1)
+		resolveSlowRev5(
+			new Response(
+				JSON.stringify({
+					protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+					schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+					bridgeId: "br_r14_b6",
+					masterEpoch: 1,
+					stateRev: 5,
+					unchanged: false,
+					data: {
+						settings: {
+							bridgeAdapter: "codex",
+							bridgeModel: "stale-rev5-model",
+						},
+					},
+					updatedAt: "2026-12-30T01:00:00Z",
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			),
+		);
+		expect(await slowPull).toBeNull();
+		expect(loadLocalBridgeConfig().model).toBe("new-model");
+		expect(loadLocalBridgeConfig().adapter).toBe("claude");
+		expect(new MasterStateLocalCache().read("br_r14_b6")?.stateRev).toBe(20);
+
+		// Ordered rev 20 -> 21 commits cleanly
+		const rev21Fetch = vi.fn(async () =>
+			new Response(
+				JSON.stringify({
+					protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+					schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+					bridgeId: "br_r14_b6",
+					masterEpoch: 1,
+					stateRev: 21,
+					unchanged: false,
+					data: {
+						settings: {
+							bridgeAdapter: "claude",
+							bridgeModel: "rev21-model",
+						},
+					},
+					updatedAt: "2026-12-30T02:01:00Z",
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			),
+		);
+		const rev21Result = await pullAndApplyMasterBrainRouting({
+			fetchImpl: rev21Fetch as unknown as typeof fetch,
+		});
+		expect(rev21Result?.model).toBe("rev21-model");
+		expect(new MasterStateLocalCache().read("br_r14_b6")?.stateRev).toBe(21);
+
+		// Higher masterEpoch (2, rev 1) commits cleanly
+		const epoch2Fetch = vi.fn(async () =>
+			new Response(
+				JSON.stringify({
+					protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+					schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+					bridgeId: "br_r14_b6",
+					masterEpoch: 2,
+					stateRev: 1,
+					unchanged: false,
+					data: {
+						settings: {
+							bridgeAdapter: "codex",
+							bridgeModel: "epoch2-model",
+						},
+					},
+					updatedAt: "2026-12-30T02:02:00Z",
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			),
+		);
+		const epoch2Result = await pullAndApplyMasterBrainRouting({
+			fetchImpl: epoch2Fetch as unknown as typeof fetch,
+		});
+		expect(epoch2Result?.model).toBe("epoch2-model");
+		expect(new MasterStateLocalCache().read("br_r14_b6")?.masterEpoch).toBe(2);
+		expect(new MasterStateLocalCache().read("br_r14_b6")?.stateRev).toBe(1);
 	});
 });

@@ -5,6 +5,7 @@ import {
 	LOCAL_BRIDGE_ADAPTER_FALLBACK_ORDER,
 	LOCAL_BRIDGE_CONFIG_KEY,
 	LOCAL_BRIDGE_TOKEN_KEY,
+	LOCAL_BRIDGE_TOKEN_TARGET_KEY,
 	type LocalBridgeAdapterInfo,
 	createLocalBridgeAgent,
 	ensureAvailableLocalBridgeAdapter,
@@ -16,6 +17,7 @@ import {
 	saveLocalBridgeConfig,
 	setLocalBridgeToken,
 } from "../local-bridge-client";
+import { syncWebChatEngineWithAuth } from "../web-chat-engine-choice";
 
 const BASE_URL = "http://127.0.0.1:3940";
 
@@ -901,5 +903,53 @@ describe("chat turn adapter fallback (safety net)", () => {
 		expect(loadLocalBridgeConfig().baseUrl).toBe(cfgB.baseUrl);
 		expect(loadLocalBridgeConfig().adapter).toBe("codex");
 		expect(loadLocalBridgeConfig().model).toBe("model-b");
+	});
+
+	it("R14 N3: Capacitor native mobile fast token lookup agrees with getMobileBridgeTransportPolicy and skips HTTP restore", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		const win = window as unknown as {
+			Capacitor?: { isNativePlatform?: () => boolean; getPlatform?: () => string };
+		};
+		const prevCap = win.Capacitor;
+		win.Capacitor = {
+			isNativePlatform: () => true,
+			getPlatform: () => "android",
+		};
+		try {
+			localStorage.setItem(
+				LOCAL_BRIDGE_CONFIG_KEY,
+				JSON.stringify({
+					baseUrl: "http://127.0.0.1:3940",
+					adapter: "agy",
+					persistToken: true,
+					transportMode: "http",
+				}),
+			);
+			localStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok_legacy_http");
+			localStorage.setItem(
+				LOCAL_BRIDGE_TOKEN_TARGET_KEY,
+				"http|http://127.0.0.1:3940",
+			);
+
+			const restoreMock = vi.fn(async () => true);
+			const stored: string[] = ["local-bridge"];
+			const status = await syncWebChatEngineWithAuth({
+				readStored: () => stored[stored.length - 1] as "local-bridge" | "direct",
+				store: (next) => stored.push(next),
+				resolveEngine: () => "direct",
+				canAutoStartDesktopBridge: () => false,
+				restoreLocalBridge: restoreMock,
+			});
+
+			expect(status).toBe("direct");
+			expect(restoreMock).not.toHaveBeenCalled();
+		} finally {
+			if (prevCap === undefined) {
+				delete win.Capacitor;
+			} else {
+				win.Capacitor = prevCap;
+			}
+		}
 	});
 });

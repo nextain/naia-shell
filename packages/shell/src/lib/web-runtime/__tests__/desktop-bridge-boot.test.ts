@@ -6,8 +6,14 @@ import {
 	startDesktopBridgeAutoMasterLifecycle,
 } from "../desktop-bridge-boot";
 import {
+	clearLocalBridgeToken,
+	getLocalBridgeTargetKey,
+	getLocalBridgeToken,
 	LOCAL_BRIDGE_CONFIG_KEY,
+	LOCAL_BRIDGE_TOKEN_KEY,
+	loadLocalBridgeConfig,
 	saveLocalBridgeConfig,
+	setLocalBridgeToken,
 } from "../local-bridge-client";
 import { autoStartAndPairDesktopBridge } from "../local-bridge-desktop-ipc";
 
@@ -99,7 +105,13 @@ describe("desktop-bridge-boot (#11 zero-setup auto-master boot)", () => {
 			bridgeId: "br_pc_dev_1",
 		});
 		expect(autoStartAndPair).toHaveBeenCalledTimes(1);
-		expect(autoStartAndPair).toHaveBeenCalledWith({ persistToken: true });
+		expect(autoStartAndPair).toHaveBeenCalledWith(
+			expect.objectContaining({
+				persistToken: true,
+				getPersistToken: expect.any(Function),
+				shouldCommit: expect.any(Function),
+			}),
+		);
 		expect(activateEngine).toHaveBeenCalledWith({
 			baseUrl: "http://127.0.0.1:42424",
 		});
@@ -215,7 +227,13 @@ describe("desktop-bridge-boot (#11 zero-setup auto-master boot)", () => {
 			getAccountToken: () => null,
 		});
 		expect(res.status).toBe("started_unbound");
-		expect(autoStartAndPair).toHaveBeenCalledWith({ persistToken: false });
+		expect(autoStartAndPair).toHaveBeenCalledWith(
+			expect.objectContaining({
+				persistToken: false,
+				getPersistToken: expect.any(Function),
+				shouldCommit: expect.any(Function),
+			}),
+		);
 		localStorage.removeItem(LOCAL_BRIDGE_CONFIG_KEY);
 	});
 
@@ -282,5 +300,230 @@ describe("desktop-bridge-boot (#11 zero-setup auto-master boot)", () => {
 				}),
 			}),
 		);
+	});
+
+	it("R14 B2: opting out of persistToken while desktop auto-boot pairing is in flight stores token in sessionStorage only", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy",
+			persistToken: true,
+			transportMode: "http",
+		});
+
+		let resolvePair!: (res: Response) => void;
+		const fetchImpl = vi.fn(
+			() =>
+				new Promise<Response>((resolve) => {
+					resolvePair = resolve;
+				}),
+		);
+		const invokeFn = vi.fn(async (cmd: string) => {
+			if (cmd === "naia_bridge_sidecar_start") {
+				return {
+					running: true,
+					mode: "embedded",
+					host: "127.0.0.1",
+					port: 44601,
+					pairing_code: "123456",
+					bridge_id: "br_r14_b2",
+					error: null,
+				};
+			}
+			return true;
+		});
+
+		const bootPromise = ensureDesktopBridgeAutoMasterBoot({
+			isDesktopWebCore: () => true,
+			isMasWebCore: () => false,
+			isDesktopBridgeIpcAvailable: () => true,
+			autoStartAndPair: (deps) =>
+				autoStartAndPairDesktopBridge({
+					...deps,
+					workspaceAllow: [],
+					allowExec: false,
+					allowBrowser: false,
+					relayUrl: "",
+					invokeFn,
+					fetchImpl: fetchImpl as unknown as typeof fetch,
+				}),
+			activateEngine: vi.fn(),
+			bindAccount: vi.fn(),
+			getAccountToken: () => null,
+		});
+
+		await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(1));
+
+		// User unchecks "keep connected" while exchange is in flight
+		saveLocalBridgeConfig({
+			...loadLocalBridgeConfig(),
+			persistToken: false,
+		});
+
+		resolvePair(
+			new Response(
+				JSON.stringify({
+					token: "tok_r14_b2_session_only",
+					tokenId: "tid-b2",
+					expiresAt: Date.now() + 60_000,
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			),
+		);
+
+		const res = await bootPromise;
+		expect(res.status).toBe("started_unbound");
+		expect(loadLocalBridgeConfig().persistToken).toBe(false);
+		expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+		expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
+			"tok_r14_b2_session_only",
+		);
+	});
+
+	it("R14 B3: delayed desktop auto-boot for Bridge A does not overwrite independently paired Bridge B or activate A", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy",
+			persistToken: true,
+			transportMode: "http",
+		});
+
+		let resolvePairA!: (res: Response) => void;
+		const fetchImpl = vi.fn(
+			() =>
+				new Promise<Response>((resolve) => {
+					resolvePairA = resolve;
+				}),
+		);
+		const invokeFn = vi.fn(async (cmd: string) => {
+			if (cmd === "naia_bridge_sidecar_start") {
+				return {
+					running: true,
+					mode: "embedded",
+					host: "127.0.0.1",
+					port: 44602,
+					pairing_code: "654321",
+					bridge_id: "br_r14_a",
+					error: null,
+				};
+			}
+			return true;
+		});
+		const activateEngine = vi.fn();
+		const bindAccount = vi.fn();
+
+		const bootPromise = ensureDesktopBridgeAutoMasterBoot({
+			isDesktopWebCore: () => true,
+			isMasWebCore: () => false,
+			isDesktopBridgeIpcAvailable: () => true,
+			autoStartAndPair: (deps) =>
+				autoStartAndPairDesktopBridge({
+					...deps,
+					workspaceAllow: [],
+					allowExec: false,
+					allowBrowser: false,
+					relayUrl: "",
+					invokeFn,
+					fetchImpl: fetchImpl as unknown as typeof fetch,
+				}),
+			activateEngine,
+			bindAccount,
+			getAccountToken: () => "acct-tok-b3",
+		});
+
+		await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(1));
+
+		// User independently pairs Bridge B while A's desktop auto-boot is in flight
+		const cfgB = {
+			baseUrl: "http://127.0.0.1:4999",
+			adapter: "codex" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+			bridgeId: "br_r14_b",
+		};
+		saveLocalBridgeConfig(cfgB);
+		setLocalBridgeToken("tok_bridge_b_r14", true, getLocalBridgeTargetKey(cfgB));
+
+		resolvePairA(
+			new Response(
+				JSON.stringify({
+					token: "tok_bridge_a_late",
+					tokenId: "tid-a",
+					expiresAt: Date.now() + 60_000,
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			),
+		);
+
+		const res = await bootPromise;
+		expect(res.status).not.toBe("bound");
+		expect(activateEngine).not.toHaveBeenCalled();
+		expect(bindAccount).not.toHaveBeenCalled();
+		expect(loadLocalBridgeConfig().baseUrl).toBe(cfgB.baseUrl);
+		expect(getLocalBridgeToken(getLocalBridgeTargetKey(cfgB))).toBe(
+			"tok_bridge_b_r14",
+		);
+	});
+
+	it("R14 N2: post-revoke sign-in does not bind obsolete cached desktop session", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		let accountToken: string | null = null;
+		const baseUrl = "http://127.0.0.1:44603";
+		const autoStartAndPair = vi.fn().mockImplementation(async () => {
+			const cfg = {
+				baseUrl,
+				adapter: "agy" as const,
+				persistToken: true,
+				transportMode: "http" as const,
+				bridgeId: "br_r14_n2",
+			};
+			saveLocalBridgeConfig(cfg);
+			setLocalBridgeToken("tok_r14_n2", true, getLocalBridgeTargetKey(cfg));
+			return {
+				ok: true,
+				baseUrl,
+				token: "tok_r14_n2",
+				snapshot: {
+					running: true,
+					mode: "embedded" as const,
+					host: "127.0.0.1",
+					port: 44603,
+					pairingCode: "111222",
+					bridgeId: "br_r14_n2",
+					error: null,
+				},
+			};
+		});
+		const activateEngine = vi.fn();
+		const bindAccount = vi.fn().mockResolvedValue({ ok: true });
+
+		const stop = startDesktopBridgeAutoMasterLifecycle({
+			isDesktopWebCore: () => true,
+			isMasWebCore: () => false,
+			isDesktopBridgeIpcAvailable: () => true,
+			autoStartAndPair,
+			activateEngine,
+			bindAccount,
+			getAccountToken: () => accountToken,
+		});
+
+		await vi.waitFor(() => expect(autoStartAndPair).toHaveBeenCalledTimes(1));
+		expect(bindAccount).not.toHaveBeenCalled();
+
+		// User explicitly disconnects / revokes local bridge
+		clearLocalBridgeToken();
+
+		// Later, user signs into Naia account
+		accountToken = "naia-login-after-revoke";
+		window.dispatchEvent(new Event("naia-web-auth-changed"));
+		await new Promise((r) => setTimeout(r, 30));
+
+		expect(bindAccount).not.toHaveBeenCalled();
+		expect(autoStartAndPair).toHaveBeenCalledTimes(1);
+		stop();
 	});
 });

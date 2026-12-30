@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withWebConfigLock } from "../../adk-store";
 import { type AppConfig, loadConfig, saveConfig } from "../../config";
 import {
 	clearLocalBridgeToken,
@@ -30,7 +31,7 @@ import {
 	WEB_SETTINGS_VRM_DIR,
 } from "../web-settings-assets";
 import { getWebWorkspaceFile } from "../web-workspace-files";
-import { WEB_ADK_OPFS_DIR } from "../web-adk-path";
+import { WEB_ADK_OPFS_DIR, WEB_ADK_PATH } from "../web-adk-path";
 
 function createMemoryWebFs(): WebFs & { files: Map<string, Uint8Array> } {
 	const files = new Map<string, Uint8Array>();
@@ -490,6 +491,107 @@ describe("Wave 2B: Master Bridge Persona Sync", () => {
 		expect(loadConfig()?.agentName).toBe("브릿지B나이아");
 		expect(loadConfig()?.persona).toBe("현재 유지되어야 할 성격");
 		expect(new MasterStateLocalCache().read("br-persona-a")?.stateRev).toBe(40);
+	});
+
+	it("R14 B5: locked web config writeback aborted after WebFS/bridge switch leaves B's naia-settings/config.json untouched", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		localStorage.setItem("naia-adk-path", WEB_ADK_PATH);
+
+		const fsA = createMemoryWebFs();
+		const fsB = createMemoryWebFs();
+		await fsA.writeBytes(
+			`${WEB_ADK_OPFS_DIR}/naia-settings/config.json`,
+			new TextEncoder().encode(JSON.stringify({ agentName: "A-old" })),
+		);
+		await fsB.writeBytes(
+			`${WEB_ADK_OPFS_DIR}/naia-settings/config.json`,
+			new TextEncoder().encode(JSON.stringify({ agentName: "B" })),
+		);
+
+		setLocalBridgeWebFs(fsA);
+		saveConfig(
+			makeBaseConfig({
+				agentName: "A-old",
+				persona: "old persona",
+				uiPreferences: { b2cPersonaUpdatedAt: 1000 },
+			}),
+		);
+		const cfgA = {
+			baseUrl: "http://127.0.0.1:41971",
+			adapter: "codex" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+			bridgeId: "br-b5-a",
+		};
+		const cfgB = {
+			baseUrl: "http://127.0.0.1:41972",
+			adapter: "codex" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+			bridgeId: "br-b5-b",
+		};
+		saveLocalBridgeConfig(cfgA);
+		setLocalBridgeToken("tok-b5-a", true, getLocalBridgeTargetKey(cfgA));
+
+		// Hold withWebConfigLock while pullAndApplyMasterPersonaSettings runs and enqueues writeback
+		let releaseLock!: () => void;
+		let lockAcquired!: () => void;
+		const lockReady = new Promise<void>((resolve) => {
+			lockAcquired = resolve;
+		});
+		const lockHolder = withWebConfigLock(async () => {
+			lockAcquired();
+			await new Promise<void>((resolve) => {
+				releaseLock = resolve;
+			});
+		});
+		await lockReady;
+
+		const fetchImpl = vi.fn(async () =>
+			new Response(
+				JSON.stringify({
+					protocolVersion: 1,
+					schemaVersion: 1,
+					bridgeId: "br-b5-a",
+					masterEpoch: 1,
+					stateRev: 9,
+					unchanged: false,
+					data: {
+						settings: {
+							personaSync: {
+								agentName: "A-synced-from-master",
+								persona: "A master persona",
+								personaDisabled: false,
+								personaUpdatedAt: 9999,
+							},
+						},
+					},
+					updatedAt: "2026-12-30T00:00:00Z",
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			),
+		);
+
+		const res = await pullAndApplyMasterPersonaSettings({
+			fetchImpl: fetchImpl as unknown as typeof fetch,
+		});
+		expect(res.applied).toBe(true);
+
+		// Switch active bridge, token, and WebFS to B BEFORE releasing withWebConfigLock
+		saveLocalBridgeConfig(cfgB);
+		setLocalBridgeToken("tok-b5-b", true, getLocalBridgeTargetKey(cfgB));
+		setLocalBridgeWebFs(fsB);
+
+		releaseLock();
+		await lockHolder;
+		await new Promise((r) => setTimeout(r, 40));
+
+		const bConfigText = await fsB.readText(
+			`${WEB_ADK_OPFS_DIR}/naia-settings/config.json`,
+		);
+		expect(JSON.parse(bConfigText ?? "{}").agentName).toBe("B");
+		setLocalBridgeWebFs(null);
 	});
 });
 
