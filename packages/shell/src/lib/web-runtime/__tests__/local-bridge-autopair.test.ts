@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	getLocalBridgeTargetKey,
+	getLocalBridgeToken,
 	LOCAL_BRIDGE_TOKEN_KEY,
+	LOCAL_BRIDGE_TOKEN_TARGET_KEY,
 	loadLocalBridgeConfig,
+	pairLocalBridge,
 	resetLocalBridgeRelayTransport,
 	saveLocalBridgeConfig,
+	setLocalBridgeToken,
 } from "../local-bridge-client";
 import {
 	bootstrapLocalBridgeHashDiscovery,
@@ -555,6 +560,55 @@ describe("runPendingLocalBridgeAutoPair adapter fallback", () => {
 		} finally {
 			resetLocalBridgeRelayTransport();
 			globalThis.WebSocket = originalWebSocket;
+		}
+	});
+
+	it("R15 fix1 B1: refuses persistent token write and fails pairLocalBridge when sessionStorage removal fails", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		const baseUrl = "http://127.0.0.1:44621";
+		const targetKey = getLocalBridgeTargetKey({
+			baseUrl,
+			transportMode: "http",
+		});
+
+		// Seed an obsolete credential in sessionStorage
+		sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok_old_session");
+		sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY, targetKey);
+
+		const origRemoveItem = Storage.prototype.removeItem;
+		const removeSpy = vi
+			.spyOn(Storage.prototype, "removeItem")
+			.mockImplementation(function (this: Storage, key: string) {
+				if (this === sessionStorage) {
+					throw new DOMException("SecurityError", "SecurityError");
+				}
+				return origRemoveItem.call(this, key);
+			});
+
+		try {
+			// Direct setLocalBridgeToken(..., true, ...) must fail without writing to localStorage
+			const stored = setLocalBridgeToken("tok_new_persistent", true, targetKey);
+			expect(stored).toBe(false);
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+			expect(getLocalBridgeToken(targetKey)).toBe("tok_old_session");
+
+			// End-to-end pairLocalBridge with persistToken: true must also fail without writing to localStorage
+			const fetchImpl = vi.fn(async () =>
+				jsonResponse({
+					token: "tok_new_persistent",
+					tokenId: "tid-r15-fix1-b1",
+					expiresAt: Date.now() + 60_000,
+				}),
+			);
+			const pairRes = await pairLocalBridge(baseUrl, "123456", {
+				persistToken: true,
+				fetchImpl: fetchImpl as unknown as typeof fetch,
+			});
+			expect(pairRes.ok).toBe(false);
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+		} finally {
+			removeSpy.mockRestore();
 		}
 	});
 });

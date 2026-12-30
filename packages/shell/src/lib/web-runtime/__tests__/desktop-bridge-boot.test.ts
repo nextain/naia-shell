@@ -15,6 +15,7 @@ import {
 	LOCAL_BRIDGE_TOKEN_KEY,
 	LOCAL_BRIDGE_TOKEN_TARGET_KEY,
 	loadLocalBridgeConfig,
+	pairLocalBridge,
 	saveLocalBridgeConfig,
 	setLocalBridgeToken,
 } from "../local-bridge-client";
@@ -1009,8 +1010,29 @@ describe("desktop-bridge-boot (#11 zero-setup auto-master boot)", () => {
 		// 1. Real initial boot succeeds while signed out
 		const res1 = await ensureDesktopBridgeAutoMasterBoot(bootDeps);
 		expect(res1.status).toBe("started_unbound");
+		const initialTargetKey = getLocalBridgeTargetKey({
+			baseUrl: "http://127.0.0.1:44614",
+			transportMode: "http",
+			bridgeId: "br_r15_b4",
+		});
+		const replacementTargetKey = getLocalBridgeTargetKey({
+			baseUrl: "http://127.0.0.1:44614",
+			transportMode: "http",
+			bridgeId: "br_r15_b4_replace",
+		});
 
-		// 2. Failed replacement write (target-key write throws) removes prior credential & fires tokenClearedListeners
+		// 2. Failed replacement pairing via pairLocalBridge (target-key write throws) removes prior credential & fires tokenClearedListeners
+		const replacementFetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+			expect(String(input)).toBe("http://127.0.0.1:44614/v1/pair/exchange");
+			return new Response(
+				JSON.stringify({
+					token: "tok_r15_b4_replacement",
+					tokenId: "tid-b4-replace",
+					expiresAt: Date.now() + 60_000,
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		});
 		const origSetItem = Storage.prototype.setItem;
 		const setItemSpy = vi
 			.spyOn(Storage.prototype, "setItem")
@@ -1021,12 +1043,19 @@ describe("desktop-bridge-boot (#11 zero-setup auto-master boot)", () => {
 				return origSetItem.call(this, key, value);
 			});
 		try {
-			const stored = setLocalBridgeToken(
-				"tok_r15_b4_replacement",
-				true,
-				"http|http://127.0.0.1:44614",
+			const pairRes = await pairLocalBridge(
+				"http://127.0.0.1:44614",
+				"999888",
+				{
+					persistToken: true,
+					transportMode: "http",
+					bridgeId: "br_r15_b4_replace",
+					fetchImpl: replacementFetchImpl as unknown as typeof fetch,
+				},
 			);
-			expect(stored).toBe(false);
+			expect(pairRes.ok).toBe(false);
+			expect(getLocalBridgeToken(initialTargetKey)).toBeNull();
+			expect(getLocalBridgeToken(replacementTargetKey)).toBeNull();
 		} finally {
 			setItemSpy.mockRestore();
 		}

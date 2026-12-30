@@ -1114,32 +1114,31 @@ export function setLocalBridgeToken(
 	}
 	const trimmedToken = token.trim();
 	const dest = persistToken ? local : session;
+	const other = persistToken ? session : local;
 	if (!trimmedToken || dest.error || !dest.storage) {
 		notifyClearedIfNeeded();
 		return false;
 	}
-	if (!persistToken) {
-		if (local.error) {
-			notifyClearedIfNeeded();
-			return false;
-		}
-		if (local.storage) {
-			try {
-				const leftoverTok = local.storage.getItem(LOCAL_BRIDGE_TOKEN_KEY);
-				const leftoverTarget = local.storage.getItem(
-					LOCAL_BRIDGE_TOKEN_TARGET_KEY,
-				);
-				if (
-					(leftoverTok !== null && leftoverTok.trim().length > 0) ||
-					(leftoverTarget !== null && leftoverTarget.trim().length > 0)
-				) {
-					notifyClearedIfNeeded();
-					return false;
-				}
-			} catch {
+	if (other.error) {
+		notifyClearedIfNeeded();
+		return false;
+	}
+	if (other.storage) {
+		try {
+			const leftoverTok = other.storage.getItem(LOCAL_BRIDGE_TOKEN_KEY);
+			const leftoverTarget = other.storage.getItem(
+				LOCAL_BRIDGE_TOKEN_TARGET_KEY,
+			);
+			if (
+				(leftoverTok !== null && leftoverTok.trim().length > 0) ||
+				(leftoverTarget !== null && leftoverTarget.trim().length > 0)
+			) {
 				notifyClearedIfNeeded();
 				return false;
 			}
+		} catch {
+			notifyClearedIfNeeded();
+			return false;
 		}
 	}
 	const normalizedTarget = targetKey?.trim() || undefined;

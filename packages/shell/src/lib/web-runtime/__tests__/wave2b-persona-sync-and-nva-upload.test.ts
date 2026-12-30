@@ -1083,12 +1083,120 @@ describe("Wave 2B: Settings asset upload approval bypass & relay >16MB OPFS fall
 		}
 	});
 
-	it("R15 B7: switching active WebFS while pullAndApplyMasterPersonaSettings is in flight aborts saveConfig and writeback even with unchanged bridge credential", async () => {
+	it("R15 B7: switching active WebFS from Bridge WebFS to real OPFS while pullAndApplyMasterPersonaSettings is in flight aborts saveConfig and writeback even with unchanged bridge credential", async () => {
 		const webFsMod = await import("../web-fs");
 		setWebAssetsModeForTests(true);
-		const fsA = createMemoryWebFs();
-		const fsB = createMemoryWebFs();
+		webFsMod.setWebFsForTests(null);
+
+		const opfsFiles = new Map<string, Uint8Array>();
+		const opfsDirs = new Set<string>([""]);
+		const ensureOpfsDirAncestors = (fullPath: string) => {
+			const parts = fullPath.split("/").filter(Boolean);
+			let acc = "";
+			for (const p of parts) {
+				acc = acc ? `${acc}/${p}` : p;
+				opfsDirs.add(acc);
+			}
+		};
+		const makeDirHandle = (prefix: string): FileSystemDirectoryHandle =>
+			({
+				kind: "directory",
+				name: prefix,
+				async getDirectoryHandle(name: string, opts?: { create?: boolean }) {
+					const fullPath = prefix ? `${prefix}/${name}` : name;
+					if (opts?.create) {
+						ensureOpfsDirAncestors(fullPath);
+						return makeDirHandle(fullPath);
+					}
+					if (!opfsDirs.has(fullPath)) {
+						throw new DOMException("Not found", "NotFoundError");
+					}
+					return makeDirHandle(fullPath);
+				},
+				async getFileHandle(name: string, opts?: { create?: boolean }) {
+					const fullPath = prefix ? `${prefix}/${name}` : name;
+					if (!opts?.create && !opfsFiles.has(fullPath)) {
+						throw new DOMException("Not found", "NotFoundError");
+					}
+					return {
+						kind: "file",
+						name,
+						async getFile() {
+							const b = opfsFiles.get(fullPath) ?? new Uint8Array();
+							const copy = new ArrayBuffer(b.byteLength);
+							new Uint8Array(copy).set(b);
+							return new File([copy], name);
+						},
+						async createWritable() {
+							const chunks: Uint8Array[] = [];
+							return {
+								async write(data: BufferSource | Blob | string) {
+									if (data instanceof Uint8Array) {
+										chunks.push(new Uint8Array(data));
+									} else if (ArrayBuffer.isView(data)) {
+										chunks.push(
+											new Uint8Array(
+												data.buffer,
+												data.byteOffset,
+												data.byteLength,
+											),
+										);
+									} else if (data instanceof ArrayBuffer) {
+										chunks.push(new Uint8Array(data));
+									} else if (data instanceof Blob) {
+										chunks.push(new Uint8Array(await data.arrayBuffer()));
+									} else if (typeof data === "string") {
+										chunks.push(new TextEncoder().encode(data));
+									}
+								},
+								async close() {
+									const total = chunks.reduce((s, c) => s + c.byteLength, 0);
+									const merged = new Uint8Array(total);
+									let offset = 0;
+									for (const c of chunks) {
+										merged.set(c, offset);
+										offset += c.byteLength;
+									}
+									opfsFiles.set(fullPath, merged);
+								},
+								async abort() {},
+							};
+						},
+					} as unknown as FileSystemFileHandle;
+				},
+				async removeEntry(name: string) {
+					const fullPath = prefix ? `${prefix}/${name}` : name;
+					if (!opfsFiles.has(fullPath)) {
+						throw new DOMException("Not found", "NotFoundError");
+					}
+					opfsFiles.delete(fullPath);
+				},
+				async *entries() {
+					const dirPrefix = prefix ? `${prefix}/` : "";
+					const seen = new Set<string>();
+					for (const key of opfsFiles.keys()) {
+						if (!key.startsWith(dirPrefix)) continue;
+						const rest = key.slice(dirPrefix.length);
+						const slash = rest.indexOf("/");
+						const name = slash >= 0 ? rest.slice(0, slash) : rest;
+						if (!name || seen.has(name)) continue;
+						seen.add(name);
+						yield [name, { kind: slash >= 0 ? "directory" : "file", name }];
+					}
+				},
+			}) as unknown as FileSystemDirectoryHandle;
+
+		const origStorage = navigator.storage;
+		Object.defineProperty(navigator, "storage", {
+			configurable: true,
+			value: {
+				getDirectory: async () => makeDirHandle(""),
+			},
+		});
+
+		const bridgeFs = createMemoryWebFs();
 		try {
+			localStorage.setItem("naia-adk-path", WEB_ADK_PATH);
 			const bridgeCfg = {
 				baseUrl: "http://127.0.0.1:41977",
 				adapter: "agy" as const,
@@ -1108,8 +1216,11 @@ describe("Wave 2B: Settings asset upload approval bypass & relay >16MB OPFS fall
 				agentName: "Initial-Bridge-Name",
 			} as AppConfig);
 
-			// Start pull on Bridge WebFS fsA
-			webFsMod.setLocalBridgeWebFs(fsA);
+			// Start pull on Bridge WebFS
+			webFsMod.setLocalBridgeWebFs(bridgeFs);
+			expect(webFsMod.isLocalBridgeWebFsActive()).toBe(true);
+			expect(webFsMod.getWebFs()).toBe(bridgeFs);
+
 			let resolvePull!: (res: Response) => void;
 			const pullStarted = new Promise<void>((resolve) => {
 				const fetchImpl = vi.fn(async () => {
@@ -1129,13 +1240,23 @@ describe("Wave 2B: Settings asset upload approval bypass & relay >16MB OPFS fall
 			});
 			await pullStarted;
 
-			// Switch active WebFS to OPFS fsB while bridge credential stays unchanged, and save OPFS config
-			webFsMod.setLocalBridgeWebFs(fsB);
+			// Switch active WebFS to real OPFS backend while bridge credential stays unchanged
+			webFsMod.setLocalBridgeWebFs(null);
+			expect(webFsMod.isLocalBridgeWebFsActive()).toBe(false);
+			expect(webFsMod.getWebFs()).toBe(webFsMod.getOpfsWebFs());
+			expect(webFsMod.getWebFs()).not.toBe(bridgeFs);
+
 			saveConfig({
 				provider: "nextain",
 				model: "gpt-6.1-terra",
 				agentName: "OPFS-Live",
 			} as AppConfig);
+			await webFsMod
+				.getOpfsWebFs()
+				.writeBytes(
+					`${WEB_ADK_OPFS_DIR}/naia-settings/config.json`,
+					new TextEncoder().encode(JSON.stringify({ agentName: "OPFS-Live" })),
+				);
 
 			// Deliver delayed pull response with stale Bridge persona
 			resolvePull(
@@ -1164,7 +1285,15 @@ describe("Wave 2B: Settings asset upload approval bypass & relay >16MB OPFS fall
 			const result = await pullPromise;
 			expect(result).toEqual({ applied: false, config: null });
 			expect(loadConfig()?.agentName).toBe("OPFS-Live");
+			const opfsConfigText = await webFsMod
+				.getOpfsWebFs()
+				.readText(`${WEB_ADK_OPFS_DIR}/naia-settings/config.json`);
+			expect(JSON.parse(opfsConfigText ?? "{}").agentName).toBe("OPFS-Live");
 		} finally {
+			Object.defineProperty(navigator, "storage", {
+				configurable: true,
+				value: origStorage,
+			});
 			webFsMod.setLocalBridgeWebFs(null);
 			setWebAssetsModeForTests(null);
 			delete (globalThis as { __r15B7Fetch?: typeof fetch }).__r15B7Fetch;
