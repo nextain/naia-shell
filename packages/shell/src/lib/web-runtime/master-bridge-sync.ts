@@ -722,6 +722,7 @@ export class MasterBridgeSyncClient {
 	}
 
 	private getSharedCanonicalGeneration(): number {
+		this.getCanonicalBridgeId();
 		return this.getSharedAliasEntry()?.generation ?? 0;
 	}
 
@@ -736,14 +737,22 @@ export class MasterBridgeSyncClient {
 						persisted &&
 						(!isTargetScoped || !isPlaceholderMasterBridgeId(persisted))
 					) {
+						const changed = shared.bridgeId !== persisted;
 						shared.bridgeId = persisted;
 						shared.persistedSnapshot = persisted;
 						this.cacheBridgeId = persisted;
+						if (changed) {
+							shared.generation += 1;
+						}
 					} else if (persisted === null) {
+						const changed = shared.bridgeId !== this.cacheAliasKey;
 						shared.hasCommitted = false;
 						shared.persistedSnapshot = null;
 						shared.bridgeId = this.cacheAliasKey;
 						this.cacheBridgeId = this.cacheAliasKey;
+						if (changed) {
+							shared.generation += 1;
+						}
 					}
 				} else if (
 					shared.bridgeId &&

@@ -3010,4 +3010,116 @@ describe("MasterBridgeSyncClient", () => {
 		expect(clientA.getLastCompatibility()).toBeNull();
 		expect(clientA.getStatus()).not.toBe("version_mismatch");
 	});
+
+	it("R27 r1 Blocker #1: external persisted alias change increments shared generation so in-flight checkCompatibility and pushDomainPatch reject delayed br_A responses", async () => {
+		localStorage.clear();
+		const targetKey = "http|http://127.0.0.1:49272";
+		const targetAlias = `target:${targetKey}`;
+		const externalCache = new MasterStateLocalCache();
+
+		let resolveMetaA: ((res: MasterBridgeRpcResponse) => void) | null = null;
+		let resolvePatchA: ((res: MasterBridgeRpcResponse) => void) | null = null;
+		const client = new MasterBridgeSyncClient({
+			transport: {
+				targetKey,
+				async request(req): Promise<MasterBridgeRpcResponse> {
+					if (req.path === "/v1/master-state/meta") {
+						return new Promise<MasterBridgeRpcResponse>((resolve) => {
+							resolveMetaA = resolve;
+						});
+					}
+					if (req.path === "/v1/master-state/patch") {
+						return new Promise<MasterBridgeRpcResponse>((resolve) => {
+							resolvePatchA = resolve;
+						});
+					}
+					return {
+						status: 200,
+						body: {
+							protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+							schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+							bridgeId: "br_A",
+							masterEpoch: 1,
+							stateRev: 5,
+							unchanged: false,
+							data: { settings: { bridgeAdapter: "claude" } },
+							updatedAt: "2026-12-30T10:00:00Z",
+						},
+					};
+				},
+			},
+			bridgeId: "default",
+			deviceId: "dev-r27-r1-b1",
+		});
+
+		// Prime client on br_A
+		await client.pullSnapshot(["settings"]);
+		expect(client.getCanonicalBridgeId()).toBe("br_A");
+		expect(externalCache.readCanonicalBridgeId(targetAlias)).toBe("br_A");
+
+		// Seed br_B cache so we can verify it remains completely untouched
+		externalCache.write({
+			bridgeId: "br_B",
+			masterEpoch: 2,
+			stateRev: 1,
+			domains: { settings: { bridgeAdapter: "codex" } },
+			updatedAt: "2026-12-30T10:05:00Z",
+			cachedAt: "2026-12-30T10:05:00Z",
+		});
+
+		// Start BOTH checkCompatibility() and pushDomainPatch() against br_A
+		const metaPromise = client.checkCompatibility();
+		const patchPromise = client.pushDomainPatch("settings", {
+			bridgeAdapter: "agy",
+		});
+		await vi.waitFor(() => {
+			expect(resolveMetaA).not.toBeNull();
+			expect(resolvePatchA).not.toBeNull();
+		});
+
+		// External tab / direct MasterStateLocalCache write switches persisted alias to br_B
+		new MasterStateLocalCache().writeCanonicalBridgeId(targetAlias, "br_B");
+
+		// Release delayed br_A compatibility and patch responses
+		resolveMetaA!({
+			status: 200,
+			body: {
+				protocolVersion: 999,
+				schemaVersion: 999,
+				bridgeId: "br_A",
+				role: "master",
+				masterEpoch: 1,
+				stateRev: 5,
+				domains: {},
+				updatedAt: "2026-12-30T10:00:00Z",
+			},
+		});
+		resolvePatchA!({
+			status: 200,
+			body: {
+				ok: true,
+				stateRev: 6,
+				domainRev: 6,
+				masterEpoch: 1,
+				domain: "settings",
+				updatedAt: "2026-12-30T10:06:00Z",
+			},
+		});
+
+		const [, patchRes] = await Promise.all([metaPromise, patchPromise]);
+
+		// Both must detect the external generation advance and reject delayed br_A state
+		expect(patchRes.ok).toBe(false);
+		expect(patchRes.errorCode).toBe("stale_master_epoch");
+		expect(externalCache.readCanonicalBridgeId(targetAlias)).toBe("br_B");
+		expect(client.getCanonicalBridgeId()).toBe("br_B");
+		expect(client.getLastCompatibility()).toBeNull();
+		expect(client.getStatus()).not.toBe("version_mismatch");
+		expect(externalCache.read("br_B")).toMatchObject({
+			bridgeId: "br_B",
+			masterEpoch: 2,
+			stateRev: 1,
+			domains: { settings: { bridgeAdapter: "codex" } },
+		});
+	});
 });

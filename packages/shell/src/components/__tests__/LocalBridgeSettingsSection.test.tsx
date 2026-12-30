@@ -10406,7 +10406,11 @@ describe("LocalBridgeSettingsSection", () => {
 				await waitFor(() => {
 					expect(onBridgeDeactivated).toHaveBeenCalledTimes(1);
 				});
-				expect(loadLocalBridgeConfig().persistToken).toBe(false);
+				// R27 B4 / r1 Blocker #2: saveLocalBridgeConfig fails fast with zero
+				// mutations when sessionStorage throws SecurityError, while opt-out
+				// still fails closed by invalidating the session and purging the token.
+				expect(loadLocalBridgeConfig().persistToken).toBe(true);
+				expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
 				const enableToggle = screen.getByTestId(
 					"local-bridge-enable-toggle",
 				) as HTMLInputElement;

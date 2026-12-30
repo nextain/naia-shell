@@ -1736,6 +1736,81 @@ describe("reconnectPersistedLocalBridgeOnBoot", () => {
 		expect(loadLocalBridgeConfig().baseUrl).toBe("http://127.0.0.1:3940");
 	});
 
+	it("R27 r1 Blocker #2: same-target saveLocalBridgeConfig fails fast with zero mutations on token read or sessionStorage access error", () => {
+		const cfgA = {
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+		expect(saveLocalBridgeConfig(cfgA)).toBe(true);
+
+		const origGetItem = Storage.prototype.getItem;
+		const setSpy = vi.spyOn(Storage.prototype, "setItem");
+		const removeSpy = vi.spyOn(Storage.prototype, "removeItem");
+
+		// (a) Same-target save with LOCAL_BRIDGE_TOKEN_KEY getItem error
+		const getSpy = vi
+			.spyOn(Storage.prototype, "getItem")
+			.mockImplementation(function (this: Storage, key: string) {
+				if (this === localStorage && key === LOCAL_BRIDGE_TOKEN_KEY) {
+					throw new DOMException("SecurityError", "SecurityError");
+				}
+				return origGetItem.call(this, key);
+			});
+
+		const savedTokenErr = saveLocalBridgeConfig({
+			...cfgA,
+			adapter: "codex",
+		});
+		getSpy.mockRestore();
+
+		expect(savedTokenErr).toBe(false);
+		expect(setSpy).toHaveBeenCalledTimes(0);
+		expect(removeSpy).toHaveBeenCalledTimes(0);
+		expect(loadLocalBridgeConfig()).toMatchObject({
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy",
+		});
+
+		// (b) Same-target save with sessionStorage getter throwing SecurityError
+		const origSessionDescriptor = Object.getOwnPropertyDescriptor(
+			globalThis,
+			"sessionStorage",
+		);
+		Object.defineProperty(globalThis, "sessionStorage", {
+			configurable: true,
+			get() {
+				throw new DOMException("SecurityError", "SecurityError");
+			},
+		});
+		let savedSessionErr = true;
+		try {
+			savedSessionErr = saveLocalBridgeConfig({
+				...cfgA,
+				adapter: "codex",
+			});
+		} finally {
+			if (origSessionDescriptor) {
+				Object.defineProperty(
+					globalThis,
+					"sessionStorage",
+					origSessionDescriptor,
+				);
+			}
+		}
+
+		expect(savedSessionErr).toBe(false);
+		expect(setSpy).toHaveBeenCalledTimes(0);
+		expect(removeSpy).toHaveBeenCalledTimes(0);
+		setSpy.mockRestore();
+		removeSpy.mockRestore();
+		expect(loadLocalBridgeConfig()).toMatchObject({
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy",
+		});
+	});
+
 	it("R27 Neon NB1: Relay -> HTTP pairLocalBridge closes open cachedRelayTransport only after commit succeeds", async () => {
 		const origWebSocket = globalThis.WebSocket;
 		const sockets: Array<{ readyState: number; close: ReturnType<typeof vi.fn> }> = [];

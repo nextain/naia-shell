@@ -906,40 +906,40 @@ export function saveLocalBridgeConfig(config: LocalBridgeConfig): boolean {
 	if (!prevConfigRead.ok) {
 		return false;
 	}
+	const session = getStorageSafe("session");
+	if (session.error) {
+		return false;
+	}
+	const prevLocalTokRead = tryReadRawStorageKey(
+		local.storage,
+		LOCAL_BRIDGE_TOKEN_KEY,
+	);
+	const prevLocalTgtRead = tryReadRawStorageKey(
+		local.storage,
+		LOCAL_BRIDGE_TOKEN_TARGET_KEY,
+	);
+	const prevSessionTokRead = tryReadRawStorageKey(
+		session.storage,
+		LOCAL_BRIDGE_TOKEN_KEY,
+	);
+	const prevSessionTgtRead = tryReadRawStorageKey(
+		session.storage,
+		LOCAL_BRIDGE_TOKEN_TARGET_KEY,
+	);
+	if (
+		!prevLocalTokRead.ok ||
+		!prevLocalTgtRead.ok ||
+		!prevSessionTokRead.ok ||
+		!prevSessionTgtRead.ok
+	) {
+		return false;
+	}
 	const prevRawConfig = prevConfigRead.value;
 	const prevTargetKey = getLocalBridgeTargetKey(loadLocalBridgeConfig());
 	const nextTargetKey = getLocalBridgeTargetKey(sanitized);
 
 	let legacyStorage: Storage | null = null;
 	if (prevTargetKey !== nextTargetKey) {
-		const session = getStorageSafe("session");
-		if (session.error) {
-			return false;
-		}
-		const prevLocalTokRead = tryReadRawStorageKey(
-			local.storage,
-			LOCAL_BRIDGE_TOKEN_KEY,
-		);
-		const prevLocalTgtRead = tryReadRawStorageKey(
-			local.storage,
-			LOCAL_BRIDGE_TOKEN_TARGET_KEY,
-		);
-		const prevSessionTokRead = tryReadRawStorageKey(
-			session.storage,
-			LOCAL_BRIDGE_TOKEN_KEY,
-		);
-		const prevSessionTgtRead = tryReadRawStorageKey(
-			session.storage,
-			LOCAL_BRIDGE_TOKEN_TARGET_KEY,
-		);
-		if (
-			!prevLocalTokRead.ok ||
-			!prevLocalTgtRead.ok ||
-			!prevSessionTokRead.ok ||
-			!prevSessionTgtRead.ok
-		) {
-			return false;
-		}
 		let prevPersistTokenAllowed = true;
 		if (prevRawConfig) {
 			try {
