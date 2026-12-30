@@ -653,7 +653,77 @@ describe("Wave 2B: Master Bridge Persona Sync", () => {
 				"A-synced-from-master",
 			);
 
-			// 2. Race test (switch to Workspace B while locked):
+			// 2. Abort-only control (same workspace, NO bridge/token/WebFS switch):
+			//    proves the signal.aborted guard itself blocks writeback independently of switch guards.
+			localStorage.clear();
+			sessionStorage.clear();
+			localStorage.setItem("naia-adk-path", WEB_ADK_PATH);
+
+			const fsAAbortOnly = createMemoryWebFs();
+			await fsAAbortOnly.writeBytes(
+				`${WEB_ADK_OPFS_DIR}/naia-settings/config.json`,
+				new TextEncoder().encode(JSON.stringify({ agentName: "A-old" })),
+			);
+			setLocalBridgeWebFs(fsAAbortOnly);
+			saveConfig(
+				makeBaseConfig({
+					agentName: "A-old",
+					persona: "old persona",
+					uiPreferences: { b2cPersonaUpdatedAt: 1000 },
+				}),
+			);
+			const cfgAAbortOnly = {
+				baseUrl: "http://127.0.0.1:41971",
+				adapter: "codex" as const,
+				persistToken: true,
+				transportMode: "http" as const,
+				bridgeId: "br-b5-a-abort-only",
+			};
+			saveLocalBridgeConfig(cfgAAbortOnly);
+			setLocalBridgeToken(
+				"tok-b5-a-abort-only",
+				true,
+				getLocalBridgeTargetKey(cfgAAbortOnly),
+			);
+
+			let releaseAbortOnlyLock!: () => void;
+			let abortOnlyLockAcquired!: () => void;
+			const abortOnlyLockReady = new Promise<void>((resolve) => {
+				abortOnlyLockAcquired = resolve;
+			});
+			const abortOnlyLockHolder = withWebConfigLock(async () => {
+				abortOnlyLockAcquired();
+				await new Promise<void>((resolve) => {
+					releaseAbortOnlyLock = resolve;
+				});
+			});
+			await abortOnlyLockReady;
+
+			const abortOnly = new AbortController();
+			const abortOnlyRes = await pullAndApplyMasterPersonaSettings({
+				fetchImpl: makeMasterSnapshotFetch(
+					"br-b5-a-abort-only",
+					10,
+				) as unknown as typeof fetch,
+				signal: abortOnly.signal,
+			});
+			expect(abortOnlyRes.applied).toBe(true);
+
+			// Ensure writeback is queued on the held Web Lock, then abort WITHOUT switching bridge/token/WebFS
+			await new Promise((r) => setTimeout(r, 20));
+			abortOnly.abort();
+
+			releaseAbortOnlyLock();
+			await abortOnlyLockHolder;
+			await withWebConfigLock(async () => {});
+			await new Promise((r) => setTimeout(r, 20));
+
+			const fsAAbortOnlyText = await fsAAbortOnly.readText(
+				`${WEB_ADK_OPFS_DIR}/naia-settings/config.json`,
+			);
+			expect(JSON.parse(fsAAbortOnlyText ?? "{}").agentName).toBe("A-old");
+
+			// 3. Race test (abort + switch to Workspace B while locked):
 			//    abort & switch active bridge config, token, and WebFS to fsB before lock release.
 			localStorage.clear();
 			sessionStorage.clear();
@@ -708,18 +778,21 @@ describe("Wave 2B: Master Bridge Persona Sync", () => {
 			});
 			await raceLockReady;
 
+			const raceAc = new AbortController();
 			const raceRes = await pullAndApplyMasterPersonaSettings({
 				fetchImpl: makeMasterSnapshotFetch(
 					"br-b5-a",
-					10,
+					11,
 				) as unknown as typeof fetch,
+				signal: raceAc.signal,
 			});
 			expect(raceRes.applied).toBe(true);
 
-			// Ensure A's writeback is queued on the held Web Lock before switching
+			// Ensure A's writeback is queued on the held Web Lock before aborting & switching
 			await new Promise((r) => setTimeout(r, 20));
 
-			// Switch active bridge config, token, and WebFS to B BEFORE releasing the Web Lock
+			// Abort A's pending writeback AND switch active bridge config, token, and WebFS to B BEFORE releasing the Web Lock
+			raceAc.abort();
 			saveLocalBridgeConfig(cfgB);
 			setLocalBridgeToken("tok-b5-b", true, getLocalBridgeTargetKey(cfgB));
 			setLocalBridgeWebFs(fsB);
