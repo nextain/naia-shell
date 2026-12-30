@@ -21,6 +21,7 @@ describe("speech asset prewarm (kiosk entry screen)", () => {
 		resetSpeechAssetPrewarmForTests();
 		document.documentElement.removeAttribute("data-naia-web");
 		document.documentElement.removeAttribute("data-naia-mobile");
+		vi.restoreAllMocks();
 		vi.unstubAllGlobals();
 	});
 
@@ -41,9 +42,10 @@ describe("speech asset prewarm (kiosk entry screen)", () => {
 		await prewarmWebSpeechAssets("jina");
 		const manifest = parseNvaManifest(manifestText);
 		const urls = canonicalSpeechAssetPaths(manifest).map((path) =>
-			resolveWebNvaAssetUrl("/nva/jina", manifest, path, true, resolveNvaAssetPath),
+			resolveWebNvaAssetUrl("/nva/jina", manifest, path, false, resolveNvaAssetPath),
 		);
 		expect(urls.length).toBeGreaterThan(0);
+		expect(fetched.some((url) => url.endsWith(".stacked.mp4"))).toBe(false);
 		expect(fetched.filter((url) => url.endsWith("manifest.json"))).toHaveLength(1);
 		for (const url of new Set(urls)) {
 			expect(fetched.filter((item) => item === url)).toHaveLength(1);
@@ -51,6 +53,44 @@ describe("speech asset prewarm (kiosk entry screen)", () => {
 		const first = [...new Set(urls)][0]!;
 		expect(await takePrewarmedSpeechAsset(first)).toBeInstanceOf(Blob);
 		expect(await takePrewarmedSpeechAsset(first)).toBeNull();
+	});
+
+	it("fetches stacked MP4 speech assets on Apple Safari/WebKit and hands each blob to the renderer once", async () => {
+		const uaSpy = vi
+			.spyOn(navigator, "userAgent", "get")
+			.mockReturnValue(
+				"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15",
+			);
+		try {
+			const fetched: string[] = [];
+			vi.stubGlobal(
+				"fetch",
+				vi.fn(async (url: string) => {
+					fetched.push(url);
+					return {
+						ok: true,
+						text: async () => manifestText,
+						blob: async () => new Blob([url]),
+					};
+				}),
+			);
+			await prewarmWebSpeechAssets("jina");
+			await prewarmWebSpeechAssets("jina");
+			const manifest = parseNvaManifest(manifestText);
+			const urls = canonicalSpeechAssetPaths(manifest).map((path) =>
+				resolveWebNvaAssetUrl("/nva/jina", manifest, path, true, resolveNvaAssetPath),
+			);
+			expect(urls.length).toBeGreaterThan(0);
+			expect(urls.some((url) => url.endsWith(".stacked.mp4"))).toBe(true);
+			expect(fetched.filter((url) => url.endsWith("manifest.json"))).toHaveLength(1);
+			for (const url of new Set(urls)) {
+				expect(fetched.filter((item) => item === url)).toHaveLength(1);
+				expect(await takePrewarmedSpeechAsset(url)).toBeInstanceOf(Blob);
+				expect(await takePrewarmedSpeechAsset(url)).toBeNull();
+			}
+		} finally {
+			uaSpy.mockRestore();
+		}
 	});
 
 	it("a failed prewarm is a miss, never an error", async () => {

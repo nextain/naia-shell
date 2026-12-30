@@ -122,7 +122,7 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 		await expect(getCameraActions().playAction("wave")).resolves.toBe(true);
 	});
 
-	it("uses manifest stacked_alpha clips on desktop and transitions to error mode when playback fails", async () => {
+	it("uses WebM clips on non-Apple desktop and transitions to error mode when playback fails", async () => {
 		activeManifest = btoa(
 			JSON.stringify({
 				nva_version: "0.2",
@@ -154,10 +154,10 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 			),
 		);
 		expect(mockToLocalBlobUrl).toHaveBeenCalledWith(
-			"D:\\alpha-adk\\naia-settings\\nva-files\\jina\\clips\\body.stacked.mp4",
+			"D:\\alpha-adk\\naia-settings\\nva-files\\jina\\clips\\body.webm",
 		);
 		const videoEl = container.querySelector("video") as HTMLVideoElement;
-		expect(videoEl.dataset.naiaStackedAlpha).toBe("true");
+		expect(videoEl.dataset.naiaStackedAlpha).not.toBe("true");
 		unmount();
 
 		vi.spyOn(HTMLMediaElement.prototype, "play").mockRejectedValue(
@@ -171,9 +171,57 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 				failedContainer.querySelector("[data-video-avatar]"),
 			).toHaveAttribute("data-video-avatar-mode", "error"),
 		);
-		expect(useCascadeAvatarStore.getState().nvaLoadError).toContain(
-			"Unsupported codec",
+		expect(useCascadeAvatarStore.getState().nvaLoadError).toBe(
+			"NVA playback rejected",
 		);
+	});
+
+	it("uses manifest stacked_alpha clips on macOS Apple WebKit", async () => {
+		const uaSpy = vi
+			.spyOn(navigator, "userAgent", "get")
+			.mockReturnValue(
+				"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)",
+			);
+		try {
+			activeManifest = btoa(
+				JSON.stringify({
+					nva_version: "0.2",
+					canvas: { width: 720, height: 1280 },
+					animations: {
+						idle: { clip: "clips/body.webm", loop: true, can_talk: false },
+					},
+					vrm_slots: {
+						profile: {
+							generation_mode: "prebaked_webm_only",
+							default_locale: "ko-KR",
+						},
+						visemes: { aiueo: { clip: "clips/viseme-aiueo.webm" } },
+						speech: {},
+					},
+					stacked_alpha: {
+						layout: "color-top-alpha-bottom",
+						clips: {
+							"clips/body.webm": "clips/body.stacked.mp4",
+						},
+					},
+				}),
+			);
+			const { container } = render(<VideoAvatarCanvas nvaModel="jina" />);
+			await vi.waitFor(() =>
+				expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+					"data-video-avatar-loaded",
+					"true",
+				),
+			);
+			expect(mockInvoke).toHaveBeenCalledWith("read_local_binary", {
+				path: "D:\\alpha-adk\\naia-settings\\nva-files\\jina\\clips\\body.stacked.mp4",
+				allowedBase: "D:\\alpha-adk",
+			});
+			const videoEl = container.querySelector("video") as HTMLVideoElement;
+			expect(videoEl.dataset.naiaStackedAlpha).toBe("true");
+		} finally {
+			uaSpy.mockRestore();
+		}
 	});
 
 	it("shows the Light speech tier badge for speech_tier='light' bundles and hides it for Full bundles", async () => {
