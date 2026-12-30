@@ -650,10 +650,20 @@ export class MasterBridgeSyncClient {
 		const cached = this.cache.read(this.bridgeId);
 		const requestedDomains =
 			domains && domains.length > 0 ? domains : MASTER_STATE_DOMAINS;
+		const allRequestedDomainsCached = (
+			rec: MasterStateCacheRecord | null,
+		): boolean =>
+			rec !== null &&
+			requestedDomains.every((d) =>
+				Object.prototype.hasOwnProperty.call(rec.domains, d),
+			);
 		const query = new URLSearchParams({
 			domains: requestedDomains.join(","),
 		});
-		if (!opts?.forceFull) {
+		if (
+			!opts?.forceFull &&
+			(cached === null || allRequestedDomainsCached(cached))
+		) {
 			query.set("sinceRev", String(cached?.stateRev ?? 0));
 		}
 
@@ -762,7 +772,11 @@ export class MasterBridgeSyncClient {
 		const sameEpochAsCache =
 			baseCached !== null && baseCached.masterEpoch === masterEpoch;
 		if (unchanged) {
-			if (baseCached && sameEpochAsCache) {
+			if (
+				baseCached &&
+				sameEpochAsCache &&
+				allRequestedDomainsCached(baseCached)
+			) {
 				if (!canCommit()) {
 					return {
 						status: "idle",
@@ -836,7 +850,9 @@ export class MasterBridgeSyncClient {
 		}
 
 		const mergedDomains: Partial<Record<MasterStateDomain, unknown>> =
-			sameEpochAsCache ? { ...baseCached!.domains } : {};
+			sameEpochAsCache && baseCached!.stateRev === stateRev
+				? { ...baseCached!.domains }
+				: {};
 		if (isPlainObject(raw.data)) {
 			for (const d of MASTER_STATE_DOMAINS) {
 				if (d in raw.data) {
@@ -1026,12 +1042,17 @@ export class MasterBridgeSyncClient {
 					: cached?.masterEpoch === nextEpoch
 						? cached
 						: null;
+			const canMergePriorDomains =
+				sameEpochCached !== null &&
+				sameEpochCached.masterEpoch === nextEpoch &&
+				sameEpochCached.stateRev === baseRev &&
+				nextRev === baseRev + 1;
 			const nextRecord: MasterStateCacheRecord = {
 				bridgeId: nextBridgeId,
 				masterEpoch: nextEpoch,
 				stateRev: nextRev,
 				domains: {
-					...(sameEpochCached?.domains ?? {}),
+					...(canMergePriorDomains ? sameEpochCached.domains : {}),
 					[domain]: sanitizedPayload,
 				},
 				updatedAt,

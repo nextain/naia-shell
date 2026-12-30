@@ -6,6 +6,7 @@ import {
 	LOCAL_BRIDGE_TOKEN_KEY,
 	LOCAL_BRIDGE_TOKEN_TARGET_KEY,
 	loadLocalBridgeConfig,
+	migrateLocalBridgeTokenStorage,
 	pairLocalBridge,
 	resetLocalBridgeRelayTransport,
 	saveLocalBridgeConfig,
@@ -607,6 +608,62 @@ describe("runPendingLocalBridgeAutoPair adapter fallback", () => {
 			});
 			expect(pairRes.ok).toBe(false);
 			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+		} finally {
+			removeSpy.mockRestore();
+		}
+	});
+
+	it("R16 Neon NB#1: migrateLocalBridgeTokenStorage prioritizes sessionStorage canonical token and restores prior localStorage token on rollback", () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		const sessionTarget = "http|http://127.0.0.1:44701";
+		const localTarget = "http|http://127.0.0.1:44702";
+
+		// (a) Dual storage: sessionStorage active token wins over stale localStorage token on opt-in
+		sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok_session_active");
+		sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY, sessionTarget);
+		localStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok_local_stale");
+		localStorage.setItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY, localTarget);
+
+		expect(migrateLocalBridgeTokenStorage(true)).toBe(true);
+		expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
+			"tok_session_active",
+		);
+		expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)).toBe(
+			sessionTarget,
+		);
+		expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+		expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)).toBeNull();
+
+		// (b) When sessionStorage.removeItem throws on opt-in, returns false and restores tok_local_stale
+		localStorage.clear();
+		sessionStorage.clear();
+		sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok_session_active");
+		sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY, sessionTarget);
+		localStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok_local_stale");
+		localStorage.setItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY, localTarget);
+
+		const origRemoveItem = Storage.prototype.removeItem;
+		const removeSpy = vi
+			.spyOn(Storage.prototype, "removeItem")
+			.mockImplementation(function (this: Storage, key: string) {
+				if (this === sessionStorage) {
+					throw new DOMException("SecurityError", "SecurityError");
+				}
+				return origRemoveItem.call(this, key);
+			});
+
+		try {
+			expect(migrateLocalBridgeTokenStorage(true)).toBe(false);
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
+				"tok_local_stale",
+			);
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)).toBe(
+				localTarget,
+			);
+			expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
+				"tok_session_active",
+			);
 		} finally {
 			removeSpy.mockRestore();
 		}

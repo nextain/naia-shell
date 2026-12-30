@@ -941,6 +941,22 @@ function readTokenEntryFromStorage(
 	return null;
 }
 
+function isLocalBridgeTokenPersistenceAllowed(): boolean {
+	const local = getStorageSafe("local");
+	if (!local.storage) return true;
+	try {
+		const raw = local.storage.getItem(LOCAL_BRIDGE_CONFIG_KEY);
+		if (!raw) return true;
+		const parsed = JSON.parse(raw) as { persistToken?: unknown } | null;
+		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+			return parsed.persistToken !== false;
+		}
+	} catch {
+		// ignore malformed config; default to allowing persistence
+	}
+	return true;
+}
+
 function readStoredLocalBridgeTokenEntry(): {
 	token: string;
 	targetKey: string | null;
@@ -950,6 +966,9 @@ function readStoredLocalBridgeTokenEntry(): {
 	const sessionEntry = readTokenEntryFromStorage(session.storage);
 	if (sessionEntry) {
 		return { ...sessionEntry, storage: "session" };
+	}
+	if (!isLocalBridgeTokenPersistenceAllowed()) {
+		return null;
 	}
 	const local = getStorageSafe("local");
 	const localEntry = readTokenEntryFromStorage(local.storage);
@@ -979,22 +998,39 @@ export function migrateLocalBridgeTokenStorage(persistToken: boolean): boolean {
 	if (dest.error || !dest.storage) return false;
 
 	const destEntry = persistToken ? localEntry : sessionEntry;
-	const otherEntry = persistToken ? sessionEntry : localEntry;
-	const canonical = destEntry ?? otherEntry;
+	const canonical = sessionEntry ?? localEntry;
 	if (!canonical) return false;
+
+	const prevDestEntry = destEntry;
+	const needsDestWrite =
+		!destEntry ||
+		destEntry.token !== canonical.token ||
+		destEntry.targetKey !== canonical.targetKey;
 
 	let wroteDest = false;
 	const rollbackDestIfWritten = () => {
 		if (!wroteDest || !dest.storage) return;
 		try {
-			dest.storage.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
-			dest.storage.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
+			if (prevDestEntry) {
+				dest.storage.setItem(LOCAL_BRIDGE_TOKEN_KEY, prevDestEntry.token);
+				if (prevDestEntry.targetKey) {
+					dest.storage.setItem(
+						LOCAL_BRIDGE_TOKEN_TARGET_KEY,
+						prevDestEntry.targetKey,
+					);
+				} else {
+					dest.storage.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
+				}
+			} else {
+				dest.storage.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
+				dest.storage.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
+			}
 		} catch {
 			// ignore rollback error
 		}
 	};
 
-	if (!destEntry) {
+	if (needsDestWrite) {
 		try {
 			dest.storage.setItem(LOCAL_BRIDGE_TOKEN_KEY, canonical.token);
 			if (canonical.targetKey) {
@@ -1082,7 +1118,11 @@ export function setLocalBridgeToken(
 	persistToken = true,
 	targetKey?: string,
 ): boolean {
-	const hadPreviousToken = readStoredLocalBridgeTokenEntry() !== null;
+	const session = getStorageSafe("session");
+	const local = getStorageSafe("local");
+	const hadPreviousToken =
+		readTokenEntryFromStorage(session.storage) !== null ||
+		readTokenEntryFromStorage(local.storage) !== null;
 	localBridgeTokenGeneration += 1;
 	const notifyClearedIfNeeded = () => {
 		if (!hadPreviousToken) return;
@@ -1094,8 +1134,6 @@ export function setLocalBridgeToken(
 			}
 		}
 	};
-	const session = getStorageSafe("session");
-	const local = getStorageSafe("local");
 	if (session.storage) {
 		try {
 			session.storage.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
@@ -1456,26 +1494,39 @@ export function subscribeLocalBridgeHealth(
 	};
 }
 
+function scrubTokenKeysFromStorage(storage: Storage | null): void {
+	if (!storage) return;
+	for (const key of [LOCAL_BRIDGE_TOKEN_KEY, LOCAL_BRIDGE_TOKEN_TARGET_KEY]) {
+		let removeFailed = false;
+		try {
+			storage.removeItem(key);
+		} catch {
+			removeFailed = true;
+		}
+		let remaining: string | null = null;
+		if (!removeFailed) {
+			try {
+				remaining = storage.getItem(key);
+			} catch {
+				remaining = null;
+			}
+		}
+		if (removeFailed || (remaining !== null && remaining.length > 0)) {
+			try {
+				storage.setItem(key, "");
+			} catch {
+				// ignore fallback scrub failure
+			}
+		}
+	}
+}
+
 export function clearLocalBridgeToken(): void {
 	localBridgeTokenGeneration += 1;
 	resetLocalBridgeRelayTransport();
 	setLastLocalBridgeHealth(null);
-	try {
-		if (typeof sessionStorage !== "undefined") {
-			sessionStorage.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
-			sessionStorage.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
-		}
-	} catch {
-		// ignore
-	}
-	try {
-		if (typeof localStorage !== "undefined") {
-			localStorage.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
-			localStorage.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
-		}
-	} catch {
-		// ignore
-	}
+	scrubTokenKeysFromStorage(getStorageSafe("session").storage);
+	scrubTokenKeysFromStorage(getStorageSafe("local").storage);
 	for (const listener of tokenClearedListeners) {
 		try {
 			listener();

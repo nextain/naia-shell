@@ -133,8 +133,9 @@ function makeMinimalVrmFile(name = "avatar.vrm"): File {
 describe("Wave 2B: Master Bridge Persona Sync", () => {
 	beforeEach(() => {
 		localStorage.clear();
+		sessionStorage.clear();
 		setLocalBridgeWebFs(null);
-		setLocalBridgeToken("tok-wave2b");
+		setLocalBridgeToken("tok-wave2b", false);
 		saveLocalBridgeConfig({
 			baseUrl: "http://127.0.0.1:3940",
 			adapter: "codex",

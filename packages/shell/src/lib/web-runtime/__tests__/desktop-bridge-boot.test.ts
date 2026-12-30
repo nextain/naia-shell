@@ -23,6 +23,11 @@ import {
 	autoStartAndPairDesktopBridge,
 	stopDesktopSidecar,
 } from "../local-bridge-desktop-ipc";
+import {
+	forgetInstalledChatEngineForTests,
+	syncWebChatEngineWithAuth,
+} from "../web-chat-engine-choice";
+import { setLocalBridgeAgent, setWebChatEngine } from "../web-engine-select";
 
 describe("desktop-bridge-boot (#11 zero-setup auto-master boot)", () => {
 	beforeEach(() => {
@@ -1121,5 +1126,181 @@ describe("desktop-bridge-boot (#11 zero-setup auto-master boot)", () => {
 		const resAfterNewToken = await ensureDesktopBridgeAutoMasterBoot(bootDeps);
 		expect(resAfterNewToken.status).toBe("started_unbound");
 		expect(autoStartAndPair).toHaveBeenCalledTimes(1);
+	});
+
+	it("R16 Neon B1: tryReuseExistingToken commits scoped token when httpTargetKey !== startTargetKey without self-aborting", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		resetDesktopBridgeBootStateForTests();
+
+		// Seed config with an unpaired target (3940) and adkPath
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy",
+			persistToken: true,
+			transportMode: "http",
+		});
+		localStorage.setItem("naia-adk-path", "/tmp/adk-r16-b1");
+
+		// Seed a scoped token for the running sidecar's target (44123)
+		const runningBaseUrl = "http://127.0.0.1:44123";
+		const runningTargetKey = getLocalBridgeTargetKey({
+			baseUrl: runningBaseUrl,
+			transportMode: "http",
+		});
+		expect(
+			setLocalBridgeToken("tok_scoped_44123", true, runningTargetKey),
+		).toBe(true);
+		expect(getLocalBridgeTokenTargetKey()).toBe(runningTargetKey);
+
+		const setConfigCalls: Array<Record<string, unknown>> = [];
+		const invokeFn = vi.fn(
+			async (cmd: string, args?: Record<string, unknown>) => {
+				if (cmd === "naia_bridge_get_config") {
+					return {
+						base_url: "http://127.0.0.1:3940",
+						transport_mode: "http",
+						relay_url: null,
+						bridge_id: null,
+						workspace_allow: [],
+						allow_exec: false,
+						allow_browser: false,
+					};
+				}
+				if (cmd === "naia_bridge_sidecar_start") {
+					return {
+						running: true,
+						mode: "embedded",
+						host: "127.0.0.1",
+						port: 44123,
+						pairing_code: null,
+						bridge_id: "br_r16_b1",
+						error: null,
+					};
+				}
+				if (cmd === "naia_bridge_set_config") {
+					setConfigCalls.push(args ?? {});
+					return true;
+				}
+				return null;
+			},
+		);
+
+		const activateEngine = vi.fn();
+		const res = await ensureDesktopBridgeAutoMasterBoot({
+			isDesktopWebCore: () => true,
+			isMasWebCore: () => false,
+			isDesktopBridgeIpcAvailable: () => true,
+			autoStartAndPair: (deps) =>
+				autoStartAndPairDesktopBridge({
+					...deps,
+					invokeFn,
+				}),
+			activateEngine,
+			bindAccount: vi.fn(),
+			getAccountToken: () => null,
+		});
+
+		expect(res.status).toBe("started_unbound");
+		expect(activateEngine).toHaveBeenCalledTimes(1);
+		expect(activateEngine).toHaveBeenCalledWith({ baseUrl: runningBaseUrl });
+		expect(loadLocalBridgeConfig().baseUrl).toBe(runningBaseUrl);
+		expect(setConfigCalls).toHaveLength(1);
+		expect(
+			(setConfigCalls[0]?.config as { base_url?: string } | undefined)?.base_url,
+		).toBe(runningBaseUrl);
+	});
+
+	it("R16 Astra #2: Desktop WebCore preserves live relay session across both ensureDesktopBridgeAutoMasterBoot and syncWebChatEngineWithAuth", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		resetDesktopBridgeBootStateForTests();
+		forgetInstalledChatEngineForTests();
+		setLocalBridgeAgent(null);
+
+		const relayCfg = {
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "relay" as const,
+			relayUrl: "wss://relay.invalid",
+			bridgeId: "pc-b",
+		};
+		saveLocalBridgeConfig(relayCfg);
+		const relayTargetKey = getLocalBridgeTargetKey(relayCfg);
+		expect(setLocalBridgeToken("fixture-relay", true, relayTargetKey)).toBe(
+			true,
+		);
+		setWebChatEngine("local-bridge");
+
+		const win = window as unknown as {
+			__TAURI_INTERNALS__?: { invoke?: (cmd: string, args?: unknown) => unknown };
+		};
+		const prevTauriInternals = win.__TAURI_INTERNALS__;
+		const prevWebSocket = globalThis.WebSocket;
+		const prevFetch = globalThis.fetch;
+
+		const invokedCmds: string[] = [];
+		const invokeSpy = vi.fn(async (cmd: string) => {
+			invokedCmds.push(cmd);
+			return null;
+		});
+		const fetchCalls: string[] = [];
+		const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+			fetchCalls.push(String(input));
+			throw new Error("simulated offline");
+		});
+		class OfflineWebSocket {
+			constructor(_url: string) {
+				throw new Error("simulated relay offline");
+			}
+		}
+
+		win.__TAURI_INTERNALS__ = { invoke: invokeSpy };
+		(globalThis as unknown as { WebSocket: unknown }).WebSocket =
+			OfflineWebSocket;
+		globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+		try {
+			const bootRes = await ensureDesktopBridgeAutoMasterBoot({
+				isDesktopWebCore: () => true,
+				isMasWebCore: () => false,
+				isDesktopBridgeIpcAvailable: () => true,
+				autoStartAndPair: (deps) =>
+					autoStartAndPairDesktopBridge({
+						...deps,
+						invokeFn: invokeSpy,
+						fetchImpl: fetchSpy as unknown as typeof fetch,
+					}),
+				activateEngine: vi.fn(),
+				bindAccount: vi.fn(),
+				getAccountToken: () => null,
+			});
+			expect(bootRes.status).toBe("skipped");
+
+			await syncWebChatEngineWithAuth({
+				canAutoStartDesktopBridge: () => true,
+				probeLocalBridgeHealth: async () => ({ ok: false }),
+				resolveEngine: () => "direct",
+			});
+
+			const afterCfg = loadLocalBridgeConfig();
+			expect(afterCfg.transportMode).toBe("relay");
+			expect(afterCfg.bridgeId).toBe("pc-b");
+			expect(getLocalBridgeToken(relayTargetKey)).toBe("fixture-relay");
+			expect(
+				invokedCmds.filter((c) => c === "naia_bridge_sidecar_start"),
+			).toHaveLength(0);
+			expect(
+				fetchCalls.filter((u) => u.includes("/v1/pair/exchange")),
+			).toHaveLength(0);
+		} finally {
+			win.__TAURI_INTERNALS__ = prevTauriInternals;
+			globalThis.WebSocket = prevWebSocket;
+			globalThis.fetch = prevFetch;
+			forgetInstalledChatEngineForTests();
+			setLocalBridgeAgent(null);
+			setWebChatEngine("direct");
+		}
 	});
 });

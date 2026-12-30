@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as agentBridge from "../agent-bridge";
 import {
+	clearLocalBridgeToken,
 	createLocalBridgeAgent,
 	getLastLocalBridgeHealth,
 	getLocalBridgeTargetKey,
@@ -18,7 +19,7 @@ import {
 import { syncWebChatEngineWithAuth } from "../web-chat-engine-choice";
 import { resetLocalBridgeReconnectForTests } from "../local-bridge-reconnect";
 import { setLocalBridgeWebFs } from "../web-fs";
-import { setLocalBridgeAgent } from "../web-engine-select";
+import { getLocalBridgeAgent, setLocalBridgeAgent } from "../web-engine-select";
 
 function jsonResponse(payload: unknown, status = 200): Response {
 	return new Response(JSON.stringify(payload), {
@@ -575,6 +576,107 @@ describe("reconnectPersistedLocalBridgeOnBoot", () => {
 			expect(getLastLocalBridgeHealth(targetKey)).toBeNull();
 		} finally {
 			off();
+			setItemSpy.mockRestore();
+		}
+	});
+
+	it("R16 Astra #1a: opt-out clearLocalBridgeToken scrubs localStorage when removeItem throws SecurityError", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		const baseUrl = "http://127.0.0.1:44801";
+		const cfg = {
+			baseUrl,
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+		saveLocalBridgeConfig(cfg);
+		const targetKey = getLocalBridgeTargetKey(cfg);
+		expect(setLocalBridgeToken("tok_opt_out_scrub", true, targetKey)).toBe(
+			true,
+		);
+
+		const origRemoveItem = Storage.prototype.removeItem;
+		const removeSpy = vi
+			.spyOn(Storage.prototype, "removeItem")
+			.mockImplementation(function (this: Storage, key: string) {
+				if (this === localStorage && key === LOCAL_BRIDGE_TOKEN_KEY) {
+					throw new DOMException("SecurityError", "SecurityError");
+				}
+				return origRemoveItem.call(this, key);
+			});
+
+		try {
+			saveLocalBridgeConfig({ ...cfg, persistToken: false });
+			expect(migrateLocalBridgeTokenStorage(false)).toBe(false);
+			clearLocalBridgeToken();
+
+			expect(!localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(true);
+			expect(getLocalBridgeToken(targetKey)).toBeNull();
+
+			const fetchMock = vi.fn(async () => jsonResponse({ ok: true }));
+			expect(await reconnect({ fetchImpl: fetchMock as typeof fetch })).toBe(
+				false,
+			);
+			expect(fetchMock).not.toHaveBeenCalled();
+		} finally {
+			removeSpy.mockRestore();
+		}
+	});
+
+	it("R16 Astra #1b: persistToken=false strictly isolates residual localStorage token even when both removeItem and setItem throw", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		const baseUrl = "http://127.0.0.1:44802";
+		const cfg = {
+			baseUrl,
+			adapter: "agy" as const,
+			persistToken: false,
+			transportMode: "http" as const,
+		};
+		saveLocalBridgeConfig(cfg);
+		const targetKey = getLocalBridgeTargetKey(cfg);
+
+		// Simulate residual bytes left behind in localStorage while persistToken === false
+		localStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok_residual_unscrubbable");
+		localStorage.setItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY, targetKey);
+
+		const origRemoveItem = Storage.prototype.removeItem;
+		const origSetItem = Storage.prototype.setItem;
+		const removeSpy = vi
+			.spyOn(Storage.prototype, "removeItem")
+			.mockImplementation(function (this: Storage, key: string) {
+				if (this === localStorage && key === LOCAL_BRIDGE_TOKEN_KEY) {
+					throw new DOMException("SecurityError", "SecurityError");
+				}
+				return origRemoveItem.call(this, key);
+			});
+		const setItemSpy = vi
+			.spyOn(Storage.prototype, "setItem")
+			.mockImplementation(function (this: Storage, key: string, value: string) {
+				if (this === localStorage && key === LOCAL_BRIDGE_TOKEN_KEY) {
+					throw new DOMException("SecurityError", "SecurityError");
+				}
+				return origSetItem.call(this, key, value);
+			});
+
+		try {
+			clearLocalBridgeToken();
+			// Residual bytes still exist in localStorage
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
+				"tok_residual_unscrubbable",
+			);
+			// Yet read isolation refuses to read localStorage when persistToken === false
+			expect(getLocalBridgeToken(targetKey)).toBeNull();
+
+			const fetchMock = vi.fn(async () => jsonResponse({ ok: true }));
+			expect(await reconnect({ fetchImpl: fetchMock as typeof fetch })).toBe(
+				false,
+			);
+			expect(fetchMock).not.toHaveBeenCalled();
+			expect(getLocalBridgeAgent()).toBeNull();
+		} finally {
+			removeSpy.mockRestore();
 			setItemSpy.mockRestore();
 		}
 	});

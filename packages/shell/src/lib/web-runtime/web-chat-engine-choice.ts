@@ -58,6 +58,23 @@ function readExpectedLocalBridgeTargetKeyFast(): string {
 	return `http|${DEFAULT_LOCAL_BRIDGE_BASE_URL}`;
 }
 
+function isLocalBridgeTokenPersistenceAllowedFast(): boolean {
+	try {
+		if (typeof localStorage !== "undefined") {
+			const raw = localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY);
+			if (raw) {
+				const parsed = JSON.parse(raw) as { persistToken?: unknown } | null;
+				if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+					return parsed.persistToken !== false;
+				}
+			}
+		}
+	} catch {
+		// ignore
+	}
+	return true;
+}
+
 function readLocalBridgeTokenFast(): string | null {
 	const expectedTargetKey = readExpectedLocalBridgeTargetKeyFast();
 	try {
@@ -74,6 +91,9 @@ function readLocalBridgeTokenFast(): string | null {
 		}
 	} catch {
 		// ignore
+	}
+	if (!isLocalBridgeTokenPersistenceAllowedFast()) {
+		return null;
 	}
 	try {
 		if (typeof localStorage !== "undefined") {
@@ -270,17 +290,18 @@ async function hydrateStoredLocalBridge(
 						import("./local-bridge-client"),
 						import("./local-bridge-desktop-ipc"),
 					]);
-					const startTargetKey = getLocalBridgeTargetKey(
-						loadLocalBridgeConfig(),
-					);
+					const startCfg = loadLocalBridgeConfig();
+					const startTargetKey = getLocalBridgeTargetKey(startCfg);
 					const startTokenGen = getLocalBridgeTokenGeneration();
 					const result = await autoStartAndPairDesktopBridge({
+						persistToken: startCfg.persistToken,
 						getPersistToken: () => loadLocalBridgeConfig().persistToken,
 						shouldCommit: () =>
 							myEpoch === installEpoch &&
 							getLocalBridgeTokenGeneration() === startTokenGen &&
 							getLocalBridgeTargetKey(loadLocalBridgeConfig()) ===
 								startTargetKey,
+						preserveDifferentLiveSession: true,
 					});
 					if (result.ok) {
 						const committedTargetKey = getLocalBridgeTargetKey({

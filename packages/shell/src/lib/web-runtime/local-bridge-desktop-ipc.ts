@@ -541,9 +541,9 @@ export async function autoStartAndPairDesktopBridge(
 			!deps?.signal?.aborted &&
 			getLocalBridgeTokenGeneration() === reusedTokenGen &&
 			getLocalBridgeToken(httpTargetKey) === existingToken &&
-			(!checkTarget ||
-				getLocalBridgeTargetKey(loadLocalBridgeConfig()) === httpTargetKey) &&
-			(storedTokenTarget === null || !isAborted());
+			(checkTarget
+				? getLocalBridgeTargetKey(loadLocalBridgeConfig()) === httpTargetKey
+				: storedTokenTarget === null || !isAborted());
 		const commitCfg: LocalBridgeConfig = {
 			...loadLocalBridgeConfig(),
 			transportMode: "http",

@@ -1309,4 +1309,119 @@ describe("MasterBridgeSyncClient", () => {
 		expect(offlineResult.stateRev).toBe(5);
 		expect(offlineResult.domains.settings).toEqual({ version: "rev-5" });
 	});
+
+	it("R16 Astra #3: partial-domain pulls never starve uncached domains or tag older domains with newer revisions", async () => {
+		const bridgeId = "br_r16_astra3";
+		const cache = new MasterStateLocalCache();
+		cache.clear(bridgeId);
+
+		// Seed client cache with epoch 1, rev 20, stale apps
+		cache.write({
+			bridgeId,
+			masterEpoch: 1,
+			stateRev: 20,
+			domains: { apps: [{ appId: "old" }] },
+			updatedAt: "2026-12-30T00:00:00Z",
+			cachedAt: "2026-12-30T00:00:00Z",
+		});
+
+		let storeEpoch = 2;
+		let storeRev = 1;
+		const storeDomains: Record<string, unknown> = {
+			settings: {},
+			memory: {},
+			conversations: [],
+			apps: [{ appId: "notes" }],
+		};
+		const requestPaths: string[] = [];
+
+		const transport: MasterBridgeRpcTransport = {
+			request: vi.fn(
+				async (req: MasterBridgeRpcRequest): Promise<MasterBridgeRpcResponse> => {
+					requestPaths.push(req.path);
+					const url = new URL(`http://127.0.0.1${req.path}`);
+					const requested = (url.searchParams.get("domains") ?? "")
+						.split(",")
+						.filter(Boolean);
+					const sinceRevParam = url.searchParams.get("sinceRev");
+					const sinceRev =
+						sinceRevParam !== null ? Number(sinceRevParam) : null;
+					const unchanged = sinceRev !== null && sinceRev >= storeRev;
+					const data: Record<string, unknown> = {};
+					if (!unchanged) {
+						for (const d of requested) {
+							if (d in storeDomains) {
+								data[d] = structuredClone(storeDomains[d]);
+							}
+						}
+					}
+					return {
+						status: 200,
+						body: {
+							protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+							schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+							bridgeId,
+							masterEpoch: storeEpoch,
+							stateRev: storeRev,
+							unchanged,
+							data,
+							updatedAt: `2026-12-30T01:00:0${storeRev}Z`,
+						},
+					};
+				},
+			),
+		};
+
+		const client = new MasterBridgeSyncClient({
+			transport,
+			bridgeId,
+			deviceId: "dev-astra3",
+			cache,
+		});
+
+		// (a) Partial pull of ["settings"] crossing epoch 1 -> 2, rev 1
+		const a = await client.pullSnapshot(["settings"]);
+		expect(a.masterEpoch).toBe(2);
+		expect(a.stateRev).toBe(1);
+		expect(a.fromCache).toBe(false);
+		expect(a.domains.apps).toBeUndefined();
+
+		// Wider pull of all 4 domains must omit sinceRev and fetch apps
+		const b = await client.pullSnapshot();
+		expect(
+			new URL(`http://127.0.0.1${requestPaths[1]}`).searchParams.has("sinceRev"),
+		).toBe(false);
+		expect(b.masterEpoch).toBe(2);
+		expect(b.stateRev).toBe(1);
+		expect(b.fromCache).toBe(false);
+		expect(b.domains.apps).toEqual([{ appId: "notes" }]);
+
+		// Subsequent full pull now has all 4 domains cached -> sends sinceRev=1 -> fromCache: true
+		const c = await client.pullSnapshot();
+		expect(
+			new URL(`http://127.0.0.1${requestPaths[2]}`).searchParams.get("sinceRev"),
+		).toBe("1");
+		expect(c.fromCache).toBe(true);
+		expect(c.domains.apps).toEqual([{ appId: "notes" }]);
+
+		// (b) Advance bridge to epoch 2, rev 2 updating apps -> partial pull ["settings"] must not poison apps with rev 2
+		storeRev = 2;
+		storeDomains.apps = [{ appId: "notes-v2" }];
+
+		const d = await client.pullSnapshot(["settings"]);
+		expect(d.masterEpoch).toBe(2);
+		expect(d.stateRev).toBe(2);
+		expect(d.fromCache).toBe(false);
+		expect(d.domains.apps).toBeUndefined();
+
+		// Now pull ["apps"] -> must omit sinceRev and receive fresh rev-2 apps
+		const e = await client.pullSnapshot(["apps"]);
+		expect(
+			new URL(`http://127.0.0.1${requestPaths[4]}`).searchParams.has("sinceRev"),
+		).toBe(false);
+		expect(e.masterEpoch).toBe(2);
+		expect(e.stateRev).toBe(2);
+		expect(e.fromCache).toBe(false);
+		expect(e.domains.apps).toEqual([{ appId: "notes-v2" }]);
+	});
 });
