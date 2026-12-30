@@ -2336,6 +2336,7 @@ export function LocalBridgeSettingsSection({
 					transportMode: "relay",
 					relayUrl: resolved.relayUrl,
 					bridgeId: resolved.bridgeId,
+					embeddedSidecar: undefined,
 				});
 				if (
 					wasPaired &&

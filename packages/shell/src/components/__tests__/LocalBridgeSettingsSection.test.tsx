@@ -10556,10 +10556,7 @@ describe("LocalBridgeSettingsSection", () => {
 			}
 		});
 
-		it("R22 Fix1: mobile Account Quick Connect rejects loopback/insecure relay URLs with localized message, 0 WS calls, and no invalid relay persistence", async () => {
-			localStorage.clear();
-			sessionStorage.clear();
-			resetLocalBridgeRelayTransport();
+		it("R22 Fix1: mobile Account Quick Connect rejects loopback/insecure relay URLs (ws://localhost and wss://127.0.0.1) with localized message, 0 WS calls, and no invalid relay persistence", async () => {
 			const win = window as unknown as {
 				Capacitor?: { isNativePlatform?: () => boolean };
 			};
@@ -10572,55 +10569,175 @@ describe("LocalBridgeSettingsSection", () => {
 			});
 			(globalThis as unknown as { WebSocket: unknown }).WebSocket = wsCtorSpy;
 
-			const badSnapshot: AccountMasterSnapshot = {
-				accountId: "acct_mobile_1",
-				masterBridgeId: "br_bad_relay",
-				masterEpoch: 3,
-				leaseUntil: Date.now() + 60_000,
-				relayUrl: "ws://localhost:3940",
-				bridges: [
-					{
-						bridgeId: "br_bad_relay",
-						deviceName: "Dev PC",
-						platform: "pc",
-						role: "master",
-						online: true,
-					},
-				],
-			};
+			try {
+				for (const badRelayUrl of [
+					"ws://localhost:3940",
+					"wss://127.0.0.1:3940",
+				]) {
+					cleanup();
+					localStorage.clear();
+					sessionStorage.clear();
+					resetLocalBridgeRelayTransport();
+					wsCtorSpy.mockClear();
 
-			const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
-				const url = String(input);
-				if (url.includes("/v1/account/master-bridge")) {
-					return jsonResponse(badSnapshot);
+					const badSnapshot: AccountMasterSnapshot = {
+						accountId: "acct_mobile_1",
+						masterBridgeId: "br_bad_relay",
+						masterEpoch: 3,
+						leaseUntil: Date.now() + 60_000,
+						relayUrl: badRelayUrl,
+						bridges: [
+							{
+								bridgeId: "br_bad_relay",
+								deviceName: "Dev PC",
+								platform: "pc",
+								role: "master",
+								online: true,
+							},
+						],
+					};
+
+					const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+						const url = String(input);
+						if (url.includes("/v1/account/master-bridge")) {
+							return jsonResponse(badSnapshot);
+						}
+						return jsonResponse({ ok: true });
+					});
+
+					render(
+						<LocalBridgeSettingsSection
+							viewMode="full"
+							accountTokenOverride="acc_mobile_tok"
+							accountApiBaseUrlOverride="https://api.naia.land"
+							fetchImpl={fetchImpl as unknown as typeof fetch}
+						/>,
+					);
+
+					const quickConnectBtn = await screen.findByTestId(
+						"account-bridge-connect-btn",
+					);
+					fireEvent.click(quickConnectBtn);
+
+					await waitFor(() => {
+						expect(
+							screen.getByTestId("local-bridge-pair-status").textContent ?? "",
+						).toContain(t("localBridge.mobileRemoteWssRequired"));
+					});
+
+					expect(wsCtorSpy).not.toHaveBeenCalled();
+					expect(loadLocalBridgeConfig().relayUrl).not.toBe(badRelayUrl);
+					expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
 				}
-				return jsonResponse({ ok: true });
+			} finally {
+				resetLocalBridgeRelayTransport();
+				globalThis.WebSocket = origWebSocket;
+				if (prevCapacitor === undefined) {
+					delete win.Capacitor;
+				} else {
+					win.Capacitor = prevCapacitor;
+				}
+			}
+		});
+
+		it("R22 Fix1 (auto-switch): previously paired mobile bridge blocks onMasterResolved switch to ws://localhost or wss://127.0.0.1 without WS calls or clobbering existing session", async () => {
+			const win = window as unknown as {
+				Capacitor?: { isNativePlatform?: () => boolean };
+			};
+			const prevCapacitor = win.Capacitor;
+			win.Capacitor = { isNativePlatform: () => true };
+
+			const origWebSocket = globalThis.WebSocket;
+			const wsCtorSpy = vi.fn(function MockWebSocket(_url: string) {
+				throw new Error("WebSocket must not be constructed");
 			});
+			(globalThis as unknown as { WebSocket: unknown }).WebSocket = wsCtorSpy;
 
 			try {
-				render(
-					<LocalBridgeSettingsSection
-						viewMode="full"
-						accountTokenOverride="acc_mobile_tok"
-						accountApiBaseUrlOverride="https://api.naia.land"
-						fetchImpl={fetchImpl as unknown as typeof fetch}
-					/>,
-				);
+				for (const badRelayUrl of [
+					"ws://localhost:3940",
+					"wss://127.0.0.1:3940",
+				]) {
+					cleanup();
+					localStorage.clear();
+					sessionStorage.clear();
+					resetLocalBridgeRelayTransport();
+					wsCtorSpy.mockClear();
 
-				const quickConnectBtn = await screen.findByTestId(
-					"account-bridge-connect-btn",
-				);
-				fireEvent.click(quickConnectBtn);
+					saveLocalBridgeConfig({
+						baseUrl: "http://127.0.0.1:3940",
+						adapter: "agy",
+						persistToken: true,
+						transportMode: "relay",
+						relayUrl: "wss://relay.example.test/relay/client",
+						bridgeId: "br_good_1",
+					});
+					setLocalBridgeToken(
+						"tok_good_1",
+						true,
+						"relay|wss://relay.example.test/relay/client|br_good_1",
+					);
 
-				await waitFor(() => {
+					const badSwitchSnapshot: AccountMasterSnapshot = {
+						accountId: "acct_mobile_1",
+						masterBridgeId: "br_bad_switch",
+						masterEpoch: 5,
+						leaseUntil: Date.now() + 60_000,
+						relayUrl: badRelayUrl,
+						bridges: [
+							{
+								bridgeId: "br_bad_switch",
+								deviceName: "Bad PC",
+								platform: "pc",
+								role: "master",
+								online: true,
+							},
+						],
+					};
+
+					const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+						const url = String(input);
+						if (url.includes("/v1/account/master-bridge")) {
+							return jsonResponse(badSwitchSnapshot);
+						}
+						return jsonResponse({ ok: true });
+					});
+
+					render(
+						<LocalBridgeSettingsSection
+							viewMode="full"
+							accountTokenOverride="acc_mobile_tok"
+							accountApiBaseUrlOverride="https://api.naia.land"
+							fetchImpl={fetchImpl as unknown as typeof fetch}
+						/>,
+					);
+
+					await waitFor(() => {
+						expect(
+							screen.getByTestId("local-bridge-pair-status").textContent ?? "",
+						).toContain(t("localBridge.mobileRemoteWssRequired"));
+					});
+
+					const blockedWsCalls = wsCtorSpy.mock.calls.filter(([url]) => {
+						const s = String(url);
+						return (
+							s.includes("localhost") ||
+							s.includes("127.0.0.1") ||
+							s.includes("br_bad_switch") ||
+							s.startsWith("ws://")
+						);
+					});
+					expect(blockedWsCalls).toHaveLength(0);
+					expect(loadLocalBridgeConfig().relayUrl).toBe(
+						"wss://relay.example.test/relay/client",
+					);
+					expect(loadLocalBridgeConfig().bridgeId).toBe("br_good_1");
 					expect(
-						screen.getByTestId("local-bridge-pair-status").textContent ?? "",
-					).toContain(t("localBridge.mobileRemoteWssRequired"));
-				});
-
-				expect(wsCtorSpy).not.toHaveBeenCalled();
-				expect(loadLocalBridgeConfig().relayUrl).not.toBe("ws://localhost:3940");
-				expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+						getLocalBridgeToken(
+							"relay|wss://relay.example.test/relay/client|br_good_1",
+						),
+					).toBe("tok_good_1");
+				}
 			} finally {
 				resetLocalBridgeRelayTransport();
 				globalThis.WebSocket = origWebSocket;
@@ -10772,6 +10889,7 @@ describe("LocalBridgeSettingsSection", () => {
 			});
 
 			let offline = false;
+			let offlineMasterStateCalls = 0;
 			const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
 				const url = String(input);
 				if (url.endsWith("/v1/pair/exchange")) {
@@ -10786,7 +10904,14 @@ describe("LocalBridgeSettingsSection", () => {
 					return jsonResponse({ ok: true, version: "1.0.0" });
 				}
 				if (offline && url.includes("/v1/master-state/")) {
+					offlineMasterStateCalls += 1;
 					throw new Error("ECONNREFUSED bridge B offline");
+				}
+				if (url.includes("/v1/master-state/devices")) {
+					return jsonResponse({ devices: [] });
+				}
+				if (url.includes("/v1/master-state/")) {
+					return jsonResponse({ error: "not_found" }, 404);
 				}
 				return jsonResponse({ ok: true });
 			});
@@ -10824,6 +10949,10 @@ describe("LocalBridgeSettingsSection", () => {
 			fireEvent.click(syncBtn);
 
 			await waitFor(() => {
+				expect(offlineMasterStateCalls).toBeGreaterThanOrEqual(1);
+				expect(
+					screen.getByTestId("master-sync-error").textContent ?? "",
+				).toContain(t("masterBridgeSync.syncFailed"));
 				expect(screen.queryByText(/v87/)).toBeNull();
 			});
 		});
