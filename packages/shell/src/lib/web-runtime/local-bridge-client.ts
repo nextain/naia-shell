@@ -1423,8 +1423,8 @@ export function assertMobileBridgeHttpAllowed(
 ): void {
 	const policy = opts?.mobilePolicy ?? getMobileBridgeTransportPolicy();
 	if (
-		(!policy.allowLocalLoopbackSidecar || policy.requireRemoteRelay) &&
-		isLoopbackTargetUrl(targetUrl)
+		policy.requireRemoteRelay ||
+		(!policy.allowLocalLoopbackSidecar && isLoopbackTargetUrl(targetUrl))
 	) {
 		throw new MobileLoopbackBlockedError(targetUrl);
 	}
@@ -1452,7 +1452,18 @@ export function resolveBridgeFetch(
 			webSocketFactory: opts?.webSocketFactory,
 		});
 	}
-	if (!policy.allowLocalLoopbackSidecar || policy.requireRemoteRelay) {
+	if (policy.requireRemoteRelay) {
+		return (async (input: RequestInfo | URL): Promise<Response> => {
+			const rawUrl =
+				typeof input === "string"
+					? input
+					: input instanceof URL
+						? input.toString()
+						: input.url;
+			throw new MobileLoopbackBlockedError(rawUrl);
+		}) as typeof fetch;
+	}
+	if (!policy.allowLocalLoopbackSidecar) {
 		return (async (
 			input: RequestInfo | URL,
 			init?: RequestInit,

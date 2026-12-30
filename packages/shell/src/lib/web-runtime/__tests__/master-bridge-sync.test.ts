@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../../config";
 import { SECRET_KEYS } from "../../secure-store";
 import {
+	assertMobileBridgeHttpAllowed,
 	createLocalBridgeAgent,
 	getLocalBridgeTargetKey,
 	loadLocalBridgeConfig,
@@ -2601,7 +2602,139 @@ describe("MasterBridgeSyncClient", () => {
 				/ECONNRESET retry failed/,
 			);
 			expect(callCount).toBe(2);
-			expect(cache.readCanonicalBridgeId(targetAlias)).toBe("br_old");
+			expect(cache.readCanonicalBridgeId(targetAlias)).toBe("br_new");
+			expect(client.getCachedState()).toBeNull();
+
+			// Second offline pullSnapshot on the same client must still reject (never return br_old cache)
+			await expect(client.pullSnapshot(domains)).rejects.toThrow(
+				/ECONNRESET retry failed/,
+			);
+			expect(callCount).toBe(3);
+
+			// Remounted offline client on the same targetConfig + storage must not fall back to br_old cache
+			const remounted = new MasterBridgeSyncClient({
+				transport: createLocalBridgeMasterSyncTransport({
+					config: targetConfig,
+					token: "tok-r21-b3",
+					fetchImpl: fetchImpl as typeof fetch,
+				}),
+				bridgeId: "local-master-bridge",
+				deviceId: "dev-r21-b3",
+				storage,
+			});
+			expect(remounted.getCachedState()).toBeNull();
+			await expect(remounted.pullSnapshot(domains)).rejects.toThrow(
+				/ECONNRESET retry failed/,
+			);
+			expect(callCount).toBe(4);
+
+			// Direct br_old cache remains intact for direct br_old connections
+			expect(cache.read("br_old")).toMatchObject({
+				bridgeId: "br_old",
+				stateRev: 7,
+				domains: { settings: { theme: "old" } },
+			});
 		}
+	});
+
+	it("R21 Fix6: fails closed on ALL non-relay and incomplete-relay HTTP targets when policy.requireRemoteRelay is true", async () => {
+		const requireRemotePolicy = {
+			allowLocalLoopbackSidecar: false,
+			requireRemoteRelay: true,
+		};
+		const cases = [
+			{
+				label: "incomplete relay (blank relayUrl)",
+				config: {
+					baseUrl: "http://192.168.1.50:3940",
+					adapter: "agy" as const,
+					persistToken: true,
+					transportMode: "relay" as const,
+					relayUrl: "",
+					bridgeId: "br_1",
+				},
+			},
+			{
+				label: "incomplete relay (blank bridgeId)",
+				config: {
+					baseUrl: "http://192.168.1.50:3940",
+					adapter: "agy" as const,
+					persistToken: true,
+					transportMode: "relay" as const,
+					relayUrl: "wss://relay.example.test/relay/client",
+					bridgeId: "",
+				},
+			},
+			{
+				label: "non-relay http LAN baseUrl",
+				config: {
+					baseUrl: "http://192.168.1.50:3940",
+					adapter: "agy" as const,
+					persistToken: true,
+					transportMode: "http" as const,
+				},
+			},
+			{
+				label: "non-relay http public https baseUrl",
+				config: {
+					baseUrl: "https://bridge.example.test",
+					adapter: "agy" as const,
+					persistToken: true,
+					transportMode: "http" as const,
+				},
+			},
+		];
+
+		for (const testCase of cases) {
+			const fetchImpl = vi.fn();
+			const transport = createLocalBridgeMasterSyncTransport({
+				config: testCase.config,
+				token: "tok-explicit-secret",
+				fetchImpl: fetchImpl as typeof fetch,
+				mobilePolicy: requireRemotePolicy,
+			});
+
+			await expect(
+				transport.request({
+					method: "GET",
+					path: "/v1/master-state/meta",
+				}),
+			).rejects.toBeInstanceOf(MobileLoopbackBlockedError);
+
+			const client = new MasterBridgeSyncClient({
+				transport,
+				bridgeId: "local-master-bridge",
+				deviceId: "dev-r21-fix6",
+				storage: createMemoryStorage(),
+			});
+			await expect(client.pullSnapshot(["settings"])).rejects.toBeInstanceOf(
+				MobileLoopbackBlockedError,
+			);
+			expect(fetchImpl).toHaveBeenCalledTimes(0);
+		}
+
+		expect(() =>
+			assertMobileBridgeHttpAllowed("http://192.168.1.50:3940", {
+				mobilePolicy: requireRemotePolicy,
+			}),
+		).toThrow(MobileLoopbackBlockedError);
+
+		expect(() =>
+			assertMobileBridgeHttpAllowed("http://192.168.1.50:3940", {
+				mobilePolicy: {
+					allowLocalLoopbackSidecar: false,
+					requireRemoteRelay: false,
+				},
+			}),
+		).not.toThrow();
+
+		expect(() =>
+			assertMobileBridgeHttpAllowed("http://127.0.0.1:3940", {
+				mobilePolicy: {
+					allowLocalLoopbackSidecar: false,
+					requireRemoteRelay: false,
+				},
+			}),
+		).toThrow(MobileLoopbackBlockedError);
 	});
 });

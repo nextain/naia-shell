@@ -994,6 +994,19 @@ export class MasterBridgeSyncClient {
 				};
 			}
 			if (!opts?.forceFull) {
+				if (!canCommit()) {
+					return {
+						status: "idle",
+						unchanged: true,
+						fromCache: false,
+						bridgeId,
+						masterEpoch,
+						stateRev,
+						domains: {},
+						updatedAt,
+					};
+				}
+				this.commitCanonicalBridgeId(bridgeId);
 				return this.pullSnapshot(domains, {
 					...opts,
 					forceFull: true,
