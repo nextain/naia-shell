@@ -9596,6 +9596,28 @@ describe("LocalBridgeSettingsSection", () => {
 				});
 				const wsQuick = R9FakeRelayWebSocket.instances[0]!;
 				wsQuick.open();
+				await waitFor(() => {
+					expect(
+						wsQuick.sentFrames.some(
+							(frame) =>
+								frame.type === "client_pair" &&
+								typeof frame.accountToken === "string" &&
+								frame.accountToken.length > 0,
+						),
+					).toBe(true);
+				});
+				expect(wsQuick.readyState).toBe(WebSocket.OPEN);
+				expect(
+					(
+						screen.getByTestId(
+							"account-bridge-connect-btn",
+						) as HTMLButtonElement
+					).disabled,
+				).toBe(true);
+				expect(
+					screen.getByTestId("account-bridge-connect-btn").textContent,
+				).toBe("Connecting to device environment...");
+
 				const cfgBeforePair = loadLocalBridgeConfig();
 				const targetKeyBeforePair = getLocalBridgeTargetKey(cfgBeforePair);
 
@@ -9605,23 +9627,35 @@ describe("LocalBridgeSettingsSection", () => {
 				});
 				fireEvent.click(screen.getByTestId("local-bridge-pair-btn"));
 
+				// Assert direct cancellation before completing manual pairing or delivering any delayed client_pair_result on wsQuick
+				await waitFor(() => {
+					expect(wsQuick.readyState).toBe(WebSocket.CLOSED);
+					expect(
+						screen.getByTestId("account-bridge-connect-btn").textContent,
+					).toBe("Connect & Run Now");
+				});
+
 				if (cfgBeforePair.transportMode === "relay") {
 					await waitFor(() => {
-						const hasManualPairFrame = R9FakeRelayWebSocket.instances.some((ws) =>
-							ws.sentFrames.some(
-								(frame) =>
-									frame.type === "client_pair" && frame.code === "654321",
-							),
-						);
-						expect(hasManualPairFrame).toBe(true);
+						expect(
+							R9FakeRelayWebSocket.instances.length,
+						).toBeGreaterThanOrEqual(2);
 					});
 					const wsManual =
-						R9FakeRelayWebSocket.instances.find((ws) =>
-							ws.sentFrames.some(
+						R9FakeRelayWebSocket.instances[
+							R9FakeRelayWebSocket.instances.length - 1
+						]!;
+					if (wsManual.readyState === WebSocket.CONNECTING) {
+						wsManual.open();
+					}
+					await waitFor(() => {
+						expect(
+							wsManual.sentFrames.some(
 								(frame) =>
 									frame.type === "client_pair" && frame.code === "654321",
 							),
-						) ?? wsQuick;
+						).toBe(true);
+					});
 					wsManual.emitMessage({
 						type: "client_pair_result",
 						ok: true,
@@ -9634,6 +9668,13 @@ describe("LocalBridgeSettingsSection", () => {
 					expect(getLocalBridgeToken(targetKeyBeforePair)).toBe(
 						"tok_manual_unchanged_target",
 					);
+					expect(
+						(
+							screen.getByTestId(
+								"account-bridge-connect-btn",
+							) as HTMLButtonElement
+						).disabled,
+					).toBe(false);
 				});
 
 				// Delayed client_pair_result on the aborted Quick Connect socket must NOT overwrite manual token/config

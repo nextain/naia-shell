@@ -880,9 +880,42 @@ describe("LocalBridgeDesktopIpc & LocalBridgeSettingsSection (Phase 2d)", () => 
 			});
 			const wsQuick = DesktopB5FakeRelayWebSocket.instances[0]!;
 			wsQuick.open();
+			await waitFor(() => {
+				expect(
+					wsQuick.sentFrames.some(
+						(frame) =>
+							frame.type === "client_pair" &&
+							typeof frame.accountToken === "string" &&
+							frame.accountToken.length > 0,
+					),
+				).toBe(true);
+			});
+			expect(wsQuick.readyState).toBe(WebSocket.OPEN);
+			expect(
+				(screen.getByTestId("account-bridge-connect-btn") as HTMLButtonElement)
+					.disabled,
+			).toBe(true);
+			expect(
+				screen.getByTestId("account-bridge-connect-btn").textContent,
+			).toBe("Connecting to device environment...");
 
 			// Without changing any Advanced Connection fields, click Desktop Start & Pair
 			fireEvent.click(screen.getByTestId("local-bridge-desktop-start-btn"));
+
+			// Assert direct cancellation before delivering any delayed client_pair_result on wsQuick
+			await waitFor(() => {
+				expect(wsQuick.readyState).toBe(WebSocket.CLOSED);
+				expect(
+					screen.getByTestId("account-bridge-connect-btn").textContent,
+				).toBe("Connect & Run Now");
+				expect(
+					(
+						screen.getByTestId(
+							"account-bridge-connect-btn",
+						) as HTMLButtonElement
+					).disabled,
+				).toBe(false);
+			});
 
 			await waitFor(() => {
 				expect(
