@@ -16,6 +16,7 @@ import { getAdkPath } from "../lib/adk-store";
 import { getStoreGatewayUrl } from "../lib/app-store-client";
 import { NAIA_WEB_BASE_URL } from "../lib/config";
 import { t } from "../lib/i18n";
+import { getMobileBridgeTransportPolicy } from "../lib/mobile/capacitor-runtime";
 import { naiaWebUrl } from "../lib/naia-instance-urls";
 import {
 	AccountMasterDiscoveryClient,
@@ -222,6 +223,7 @@ export function LocalBridgeSettingsSection({
 }: LocalBridgeSettingsSectionProps) {
 	const showBrainEngineSteps = viewMode !== "connection-only";
 	const desktopAvailable = isDesktopBridgeIpcAvailable(desktopIpc);
+	const requireRemoteRelay = getMobileBridgeTransportPolicy().requireRemoteRelay;
 	const [config, setConfig] = useState<LocalBridgeConfig>(() =>
 		loadLocalBridgeConfig(),
 	);
@@ -2003,7 +2005,10 @@ export function LocalBridgeSettingsSection({
 		(patch: Partial<LocalBridgeConfig>): LocalBridgeConfig => {
 			const prevTargetKey = getLocalBridgeTargetKey(configRef.current);
 			const storedTokenTarget = getLocalBridgeTokenTargetKey();
-			const nextCfg = updateConfig(patch);
+			const nextCfg = updateConfig({
+				...patch,
+				embeddedSidecar: undefined,
+			});
 			const nextTargetKey = getLocalBridgeTargetKey(nextCfg);
 			if (nextTargetKey !== prevTargetKey) {
 				abortPendingQuickConnect();
@@ -2046,6 +2051,7 @@ export function LocalBridgeSettingsSection({
 				const nextCfg = applyManualTargetConfigPatch({
 					transportMode: "http",
 					baseUrl: trimmed,
+					embeddedSidecar: undefined,
 				});
 				const nextTargetKey = getLocalBridgeTargetKey(nextCfg);
 				if (
@@ -2074,6 +2080,7 @@ export function LocalBridgeSettingsSection({
 					transportMode: "relay",
 					relayUrl: resolved.relayUrl,
 					bridgeId: resolved.bridgeId,
+					embeddedSidecar: undefined,
 				});
 				const nextTargetKey = getLocalBridgeTargetKey(nextCfg);
 				if (
@@ -2563,6 +2570,16 @@ export function LocalBridgeSettingsSection({
 	};
 
 	const handleProbe = async () => {
+		if (
+			requireRemoteRelay &&
+			(!configRef.current.relayUrl?.trim() ||
+				!configRef.current.bridgeId?.trim())
+		) {
+			setStatusMessage(
+				"Remote WSS relay URL and bridge ID are required on mobile",
+			);
+			return;
+		}
 		const probeSeq = ++probeSeqRef.current;
 		probeBusySeqRef.current = probeSeq;
 		setBusy(true);
@@ -2995,6 +3012,16 @@ export function LocalBridgeSettingsSection({
 	const handlePair = async () => {
 		const trimmed = pairCode.trim();
 		if (!trimmed) return;
+		if (
+			requireRemoteRelay &&
+			(!configRef.current.relayUrl?.trim() ||
+				!configRef.current.bridgeId?.trim())
+		) {
+			setStatusMessage(
+				"Remote WSS relay URL and bridge ID are required on mobile",
+			);
+			return;
+		}
 		abortPendingQuickConnect();
 		manualTargetChangeSeqRef.current += 1;
 		targetChangeSeqRef.current += 1;
@@ -3031,6 +3058,7 @@ export function LocalBridgeSettingsSection({
 			if (res.ok) {
 				const commitCfg: LocalBridgeConfig = {
 					...pairCfg,
+					embeddedSidecar: undefined,
 					persistToken: configRef.current.persistToken,
 				};
 				const nextPairingGen = ++pairingGenRef.current;
@@ -3749,9 +3777,16 @@ export function LocalBridgeSettingsSection({
 							<select
 								id="local-bridge-transport-mode"
 								data-testid="local-bridge-transport-mode"
-								value={config.transportMode === "relay" ? "relay" : "http"}
+								value={
+									requireRemoteRelay || config.transportMode === "relay"
+										? "relay"
+										: "http"
+								}
 								onChange={(e) => {
-									const nextMode = e.target.value === "relay" ? "relay" : "http";
+									const nextMode =
+										requireRemoteRelay || e.target.value === "relay"
+											? "relay"
+											: "http";
 									applyManualTargetConfigPatch({
 										transportMode: nextMode,
 									});
@@ -3763,12 +3798,14 @@ export function LocalBridgeSettingsSection({
 									);
 								}}
 							>
-								<option value="http">{t("localBridge.transportHttp")}</option>
+								{!requireRemoteRelay && (
+									<option value="http">{t("localBridge.transportHttp")}</option>
+								)}
 								<option value="relay">{t("localBridge.transportRelay")}</option>
 							</select>
 						</div>
 
-						{config.transportMode === "relay" && (
+						{(requireRemoteRelay || config.transportMode === "relay") && (
 							<>
 								<div className="settings-field">
 									<label htmlFor="local-bridge-relay-url">
@@ -3817,7 +3854,7 @@ export function LocalBridgeSettingsSection({
 							</>
 						)}
 
-						{config.transportMode !== "relay" && (
+						{!requireRemoteRelay && config.transportMode !== "relay" && (
 							<div className="settings-field">
 								<label htmlFor="local-bridge-url">
 									{t("localBridge.bridgeUrlLabel")}

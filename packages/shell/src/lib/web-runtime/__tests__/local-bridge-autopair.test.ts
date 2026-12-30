@@ -8,6 +8,7 @@ import {
 	loadLocalBridgeConfig,
 	migrateLocalBridgeTokenStorage,
 	pairLocalBridge,
+	probeLocalBridge,
 	resetLocalBridgeRelayTransport,
 	saveLocalBridgeConfig,
 	setLocalBridgeToken,
@@ -818,6 +819,51 @@ describe("runPendingLocalBridgeAutoPair adapter fallback", () => {
 			expect(
 				getLocalBridgeToken("relay|wss://relay.example.test|br_other"),
 			).toBeNull();
+		} finally {
+			if (prevCapacitor === undefined) {
+				delete win.Capacitor;
+			} else {
+				win.Capacitor = prevCapacitor;
+			}
+		}
+	});
+
+	it("R21 B4: pairLocalBridge and probeLocalBridge fail closed on mobile requireRemoteRelay for non-relay HTTP configs with zero fetch calls and zero stored tokens", async () => {
+		const win = window as unknown as {
+			Capacitor?: { isNativePlatform?: () => boolean };
+		};
+		const prevCapacitor = win.Capacitor;
+		win.Capacitor = { isNativePlatform: () => true };
+
+		try {
+			localStorage.clear();
+			sessionStorage.clear();
+			const fetchImpl = vi.fn(async () =>
+				jsonResponse({ ok: true, token: "should_not_be_fetched" }),
+			);
+
+			const pairRes = await pairLocalBridge(
+				"https://bridge.example.test",
+				"123456",
+				{
+					transportMode: "http",
+					fetchImpl: fetchImpl as unknown as typeof fetch,
+				},
+			);
+			expect(pairRes.ok).toBe(false);
+			expect(pairRes.error).toContain("Remote WSS relay URL and bridge ID");
+
+			const probeRes = await probeLocalBridge(
+				"https://bridge.example.test",
+				fetchImpl as unknown as typeof fetch,
+				{ transportMode: "http" },
+			);
+			expect(probeRes.ok).toBe(false);
+			expect(probeRes.error).toContain("Remote WSS relay URL and bridge ID");
+
+			expect(fetchImpl).not.toHaveBeenCalled();
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+			expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
 		} finally {
 			if (prevCapacitor === undefined) {
 				delete win.Capacitor;

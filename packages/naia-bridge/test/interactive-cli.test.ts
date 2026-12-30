@@ -529,4 +529,46 @@ for term in ('xterm', 'dumb'):
    handle.dispose();
   }
  });
+
+ it("R21 NB#6: [s] displays actual listenHost:listenPort (e.g. ephemeral 43210 instead of configured 0) and leaseMode() output", async () => {
+  const input = tty();
+  const output = new PassThrough();
+  let text = "";
+  output.on("data", (chunk) => { text += chunk.toString(); });
+  const quit = vi.fn();
+  const cfg = { ...(await consoleConfig()), host: "127.0.0.1", port: 0 };
+  const handle = startLiveConsole({
+   stdin: input,
+   stdout: output,
+   env: { TERM: "dumb", NO_COLOR: "1" },
+   config: cfg,
+   configPath: "config.json",
+   stateDir: "state",
+   baseUrl: "http://127.0.0.1:43210",
+   version: "1",
+   bridgeId: "br_ephemeral_1",
+   listenHost: "127.0.0.1",
+   listenPort: 43210,
+   leaseMode: () => "local-master",
+   updateRuntimeConfig: vi.fn(),
+   pairingStore: { generateCode: () => ({ code: "new-code", expiresAt: 0 }) },
+   pairingCode: "old-code",
+   connectUrl: "https://www.naia.land/app",
+   onQuit: quit,
+   detectGpus: async () => [],
+   discoverProviders: async () => [],
+   probeVoice: async () => ({ reachable: false, ttsReady: false, url: "" }),
+  });
+  try {
+   input.write("s\n");
+   await vi.waitFor(() => expect(text).toContain("host: 127.0.0.1:43210"));
+   expect(text).not.toContain("host: 127.0.0.1:0");
+   expect(text).toContain("lease: local-master");
+   input.write("q\n");
+   await handle.done;
+   expect(quit).toHaveBeenCalledOnce();
+  } finally {
+   handle.dispose();
+  }
+ });
 });

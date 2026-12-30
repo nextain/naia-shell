@@ -10413,5 +10413,70 @@ describe("LocalBridgeSettingsSection", () => {
 				}
 			}
 		});
+
+		it("R21 B4: mobile Capacitor runtime hides HTTP transport option and fails closed on incomplete relay pair/probe without network requests", async () => {
+			localStorage.clear();
+			sessionStorage.clear();
+			const win = window as unknown as {
+				Capacitor?: { isNativePlatform?: () => boolean };
+			};
+			const prevCapacitor = win.Capacitor;
+			win.Capacitor = { isNativePlatform: () => true };
+
+			const fetchImpl = vi.fn(async () =>
+				jsonResponse({ ok: true, token: "should_not_be_called" }),
+			);
+
+			try {
+				render(
+					<LocalBridgeSettingsSection
+						viewMode="full"
+						fetchImpl={fetchImpl as unknown as typeof fetch}
+					/>,
+				);
+
+				const transportSelect = (await screen.findByTestId(
+					"local-bridge-transport-mode",
+				)) as HTMLSelectElement;
+				const optionValues = Array.from(transportSelect.options).map(
+					(opt) => opt.value,
+				);
+				expect(optionValues).toEqual(["relay"]);
+				expect(transportSelect.value).toBe("relay");
+				expect(screen.queryByTestId("local-bridge-url")).toBeNull();
+				expect(screen.getByTestId("local-bridge-relay-url")).toBeDefined();
+				expect(screen.getByTestId("local-bridge-bridge-id")).toBeDefined();
+
+				// Incomplete relay probe fails closed without calling fetch
+				fireEvent.click(screen.getByTestId("local-bridge-probe-btn"));
+				await waitFor(() => {
+					expect(
+						screen.getByTestId("local-bridge-pair-status").textContent ?? "",
+					).toContain("Remote WSS relay URL and bridge ID");
+				});
+
+				// Incomplete relay pair fails closed without calling fetch
+				const codeInput = screen.getByTestId(
+					"local-bridge-pair-code",
+				) as HTMLInputElement;
+				fireEvent.change(codeInput, { target: { value: "123456" } });
+				fireEvent.click(screen.getByTestId("local-bridge-pair-btn"));
+				await waitFor(() => {
+					expect(
+						screen.getByTestId("local-bridge-pair-status").textContent ?? "",
+					).toContain("Remote WSS relay URL and bridge ID");
+				});
+
+				expect(fetchImpl).not.toHaveBeenCalled();
+				expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+				expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+			} finally {
+				if (prevCapacitor === undefined) {
+					delete win.Capacitor;
+				} else {
+					win.Capacitor = prevCapacitor;
+				}
+			}
+		});
 	});
 });

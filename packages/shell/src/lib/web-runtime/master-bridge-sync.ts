@@ -600,6 +600,7 @@ export interface PullSnapshotOptions {
 	signal?: AbortSignal;
 	forceFull?: boolean;
 	shouldCommit?: () => boolean;
+	expectedBridgeId?: string;
 }
 
 export class MasterBridgeSyncClient {
@@ -608,6 +609,7 @@ export class MasterBridgeSyncClient {
 	private readonly transport: MasterBridgeRpcTransport;
 	private readonly cache: MasterStateLocalCache;
 	private readonly cacheAliasKey: string;
+	private readonly canPersistAlias: boolean;
 	private readonly now: () => Date;
 	private readonly shouldCommitCache?: () => boolean;
 
@@ -627,9 +629,12 @@ export class MasterBridgeSyncClient {
 			(isPlaceholderMasterBridgeId(this.bridgeId) && options.transport.targetKey
 				? `target:${options.transport.targetKey}`
 				: this.bridgeId);
-		const persistedCanonical = this.cache.readCanonicalBridgeId(
-			this.cacheAliasKey,
-		);
+		this.canPersistAlias =
+			Boolean(options.cacheAliasScope?.trim()) ||
+			isPlaceholderMasterBridgeId(this.bridgeId);
+		const persistedCanonical = this.canPersistAlias
+			? this.cache.readCanonicalBridgeId(this.cacheAliasKey)
+			: null;
 		const isTargetScoped = this.cacheAliasKey !== this.bridgeId;
 		this.cacheBridgeId =
 			persistedCanonical &&
@@ -658,6 +663,9 @@ export class MasterBridgeSyncClient {
 
 	private commitCanonicalBridgeId(canonicalBridgeId: string): void {
 		this.cacheBridgeId = canonicalBridgeId;
+		if (!this.canPersistAlias) {
+			return;
+		}
 		if (canonicalBridgeId !== this.cacheAliasKey) {
 			this.cache.writeCanonicalBridgeId(this.cacheAliasKey, canonicalBridgeId);
 		} else {
@@ -686,12 +694,13 @@ export class MasterBridgeSyncClient {
 		startCached: MasterStateCacheRecord | null,
 		latestCached: MasterStateCacheRecord | null,
 		startWriteSeq: number,
+		baselineBridgeId = this.cacheBridgeId,
 	): boolean {
 		if (this.cache.getKeyWriteSeq(bridgeId) > startWriteSeq) {
 			return true;
 		}
 		return (
-			this.cache.keyFor(bridgeId) === this.cache.keyFor(this.cacheBridgeId) &&
+			this.cache.keyFor(bridgeId) === this.cache.keyFor(baselineBridgeId) &&
 			!areCacheRecordVersionsEqual(startCached, latestCached)
 		);
 	}
@@ -804,7 +813,8 @@ export class MasterBridgeSyncClient {
 			(!opts?.shouldCommit || opts.shouldCommit()) &&
 			(!this.shouldCommitCache || this.shouldCommitCache());
 		const startWriteSeq = this.cache.getGlobalWriteSeq();
-		const cached = this.cache.read(this.cacheBridgeId);
+		const lookupBridgeId = opts?.expectedBridgeId?.trim() || this.cacheBridgeId;
+		const cached = this.cache.read(lookupBridgeId);
 		const requestedDomains =
 			domains && domains.length > 0 ? domains : MASTER_STATE_DOMAINS;
 		const allRequestedDomainsCached = (
@@ -835,13 +845,15 @@ export class MasterBridgeSyncClient {
 			if (err instanceof MobileLoopbackBlockedError) {
 				throw err;
 			}
-			const latestOfflineCached = this.cache.read(this.cacheBridgeId) ?? cached;
+			const latestOfflineCached =
+				this.cache.read(lookupBridgeId) ??
+				(cached && cached.bridgeId === lookupBridgeId ? cached : null);
 			if (!canCommit()) {
 				return {
 					status: "idle",
 					unchanged: true,
 					fromCache: false,
-					bridgeId: latestOfflineCached?.bridgeId ?? this.cacheBridgeId,
+					bridgeId: latestOfflineCached?.bridgeId ?? lookupBridgeId,
 					masterEpoch: latestOfflineCached?.masterEpoch ?? 0,
 					stateRev: latestOfflineCached?.stateRev ?? 0,
 					domains: {},
@@ -870,7 +882,7 @@ export class MasterBridgeSyncClient {
 				status: "idle",
 				unchanged: true,
 				fromCache: false,
-				bridgeId: cached?.bridgeId ?? this.cacheBridgeId,
+				bridgeId: cached?.bridgeId ?? lookupBridgeId,
 				masterEpoch: cached?.masterEpoch ?? 0,
 				stateRev: cached?.stateRev ?? 0,
 				domains: {},
@@ -917,6 +929,7 @@ export class MasterBridgeSyncClient {
 			cached,
 			latestCached,
 			startWriteSeq,
+			lookupBridgeId,
 		);
 		if (
 			cacheChangedDuringRequest &&
@@ -981,7 +994,11 @@ export class MasterBridgeSyncClient {
 				};
 			}
 			if (!opts?.forceFull) {
-				return this.pullSnapshot(domains, { ...opts, forceFull: true });
+				return this.pullSnapshot(domains, {
+					...opts,
+					forceFull: true,
+					expectedBridgeId: bridgeId,
+				});
 			}
 			if (!canCommit()) {
 				return {

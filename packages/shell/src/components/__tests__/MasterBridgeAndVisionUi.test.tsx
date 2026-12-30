@@ -1221,6 +1221,99 @@ describe("Wave 2 B3 UI Components", () => {
 			expect(revText).not.toContain("5");
 			expect(syncBtnB).not.toBeDisabled();
 		});
+
+		it("R21 B2: switching from local br_A to relay br_B while localBridgeId stays br_A never aliases br_A -> br_B and preserves br_A offline cache", async () => {
+			localStorage.clear();
+			const cache = new MasterStateLocalCache(localStorage);
+			cache.write({
+				bridgeId: "br_A",
+				masterEpoch: 1,
+				stateRev: 3,
+				domains: { settings: { theme: "local-a-theme" } },
+				updatedAt: "2026-12-30T03:00:00.000Z",
+				cachedAt: "2026-12-30T03:00:00.000Z",
+			});
+			cache.write({
+				bridgeId: "br_B",
+				masterEpoch: 2,
+				stateRev: 9,
+				domains: { settings: { theme: "relay-b-theme" } },
+				updatedAt: "2026-12-30T09:00:00.000Z",
+				cachedAt: "2026-12-30T09:00:00.000Z",
+			});
+
+			const offlineFetch = vi.fn(async () => {
+				throw new TypeError("offline");
+			});
+
+			// 1. Mount local br_A (rev 3)
+			const { rerender, unmount } = render(
+				<MasterBridgeSyncPanel
+					paired={true}
+					localBridgeId="br_A"
+					fetchImpl={offlineFetch as unknown as typeof fetch}
+					bridgeConfig={{
+						baseUrl: "http://127.0.0.1:43101",
+						adapter: "agy",
+						persistToken: true,
+						transportMode: "http",
+						bridgeId: "br_A",
+						embeddedSidecar: true,
+					}}
+				/>,
+			);
+			expect(
+				screen.getByTestId("master-sync-state-rev").textContent ?? "",
+			).toContain("3");
+
+			// 2. Switch active target to relay br_B while localBridgeId prop stays br_A
+			rerender(
+				<MasterBridgeSyncPanel
+					paired={true}
+					localBridgeId="br_A"
+					fetchImpl={offlineFetch as unknown as typeof fetch}
+					bridgeConfig={{
+						baseUrl: "http://127.0.0.1:43101",
+						adapter: "agy",
+						persistToken: true,
+						transportMode: "relay",
+						relayUrl: "wss://relay.example.test",
+						bridgeId: "br_B",
+					}}
+				/>,
+			);
+			await waitFor(() => {
+				expect(
+					screen.getByTestId("master-sync-state-rev").textContent ?? "",
+				).toContain("9");
+			});
+			expect(cache.readCanonicalBridgeId("br_A")).toBeNull();
+
+			// 3. Remount local br_A offline -> must display rev 3 and br_A's cached settings (NOT br_B's rev 9)
+			unmount();
+			render(
+				<MasterBridgeSyncPanel
+					paired={true}
+					localBridgeId="br_A"
+					fetchImpl={offlineFetch as unknown as typeof fetch}
+					bridgeConfig={{
+						baseUrl: "http://127.0.0.1:43101",
+						adapter: "agy",
+						persistToken: true,
+						transportMode: "http",
+						bridgeId: "br_A",
+						embeddedSidecar: true,
+					}}
+				/>,
+			);
+			expect(
+				screen.getByTestId("master-sync-state-rev").textContent ?? "",
+			).toContain("3");
+			expect(cache.read("br_A")?.domains).toEqual({
+				settings: { theme: "local-a-theme" },
+			});
+			expect(cache.readCanonicalBridgeId("br_A")).toBeNull();
+		});
 	});
 
 	describe("MultimodalAttachmentBar", () => {

@@ -122,9 +122,11 @@ cd packages/shell && pnpm tauri:dev
 > 계약 테스트를 포함하며 `benchmark/.attest/` 라이브 증명 파일을 갱신합니다.
 > 단독 기여 시에는 위의 워크스페이스 단위 테스트 명령을 사용하세요.
 
-통합 웹 빌드(`dev:web` / `build:web`), Playwright E2E 테스트
-(`pnpm -C packages/shell test:e2e`), 전체 데스크톱 패키징 경로는
-[`docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md)를 참고하세요.
+통합 웹 빌드(`dev:web` / `build:web`) 설정은
+[`README.ko.md`](./README.ko.md#1분-만에-로컬-실행-기여자-퀵스타트)를
+참고하세요. Playwright E2E 테스트(`pnpm -C packages/shell test:e2e`)와 전체
+데스크톱 패키징 경로는 [`docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md)를
+참고하세요.
 
 ### PR 전 구조 및 OSS 공개 준비 점검
 

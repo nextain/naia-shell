@@ -4,6 +4,7 @@ import {
 	getLocalBridgeToken,
 	getLocalBridgeTokenGeneration,
 	getLocalBridgeTokenTargetKey,
+	isLoopbackTargetUrl,
 	loadLocalBridgeConfig,
 	pairLocalBridge,
 	saveLocalBridgeConfig,
@@ -548,6 +549,7 @@ export async function autoStartAndPairDesktopBridge(
 			...loadLocalBridgeConfig(),
 			transportMode: "http",
 			baseUrl,
+			embeddedSidecar: true,
 			persistToken: effectivePersistToken,
 			...(activeSnapshot.bridgeId ? { bridgeId: activeSnapshot.bridgeId } : {}),
 		};
@@ -691,6 +693,7 @@ export async function autoStartAndPairDesktopBridge(
 			...loadLocalBridgeConfig(),
 			transportMode: "http",
 			baseUrl: freshBaseUrl,
+			embeddedSidecar: true,
 			persistToken: resolvePersistToken(),
 			...(freshSnapshot.bridgeId ? { bridgeId: freshSnapshot.bridgeId } : {}),
 		};
@@ -809,7 +812,20 @@ export async function autoStartAndPairDesktopBridge(
 		const liveCfg = loadLocalBridgeConfig();
 		const liveTargetKey = getLocalBridgeTargetKey(liveCfg);
 		const liveToken = getLocalBridgeToken(liveTargetKey);
-		if (liveToken !== null && liveTargetKey !== httpTargetKey) {
+		const isSameEmbeddedBridgePortChange =
+			liveCfg.embeddedSidecar === true &&
+			liveCfg.transportMode !== "relay" &&
+			isLoopbackTargetUrl(liveCfg.baseUrl) &&
+			typeof liveCfg.bridgeId === "string" &&
+			liveCfg.bridgeId.trim().length > 0 &&
+			typeof snapshot.bridgeId === "string" &&
+			snapshot.bridgeId.trim().length > 0 &&
+			liveCfg.bridgeId.trim() === snapshot.bridgeId.trim();
+		if (
+			liveToken !== null &&
+			liveTargetKey !== httpTargetKey &&
+			!isSameEmbeddedBridgePortChange
+		) {
 			return {
 				ok: false,
 				externalLoopbackRequired: false,
@@ -856,6 +872,7 @@ export async function autoStartAndPairDesktopBridge(
 			...loadLocalBridgeConfig(),
 			transportMode: "http",
 			baseUrl,
+			embeddedSidecar: true,
 			persistToken: resolvePersistToken(),
 			...(snapshot.bridgeId ? { bridgeId: snapshot.bridgeId } : {}),
 		};

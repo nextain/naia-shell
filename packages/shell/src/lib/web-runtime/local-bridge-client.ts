@@ -651,6 +651,7 @@ export interface LocalBridgeConfig {
 	transportMode?: "http" | "relay";
 	relayUrl?: string;
 	bridgeId?: string;
+	embeddedSidecar?: boolean;
 }
 
 export interface LocalBridgeGpuInfo {
@@ -819,6 +820,10 @@ export function loadLocalBridgeConfig(): LocalBridgeConfig {
 				typeof parsed.bridgeId === "string" && parsed.bridgeId.trim()
 					? parsed.bridgeId.trim()
 					: undefined,
+			embeddedSidecar:
+				transportMode !== "relay" && parsed.embeddedSidecar === true
+					? true
+					: undefined,
 		};
 	} catch {
 		return defaultCfg;
@@ -827,6 +832,11 @@ export function loadLocalBridgeConfig(): LocalBridgeConfig {
 
 export function saveLocalBridgeConfig(config: LocalBridgeConfig): void {
 	const policy = getMobileBridgeTransportPolicy();
+	const effectiveTransportMode: "http" | "relay" = policy.requireRemoteRelay
+		? "relay"
+		: config.transportMode === "relay"
+			? "relay"
+			: "http";
 	const sanitized: LocalBridgeConfig = {
 		baseUrl: normalizeBaseUrl(config.baseUrl),
 		adapter: isValidLocalBridgeAdapterId(config.adapter)
@@ -847,13 +857,12 @@ export function saveLocalBridgeConfig(config: LocalBridgeConfig): void {
 				: undefined,
 		// VoxCPM2 local bridge voice is retired from service routing.
 		useLocalBridgeVoice: false,
-		transportMode: policy.requireRemoteRelay
-			? "relay"
-			: config.transportMode === "relay"
-				? "relay"
-				: "http",
+		transportMode: effectiveTransportMode,
 		relayUrl: config.relayUrl?.trim() || undefined,
 		bridgeId: config.bridgeId?.trim() || undefined,
+		...(effectiveTransportMode !== "relay" && config.embeddedSidecar === true
+			? { embeddedSidecar: true }
+			: {}),
 	};
 	try {
 		if (typeof localStorage !== "undefined") {
@@ -1430,6 +1439,7 @@ export function getLocalBridgeTargetKey(cfg: {
 	transportMode?: "http" | "relay";
 	relayUrl?: string;
 	bridgeId?: string;
+	embeddedSidecar?: boolean;
 }): string {
 	if (isRelayModeConfig(cfg)) {
 		return `relay|${cfg.relayUrl.trim()}|${cfg.bridgeId.trim()}`;
@@ -1619,6 +1629,17 @@ export async function probeLocalBridge(
 		relayUrl: options?.relayUrl ?? cfg.relayUrl,
 		bridgeId: options?.bridgeId ?? cfg.bridgeId,
 	};
+	if (
+		getMobileBridgeTransportPolicy().requireRemoteRelay &&
+		!isRelayModeConfig(effectiveCfg)
+	) {
+		return {
+			ok: false,
+			error: isLoopbackTargetUrl(root)
+				? new MobileLoopbackBlockedError(root).message
+				: "Remote WSS relay URL and bridge ID are required on mobile",
+		};
+	}
 	const targetKey = getLocalBridgeTargetKey(effectiveCfg);
 	const effectiveFetch = resolveBridgeFetch(fetchImpl, {
 		config: effectiveCfg,
@@ -1687,6 +1708,17 @@ export async function pairLocalBridge(
 		relayUrl: options?.relayUrl ?? cfg.relayUrl,
 		bridgeId: options?.bridgeId ?? cfg.bridgeId,
 	};
+	if (
+		getMobileBridgeTransportPolicy().requireRemoteRelay &&
+		!isRelayModeConfig(effectiveCfg)
+	) {
+		return {
+			ok: false,
+			error: isLoopbackTargetUrl(root)
+				? new MobileLoopbackBlockedError(root).message
+				: "Remote WSS relay URL and bridge ID are required on mobile",
+		};
+	}
 
 	if (isRelayModeConfig(effectiveCfg)) {
 		try {
@@ -2002,6 +2034,7 @@ export async function connectToAccountBridge(options: {
 			transportMode: "relay",
 			relayUrl,
 			bridgeId,
+			embeddedSidecar: undefined,
 			persistToken: effectivePersistToken,
 		};
 		const pairedTargetKey = getLocalBridgeTargetKey(nextCfg);

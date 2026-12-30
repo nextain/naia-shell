@@ -2471,4 +2471,137 @@ describe("MasterBridgeSyncClient", () => {
 			domains: { settings: { theme: "fresh-legacy-theme" } },
 		});
 	});
+
+	it("R21 B2: canonical client br_A receiving server br_B never persists global alias br_A -> br_B", async () => {
+		const storage = createMemoryStorage();
+		const cache = new MasterStateLocalCache(storage);
+		cache.write({
+			bridgeId: "br_A",
+			masterEpoch: 1,
+			stateRev: 3,
+			domains: { settings: { theme: "theme-a" } },
+			updatedAt: "2026-12-30T03:00:00Z",
+			cachedAt: "2026-12-30T03:00:00Z",
+		});
+
+		const { transport: serverBTransport } = createMockTransport(() => ({
+			status: 200,
+			body: {
+				protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+				schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+				bridgeId: "br_B",
+				masterEpoch: 2,
+				stateRev: 9,
+				unchanged: false,
+				data: { settings: { theme: "theme-b" } },
+				updatedAt: "2026-12-30T09:00:00Z",
+			},
+		}));
+
+		const clientA = new MasterBridgeSyncClient({
+			transport: serverBTransport,
+			bridgeId: "br_A",
+			deviceId: "dev-r21-b2",
+			cache,
+		});
+		const snap = await clientA.pullSnapshot(["settings"]);
+		expect(snap).toMatchObject({
+			status: "synced",
+			bridgeId: "br_B",
+			stateRev: 9,
+			domains: { settings: { theme: "theme-b" } },
+		});
+		expect(cache.readCanonicalBridgeId("br_A")).toBeNull();
+
+		// Subsequent canonical br_A client must still read br_A's cache and baseRev 3
+		const offlineTransport: MasterBridgeRpcTransport = {
+			request: vi.fn(async () => {
+				throw new Error("ECONNREFUSED offline");
+			}),
+		};
+		const clientA2 = new MasterBridgeSyncClient({
+			transport: offlineTransport,
+			bridgeId: "br_A",
+			deviceId: "dev-r21-b2",
+			cache,
+		});
+		expect(clientA2.getCachedState()).toMatchObject({
+			bridgeId: "br_A",
+			stateRev: 3,
+			domains: { settings: { theme: "theme-a" } },
+		});
+		const offlineSnap = await clientA2.pullSnapshot(["settings"]);
+		expect(offlineSnap).toMatchObject({
+			status: "offline_cached",
+			bridgeId: "br_A",
+			stateRev: 3,
+			domains: { settings: { theme: "theme-a" } },
+		});
+	});
+
+	it("R21 B3: failed forceFull retry after unchanged:true from br_new rejects with transport error instead of returning br_old offline cache", async () => {
+		for (const domains of [["settings"] as const, undefined] as const) {
+			const storage = createMemoryStorage();
+			const cache = new MasterStateLocalCache(storage);
+			const targetConfig = {
+				baseUrl: "http://127.0.0.1:4961",
+				adapter: "agy" as const,
+				persistToken: true,
+				transportMode: "http" as const,
+			};
+			const targetAlias = `target:${getLocalBridgeTargetKey(targetConfig)}`;
+			cache.writeCanonicalBridgeId(targetAlias, "br_old");
+			cache.write({
+				bridgeId: "br_old",
+				masterEpoch: 0,
+				stateRev: 7,
+				domains: {
+					settings: { theme: "old" },
+					conversations: [{ id: "c-old" }],
+					apps: [{ id: "a-old" }],
+					memory: { notes: ["old"] },
+				},
+				updatedAt: "2026-12-30T07:00:00Z",
+				cachedAt: "2026-12-30T07:00:00Z",
+			});
+
+			let callCount = 0;
+			const fetchImpl = vi.fn(async () => {
+				callCount += 1;
+				if (callCount === 1) {
+					return new Response(
+						JSON.stringify({
+							protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+							schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+							bridgeId: "br_new",
+							masterEpoch: 0,
+							stateRev: 7,
+							unchanged: true,
+							data: {},
+							updatedAt: "2026-12-30T07:05:00Z",
+						}),
+						{ status: 200, headers: { "Content-Type": "application/json" } },
+					);
+				}
+				throw new Error("ECONNRESET retry failed");
+			});
+
+			const client = new MasterBridgeSyncClient({
+				transport: createLocalBridgeMasterSyncTransport({
+					config: targetConfig,
+					token: "tok-r21-b3",
+					fetchImpl: fetchImpl as typeof fetch,
+				}),
+				bridgeId: "local-master-bridge",
+				deviceId: "dev-r21-b3",
+				storage,
+			});
+
+			await expect(client.pullSnapshot(domains)).rejects.toThrow(
+				/ECONNRESET retry failed/,
+			);
+			expect(callCount).toBe(2);
+			expect(cache.readCanonicalBridgeId(targetAlias)).toBe("br_old");
+		}
+	});
 });

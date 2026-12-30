@@ -126,9 +126,10 @@ cd packages/shell && pnpm tauri:dev
 > contract tests and updates live `benchmark/.attest/` attestation files. Use
 > the standalone workspace commands above for clean-checkout contributions.
 
-For unified web builds (`dev:web` / `build:web`), Playwright E2E tests
-(`pnpm -C packages/shell test:e2e`), and full desktop packaging, see
-[`docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md).
+For unified web builds (`dev:web` / `build:web`), see
+[`README.md`](../README.md#run-locally-in-1-minute-contributor-quick-start).
+For Playwright E2E tests (`pnpm -C packages/shell test:e2e`) and full desktop
+packaging, see [`docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md).
 
 ### Pre-PR Structure & OSS Readiness Checks
 

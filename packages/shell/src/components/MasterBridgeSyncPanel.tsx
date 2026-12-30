@@ -377,10 +377,14 @@ export function MasterBridgeSyncPanel({
 
 	const client = useMemo(() => {
 		if (syncClient) return syncClient;
-		const bridgeId =
-			effectiveLocalBridgeId ||
-			effectiveBridgeConfig.bridgeId?.trim() ||
-			"local-master-bridge";
+		const activeTargetBridgeId =
+			effectiveBridgeConfig.transportMode === "relay"
+				? effectiveBridgeConfig.bridgeId?.trim() || "local-master-bridge"
+				: effectiveBridgeConfig.bridgeId?.trim() ||
+					(effectiveBridgeConfig.embeddedSidecar === true
+						? effectiveLocalBridgeId
+						: null) ||
+					"local-master-bridge";
 		const transport = createLocalBridgeMasterSyncTransport({
 			config: effectiveBridgeConfig,
 			fetchImpl,
@@ -388,7 +392,7 @@ export function MasterBridgeSyncPanel({
 		});
 		return new MasterBridgeSyncClient({
 			transport,
-			bridgeId,
+			bridgeId: activeTargetBridgeId,
 			deviceId: resolveDeviceId(deviceId),
 		});
 	}, [
@@ -809,10 +813,24 @@ export function MasterBridgeSyncPanel({
 			setDevicesBusy(false);
 			setSyncBusy(false);
 			setRevokingTokenId(null);
-			setLastSyncedAt("");
-			setStateRev(null);
 			setErrorMessage(null);
-			setSyncStatus("idle");
+			if (becameUnpaired || !paired) {
+				setLastSyncedAt("");
+				setStateRev(null);
+				setSyncStatus("idle");
+			} else {
+				const cached = client.getCachedState();
+				const statusFromClient = client.getStatus();
+				setSyncStatus(
+					statusFromClient !== "idle"
+						? statusFromClient
+						: cached
+							? "offline_cached"
+							: "idle",
+				);
+				setStateRev(cached?.stateRev ?? null);
+				setLastSyncedAt(cached?.updatedAt || cached?.cachedAt || "");
+			}
 		}
 	}, [
 		paired,

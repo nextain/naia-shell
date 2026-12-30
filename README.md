@@ -124,6 +124,11 @@ assets from sibling [`naia-adk`](https://github.com/nextain/naia-adk):
 git clone https://github.com/nextain/naia-agent.git ../naia-agent
 git clone https://github.com/nextain/naia-adk.git ../naia-adk
 
+# Check out the pinned webAgentCommit from packages/shell/agent-pairing.json
+# and install @naia-adk/dashboard dependencies
+git -C ../naia-agent checkout "$(node -p "require('./packages/shell/agent-pairing.json').webAgentCommit")"
+pnpm --dir ../naia-adk install --filter @naia-adk/dashboard... --no-frozen-lockfile
+
 # Run the unified web shell locally (only NAIA_WEB_AGENT_DIR and NAIA_WEB_ADK_REPO are required;
 # no NAIA_WEB_NVA_ATLAS_SOURCE is needed for dev:web)
 NAIA_WEB_AGENT_DIR="$(pwd)/../naia-agent" \
@@ -209,7 +214,7 @@ source still works (`pnpm -C packages/naia-mcp run build && pnpm -C packages/nai
 
 ## Desktop Tauri build & architecture (Brain · Body · Environment)
 
-Naia separates three layers (SoT: [`docs/brain-body-environment.md`](docs/brain-body-environment.md)):
+Naia separates three layers (architecture reference: [`docs/brain-body-environment.md`](docs/brain-body-environment.md)):
 
 ```text
 Brain (naia-agent) ──gRPC──▶ Body (shell: avatar · voice I/O) + Environment (sidecars: BGM · files · browser)

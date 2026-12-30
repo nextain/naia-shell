@@ -694,7 +694,7 @@ async function main() {
 	});
 	process.on("SIGTERM", () => void shutdown());
 	if (mode !== "non_interactive") {
-		consoleHandle = startLiveConsole({ config: effective, configPath: targetConfigPath, stateDir: opts.stateDir, baseUrl, version: BRIDGE_VERSION, bridgeId, updateRuntimeConfig: handle.updateRuntimeConfig, relayClient: relayClient ?? undefined, pairingStore: handle.pairingStore, pairingCode: handle.pairingCode, connectUrl, buildConnectUrl: buildCurrentConnectUrl, activeTurns: () => handle.executionManager.activeCount(), onQuit: shutdown, saveConfig: saveBridgeConfig });
+		consoleHandle = startLiveConsole({ config: effective, configPath: targetConfigPath, stateDir: opts.stateDir, baseUrl, version: BRIDGE_VERSION, bridgeId, listenHost: handle.host, listenPort: handle.port, updateRuntimeConfig: handle.updateRuntimeConfig, relayClient: relayClient ?? undefined, pairingStore: handle.pairingStore, pairingCode: handle.pairingCode, connectUrl, buildConnectUrl: buildCurrentConnectUrl, activeTurns: () => handle.executionManager.activeCount(), leaseMode: () => leaseManager.getLeaseStatus({ selfOwnerId: bridgeId, remoteAuthority: Boolean(relayClient) }).mode, onQuit: shutdown, saveConfig: saveBridgeConfig });
 	}
 
 	// [M8] In sidecar mode (or piped stdin), exit cleanly when stdin reaches EOF

@@ -179,6 +179,7 @@ export async function runSetupWizard(deps: WizardDeps): Promise<{ saved: boolean
 export interface ConsoleDeps extends InteractiveIo {
  config: BridgeConfigV1; configPath: string; stateDir: string; baseUrl: string; version: string;
  bridgeId?: string;
+ listenHost?: string; listenPort?: number;
  updateRuntimeConfig: (patch: Partial<RuntimeConfigSnapshot>) => unknown;
  onConfigChange?: (config: BridgeConfigV1) => Promise<void> | void;
  onRelayConfigChange?: (config: BridgeConfigV1) => Promise<void> | void;
@@ -196,7 +197,7 @@ export function startLiveConsole(deps: ConsoleDeps): LiveConsoleHandle {
  const stdin = deps.stdin ?? process.stdin; const output = deps.stdout ?? process.stdout; const env = deps.env ?? process.env;
  const raw = Boolean(stdin.isTTY && typeof stdin.setRawMode === "function" && env.TERM !== "dumb");
  let rl = raw ? null : createInterface({ input: stdin, output, terminal: false });
- let config = { ...deps.config }; let pairingCode = deps.pairingCode; let connectUrl = deps.connectUrl; let disposed = false; let asking = false; let queue = Promise.resolve(); let activePull: AbortController | null = null;
+ let config = { ...deps.config }; let listenHost = deps.listenHost ?? config.host; let listenPort = deps.listenPort ?? config.port; let pairingCode = deps.pairingCode; let connectUrl = deps.connectUrl; let disposed = false; let asking = false; let queue = Promise.resolve(); let activePull: AbortController | null = null;
  let finish!: () => void; const done = new Promise<void>((resolve) => { finish = resolve; });
  const dispose = () => { if (disposed) return; disposed = true; activePull?.abort(); stdin.removeListener("keypress", keypress); rl?.removeListener("line", line); if (stdin.isTTY && typeof stdin.setRawMode === "function") stdin.setRawMode(false); stdin.pause?.(); rl?.close(); rl = null; finish(); };
  const withPausedRawMode = async <T>(fn: () => Promise<T>): Promise<T> => {
@@ -228,6 +229,7 @@ export function startLiveConsole(deps: ConsoleDeps): LiveConsoleHandle {
    if (!deps.onRebindListener) throw new Error("Listener rebind is unavailable");
    await deps.onRebindListener(next);
    config.host = next.host; config.port = next.port; config.allowNonLoopbackBind = next.allowNonLoopbackBind;
+   listenHost = next.host; listenPort = next.port;
   }
   if (next.relayEnabled !== config.relayEnabled || next.relayUrl !== config.relayUrl) {
    if (!deps.onRelayConfigChange) throw new Error("Relay reconfiguration is unavailable");
@@ -237,7 +239,7 @@ export function startLiveConsole(deps: ConsoleDeps): LiveConsoleHandle {
   deps.updateRuntimeConfig({ selectedModel: next.selectedModel?.id, voiceEnabled: next.voiceEnabled, localVoiceBaseUrl: next.localVoiceBaseUrl, allowLanVoice: next.allowLanVoice, allowLanOpenAi: next.allowLanOpenAi });
   config = next;
  };
- const status = () => output.write(`host: ${config.host}:${config.port} | uptime: ${deps.uptime?.() ?? process.uptime()}s | turns: ${deps.activeTurns?.() ?? 0} | relay: ${deps.relayClient?.getState() ?? "off"} | bridgeId: ${deps.relayClient?.bridgeId ?? deps.bridgeId ?? "none"} | model: ${config.selectedModel?.id ?? "none"} | voice: ${config.voiceEnabled ? "on" : "off"} | workspaces: ${config.workspaceAllow.join(", ")} | lease: ${deps.leaseMode?.() ?? "none"}\n`);
+ const status = () => output.write(`host: ${listenHost}:${listenPort} | uptime: ${deps.uptime?.() ?? process.uptime()}s | turns: ${deps.activeTurns?.() ?? 0} | relay: ${deps.relayClient?.getState() ?? "off"} | bridgeId: ${deps.relayClient?.bridgeId ?? deps.bridgeId ?? "none"} | model: ${config.selectedModel?.id ?? "none"} | voice: ${config.voiceEnabled ? "on" : "off"} | workspaces: ${config.workspaceAllow.join(", ")} | lease: ${deps.leaseMode?.() ?? "none"}\n`);
  const action = async (key: string) => {
   switch (key) {
    case "s": { status(); const [gpu, voice] = await Promise.all([bounded(() => (deps.detectGpus ?? detectLocalGpus)(), []), bounded(() => (deps.probeVoice ?? probeLocalVoiceEngine)({ voiceBaseUrl: config.localVoiceBaseUrl, allowLanVoice: config.allowLanVoice }), { reachable: false, ttsReady: false, url: "" })]); output.write(`GPUs: ${gpu.map((g) => `${g.name} ${g.memoryTotalMb}/${g.memoryFreeMb} MiB`).join(", ") || "none"} | voice: ${config.voiceEnabled ? (voice.ttsReady ? "ready" : "down") : "off"}\n`); break; }

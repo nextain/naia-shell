@@ -124,6 +124,11 @@ pnpm -C packages/shell run dev
 git clone https://github.com/nextain/naia-agent.git ../naia-agent
 git clone https://github.com/nextain/naia-adk.git ../naia-adk
 
+# packages/shell/agent-pairing.json의 고정 webAgentCommit 체크아웃 및
+# @naia-adk/dashboard 의존성 설치
+git -C ../naia-agent checkout "$(node -p "require('./packages/shell/agent-pairing.json').webAgentCommit")"
+pnpm --dir ../naia-adk install --filter @naia-adk/dashboard... --no-frozen-lockfile
+
 # 통합 웹 셸 로컬 실행 (dev:web은 NAIA_WEB_AGENT_DIR과 NAIA_WEB_ADK_REPO만 필요하며
 # NAIA_WEB_NVA_ATLAS_SOURCE 없이 실행됩니다)
 NAIA_WEB_AGENT_DIR="$(pwd)/../naia-agent" \
@@ -205,7 +210,7 @@ BGM, 설정, 기록이 같은 폴더를 읽고 쓴다). 공개 `.naia` / `.nva` 
 
 ## 데스크톱 Tauri 빌드와 아키텍처 (뇌 · 몸 · 환경)
 
-나이아는 세 층을 나눕니다 (SoT: [`docs/brain-body-environment.md`](../docs/brain-body-environment.md)):
+나이아는 세 층을 나눕니다 (아키텍처 기준 문서: [`docs/brain-body-environment.md`](../docs/brain-body-environment.md)):
 
 ```text
 뇌 (naia-agent) ──gRPC──▶ 몸 (셸: 아바타 · 음성 I/O) + 환경 (사이드카: BGM · 파일 · 브라우저)
