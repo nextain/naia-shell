@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
+	isLoopbackTargetUrl,
 	isRemoteWssRelayTargetKey,
 	isRemoteWssRelayUrl,
 	LOCAL_BRIDGE_TOKEN_KEY,
@@ -1075,6 +1076,97 @@ describe("runPendingLocalBridgeAutoPair adapter fallback", () => {
 			);
 			expect(okProbe.ok).toBe(true);
 			expect(okWsFactory).toHaveBeenCalledTimes(1);
+		} finally {
+			resetLocalBridgeRelayTransport();
+			if (prevCapacitor === undefined) {
+				delete win.Capacitor;
+			} else {
+				win.Capacitor = prevCapacitor;
+			}
+		}
+	});
+
+	it("R21 fix3: strips trailing FQDN dots and rejects ::ffff:0:/0.* unspecified/loopback IPv4-mapped hosts on mobile requireRemoteRelay", async () => {
+		const win = window as unknown as {
+			Capacitor?: { isNativePlatform?: () => boolean };
+		};
+		const prevCapacitor = win.Capacitor;
+		win.Capacitor = { isNativePlatform: () => true };
+
+		try {
+			localStorage.clear();
+			sessionStorage.clear();
+			resetLocalBridgeRelayTransport();
+
+			expect(isLoopbackTargetUrl("http://localhost.:3940")).toBe(true);
+			expect(isLoopbackTargetUrl("http://foo.localhost.:3940")).toBe(true);
+			expect(isLoopbackTargetUrl("http://[::ffff:127.0.0.1]:3940")).toBe(true);
+
+			const badRelayUrls = [
+				"wss://localhost.:3940",
+				"wss://sub.localhost.:3940",
+				"wss://[::ffff:127.0.0.1]:3940",
+				"wss://[::ffff:0.0.0.0]:3940",
+			];
+
+			const fetchImpl = vi.fn(async () =>
+				jsonResponse({ ok: true, token: "should_not_be_fetched" }),
+			);
+			const wsFactory = vi.fn(() => {
+				throw new Error("webSocketFactory must not be called");
+			});
+
+			for (const badRelayUrl of badRelayUrls) {
+				expect(isRemoteWssRelayUrl(badRelayUrl)).toBe(false);
+				expect(isRemoteWssRelayTargetKey(`relay|${badRelayUrl}|br_1`)).toBe(
+					false,
+				);
+
+				const pairRes = await pairLocalBridge(
+					"http://127.0.0.1:3940",
+					"123456",
+					{
+						transportMode: "relay",
+						relayUrl: badRelayUrl,
+						bridgeId: "br_1",
+						fetchImpl: fetchImpl as unknown as typeof fetch,
+						webSocketFactory: wsFactory as unknown as (url: string) => WebSocket,
+					},
+				);
+				expect(pairRes.ok).toBe(false);
+				expect(pairRes.error).toBe(
+					"Remote wss:// relay URL and bridge ID are required on mobile",
+				);
+
+				const probeRes = await probeLocalBridge(
+					"http://127.0.0.1:3940",
+					fetchImpl as unknown as typeof fetch,
+					{
+						transportMode: "relay",
+						relayUrl: badRelayUrl,
+						bridgeId: "br_1",
+						webSocketFactory: wsFactory as unknown as (url: string) => WebSocket,
+					},
+				);
+				expect(probeRes.ok).toBe(false);
+				expect(probeRes.error).toBe(
+					"Remote wss:// relay URL and bridge ID are required on mobile",
+				);
+			}
+
+			expect(wsFactory).not.toHaveBeenCalled();
+			expect(fetchImpl).not.toHaveBeenCalled();
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+			expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+
+			for (const badRelayUrl of badRelayUrls) {
+				localStorage.clear();
+				sessionStorage.clear();
+				const targetKey = `relay|${badRelayUrl}|br_1`;
+				expect(setLocalBridgeToken("tok_bad_fqdn", true, targetKey)).toBe(true);
+				expect(getLocalBridgeToken(targetKey)).toBeNull();
+				expect(getLocalBridgeToken()).toBeNull();
+			}
 		} finally {
 			resetLocalBridgeRelayTransport();
 			if (prevCapacitor === undefined) {

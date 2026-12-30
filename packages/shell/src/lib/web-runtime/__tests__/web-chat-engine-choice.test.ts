@@ -546,4 +546,53 @@ describe("mobile vivari gate and in-flight install dedup lock", () => {
 		expect(statusDegenerate).toBe("direct");
 		expect(restoreDegenerate).not.toHaveBeenCalled();
 	});
+
+	it("R21 fix3: rejects trailing-dot FQDN loopback relay target key on mobile requireRemoteRelay (falls back to direct with zero restore calls)", async () => {
+		reset();
+		const win = window as unknown as {
+			Capacitor?: { isNativePlatform?: () => boolean };
+		};
+		const prevCapacitor = win.Capacitor;
+		win.Capacitor = { isNativePlatform: () => true };
+
+		try {
+			const mod = await import("../web-chat-engine-choice");
+			setWebChatEngine("local-bridge");
+			localStorage.setItem(
+				"naia-local-bridge-config",
+				JSON.stringify({
+					transportMode: "relay",
+					baseUrl: "http://127.0.0.1:3940",
+					relayUrl: "wss://localhost.:3940",
+					bridgeId: "br_1",
+					persistToken: true,
+				}),
+			);
+			localStorage.setItem("naia-local-bridge-token", "tok-bad-fqdn-relay");
+			localStorage.setItem(
+				"naia-local-bridge-token-target",
+				"relay|wss://localhost.:3940|br_1",
+			);
+
+			const restoreLocalBridge = vi.fn(async () => true);
+			const status = await mod.syncWebChatEngineWithAuth({
+				install: vi.fn(async () => ({ dispose: vi.fn() })),
+				resolveEngine: () => "direct",
+				isMobile: () => true,
+				canAutoStartDesktopBridge: () => false,
+				restoreLocalBridge,
+			});
+
+			expect(status).toBe("direct");
+			expect(getWebChatEngine()).toBe("direct");
+			expect(restoreLocalBridge).not.toHaveBeenCalled();
+		} finally {
+			if (prevCapacitor === undefined) {
+				delete win.Capacitor;
+			} else {
+				win.Capacitor = prevCapacitor;
+			}
+			reset();
+		}
+	});
 });

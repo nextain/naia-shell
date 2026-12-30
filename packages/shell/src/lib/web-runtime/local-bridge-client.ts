@@ -1111,7 +1111,10 @@ export function isRemoteWssRelayUrl(rawUrl: string | undefined): boolean {
 		const parsed = new URL(trimmed);
 		if (parsed.protocol !== "wss:") return false;
 		if (parsed.username || parsed.password) return false;
-		const normalized = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+		const normalized = parsed.hostname
+			.toLowerCase()
+			.replace(/^\[|\]$/g, "")
+			.replace(/\.+$/, "");
 		if (!normalized) return false;
 		if (
 			normalized === "localhost" ||
@@ -1119,9 +1122,12 @@ export function isRemoteWssRelayUrl(rawUrl: string | undefined): boolean {
 			normalized === "::1" ||
 			normalized === "0.0.0.0" ||
 			normalized === "::" ||
+			normalized.startsWith("0.") ||
 			normalized.startsWith("127.") ||
 			normalized.startsWith("::ffff:127.") ||
-			normalized.startsWith("::ffff:7f")
+			normalized.startsWith("::ffff:7f") ||
+			normalized.startsWith("::ffff:0.") ||
+			normalized.startsWith("::ffff:0:")
 		) {
 			return false;
 		}
@@ -1609,12 +1615,17 @@ export function clearLocalBridgeTokenIfCurrent(expected: {
 export function isLoopbackTargetUrl(targetUrl: string): boolean {
 	try {
 		const parsed = new URL(targetUrl);
-		const host = parsed.hostname.toLowerCase();
+		const host = parsed.hostname
+			.toLowerCase()
+			.replace(/^\[|\]$/g, "")
+			.replace(/\.+$/, "");
 		return (
 			host === "localhost" ||
+			host.endsWith(".localhost") ||
 			host === "::1" ||
-			host === "[::1]" ||
-			host.startsWith("127.")
+			host.startsWith("127.") ||
+			host.startsWith("::ffff:127.") ||
+			host.startsWith("::ffff:7f")
 		);
 	} catch {
 		return false;
