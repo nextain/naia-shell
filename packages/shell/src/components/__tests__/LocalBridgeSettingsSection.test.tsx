@@ -10678,6 +10678,23 @@ describe("LocalBridgeSettingsSection", () => {
 						"relay|wss://relay.example.test/relay/client|br_good_1",
 					);
 
+					const goodSnapshot: AccountMasterSnapshot = {
+						accountId: "acct_mobile_1",
+						masterBridgeId: "br_good_1",
+						masterEpoch: 4,
+						leaseUntil: Date.now() + 60_000,
+						relayUrl: "wss://relay.example.test/relay/client",
+						bridges: [
+							{
+								bridgeId: "br_good_1",
+								deviceName: "Good PC",
+								platform: "pc",
+								role: "master",
+								online: true,
+							},
+						],
+					};
+
 					const badSwitchSnapshot: AccountMasterSnapshot = {
 						accountId: "acct_mobile_1",
 						masterBridgeId: "br_bad_switch",
@@ -10695,10 +10712,14 @@ describe("LocalBridgeSettingsSection", () => {
 						],
 					};
 
+					let activeSnapshot: AccountMasterSnapshot = goodSnapshot;
+					let masterBridgeFetches = 0;
+
 					const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
 						const url = String(input);
 						if (url.includes("/v1/account/master-bridge")) {
-							return jsonResponse(badSwitchSnapshot);
+							masterBridgeFetches += 1;
+							return jsonResponse(activeSnapshot);
 						}
 						return jsonResponse({ ok: true });
 					});
@@ -10713,21 +10734,25 @@ describe("LocalBridgeSettingsSection", () => {
 					);
 
 					await waitFor(() => {
+						expect(masterBridgeFetches).toBeGreaterThanOrEqual(1);
+						const refreshBtn = screen.getByTestId(
+							"account-bridge-refresh-btn",
+						) as HTMLButtonElement;
+						expect(refreshBtn.disabled).toBe(false);
+					});
+					await new Promise((r) => setTimeout(r, 30));
+
+					activeSnapshot = badSwitchSnapshot;
+					wsCtorSpy.mockClear();
+					fireEvent.click(screen.getByTestId("account-bridge-refresh-btn"));
+
+					await waitFor(() => {
 						expect(
 							screen.getByTestId("local-bridge-pair-status").textContent ?? "",
 						).toContain(t("localBridge.mobileRemoteWssRequired"));
 					});
 
-					const blockedWsCalls = wsCtorSpy.mock.calls.filter(([url]) => {
-						const s = String(url);
-						return (
-							s.includes("localhost") ||
-							s.includes("127.0.0.1") ||
-							s.includes("br_bad_switch") ||
-							s.startsWith("ws://")
-						);
-					});
-					expect(blockedWsCalls).toHaveLength(0);
+					expect(wsCtorSpy).not.toHaveBeenCalled();
 					expect(loadLocalBridgeConfig().relayUrl).toBe(
 						"wss://relay.example.test/relay/client",
 					);
