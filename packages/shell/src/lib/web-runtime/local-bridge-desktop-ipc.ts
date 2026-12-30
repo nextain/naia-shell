@@ -339,13 +339,16 @@ export function onDesktopSidecarStopped(listener: () => void): () => void {
 
 export async function stopDesktopSidecar(
 	deps?: Pick<DesktopBridgeIpcDeps, "invokeFn">,
+	options?: { notifyListeners?: boolean },
 ): Promise<void> {
 	await invokeSidecarCommand("naia_bridge_sidecar_stop", deps);
-	for (const listener of desktopSidecarStopListeners) {
-		try {
-			listener();
-		} catch {
-			// ignore listener error
+	if (options?.notifyListeners !== false) {
+		for (const listener of desktopSidecarStopListeners) {
+			try {
+				listener();
+			} catch {
+				// ignore listener error
+			}
 		}
 	}
 }
@@ -530,7 +533,7 @@ export async function autoStartAndPairDesktopBridge(
 				message: "aborted",
 			};
 		}
-		await stopDesktopSidecar(deps).catch(() => {});
+		await stopDesktopSidecar(deps, { notifyListeners: false }).catch(() => {});
 		if (isAborted()) {
 			return {
 				ok: false,

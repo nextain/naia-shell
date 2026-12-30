@@ -15,7 +15,10 @@ import {
 	saveLocalBridgeConfig,
 	setLocalBridgeToken,
 } from "../local-bridge-client";
-import { autoStartAndPairDesktopBridge } from "../local-bridge-desktop-ipc";
+import {
+	autoStartAndPairDesktopBridge,
+	stopDesktopSidecar,
+} from "../local-bridge-desktop-ipc";
 
 describe("desktop-bridge-boot (#11 zero-setup auto-master boot)", () => {
 	beforeEach(() => {
@@ -525,5 +528,128 @@ describe("desktop-bridge-boot (#11 zero-setup auto-master boot)", () => {
 		expect(bindAccount).not.toHaveBeenCalled();
 		expect(autoStartAndPair).toHaveBeenCalledTimes(1);
 		stop();
+	});
+
+	it("R14 fix1: internal consumed pairing-code recovery stop does not abort desktop auto-boot", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy",
+			persistToken: true,
+			transportMode: "http",
+		});
+
+		let startCalls = 0;
+		const startArgsList: Array<Record<string, unknown> | undefined> = [];
+		const invokeFn = vi.fn(
+			async (cmd: string, args?: Record<string, unknown>) => {
+				if (cmd === "naia_bridge_sidecar_start") {
+					startCalls += 1;
+					startArgsList.push(args);
+					if (startCalls === 1) {
+						return {
+							running: true,
+							mode: "embedded",
+							host: "127.0.0.1",
+							port: 44610,
+							pairing_code: "111111",
+							bridge_id: "br_r14_fix1",
+							error: null,
+						};
+					}
+					return {
+						running: true,
+						mode: "embedded",
+						host: "127.0.0.1",
+						port: 44611,
+						pairing_code: "222222",
+						bridge_id: "br_r14_fix1",
+						error: null,
+					};
+				}
+				if (cmd === "naia_bridge_sidecar_stop") {
+					return true;
+				}
+				return true;
+			},
+		);
+
+		let pairCalls = 0;
+		const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+			pairCalls += 1;
+			const body = JSON.parse(String(init?.body ?? "{}")) as { code?: string };
+			if (pairCalls === 1) {
+				expect(body.code).toBe("111111");
+				return new Response(
+					JSON.stringify({ error: "No active pairing code" }),
+					{ status: 400, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			expect(body.code).toBe("222222");
+			return new Response(
+				JSON.stringify({
+					token: "tok_r14_fix1_fresh",
+					tokenId: "tid-fix1",
+					expiresAt: Date.now() + 60_000,
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		});
+
+		const activateEngine = vi.fn();
+		const bindAccount = vi.fn();
+
+		const res = await ensureDesktopBridgeAutoMasterBoot({
+			isDesktopWebCore: () => true,
+			isMasWebCore: () => false,
+			isDesktopBridgeIpcAvailable: () => true,
+			autoStartAndPair: (deps) =>
+				autoStartAndPairDesktopBridge({
+					...deps,
+					workspaceAllow: [],
+					allowExec: false,
+					allowBrowser: false,
+					relayUrl: "",
+					invokeFn,
+					fetchImpl: fetchImpl as unknown as typeof fetch,
+				}),
+			activateEngine,
+			bindAccount,
+			getAccountToken: () => null,
+		});
+
+		expect(res).toEqual({
+			status: "started_unbound",
+			baseUrl: "http://127.0.0.1:44611",
+			bridgeId: "br_r14_fix1",
+		});
+		expect(invokeFn).toHaveBeenCalledWith("naia_bridge_sidecar_stop", undefined);
+		expect(startCalls).toBe(2);
+		expect(startArgsList[1]).toMatchObject({ forceRestart: true });
+		expect(pairCalls).toBe(2);
+		expect(activateEngine).toHaveBeenCalledWith({
+			baseUrl: "http://127.0.0.1:44611",
+		});
+		const expectedTargetKey = getLocalBridgeTargetKey({
+			...loadLocalBridgeConfig(),
+			transportMode: "http",
+			baseUrl: "http://127.0.0.1:44611",
+		});
+		expect(getLocalBridgeToken(expectedTargetKey)).toBe("tok_r14_fix1_fresh");
+
+		// External user/UI stopDesktopSidecar still notifies listeners and invalidates cached boot state
+		await stopDesktopSidecar({ invokeFn });
+		clearLocalBridgeToken();
+		const afterExternalStop = await ensureDesktopBridgeAutoMasterBoot({
+			isDesktopWebCore: () => true,
+			isMasWebCore: () => false,
+			isDesktopBridgeIpcAvailable: () => true,
+			autoStartAndPair: vi.fn(),
+			activateEngine,
+			bindAccount,
+			getAccountToken: () => null,
+		});
+		expect(afterExternalStop).toEqual({ status: "skipped" });
 	});
 });
