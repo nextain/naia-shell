@@ -3237,6 +3237,12 @@ export function LocalBridgeSettingsSection({
 				setPairCode("");
 				setEnabled(true);
 				saveLocalBridgeConfig(commitCfg);
+				persistDesktopPermissions(
+					desktopWorkspaceAllow,
+					desktopAllowExec,
+					desktopAllowBrowser,
+					commitCfg,
+				);
 				activateLocalBridgeEngine({
 					baseUrl: commitCfg.baseUrl,
 					fetchImpl,
@@ -3953,15 +3959,21 @@ export function LocalBridgeSettingsSection({
 													requireRemoteRelay || e.target.value === "relay"
 														? "relay"
 														: "http";
-												applyManualTargetConfigPatch({
+												const prevCfg = configRef.current;
+												const nextCfg = applyManualTargetConfigPatch({
 													transportMode: nextMode,
 												});
-												persistDesktopPermissions(
-													desktopWorkspaceAllow,
-													desktopAllowExec,
-													desktopAllowBrowser,
-													{ transportMode: nextMode },
-												);
+												if (
+													pendingDiscoveryDraftRef.current === null &&
+													configRef.current !== prevCfg
+												) {
+													persistDesktopPermissions(
+														desktopWorkspaceAllow,
+														desktopAllowExec,
+														desktopAllowBrowser,
+														nextCfg,
+													);
+												}
 											}}
 										>
 											{!requireRemoteRelay && (
@@ -3989,15 +4001,21 @@ export function LocalBridgeSettingsSection({
 													value={connectionFormConfig.relayUrl ?? ""}
 													onChange={(e) => {
 														const nextRelayUrl = e.target.value;
-														applyManualTargetConfigPatch({
+														const prevCfg = configRef.current;
+														const nextCfg = applyManualTargetConfigPatch({
 															relayUrl: nextRelayUrl,
 														});
-														persistDesktopPermissions(
-															desktopWorkspaceAllow,
-															desktopAllowExec,
-															desktopAllowBrowser,
-															{ relayUrl: nextRelayUrl },
-														);
+														if (
+															pendingDiscoveryDraftRef.current === null &&
+															configRef.current !== prevCfg
+														) {
+															persistDesktopPermissions(
+																desktopWorkspaceAllow,
+																desktopAllowExec,
+																desktopAllowBrowser,
+																nextCfg,
+															);
+														}
 													}}
 													placeholder={t("localBridge.relayUrlPlaceholder")}
 												/>
@@ -4013,15 +4031,21 @@ export function LocalBridgeSettingsSection({
 													value={connectionFormConfig.bridgeId ?? ""}
 													onChange={(e) => {
 														const nextBridgeId = e.target.value;
-														applyManualTargetConfigPatch({
+														const prevCfg = configRef.current;
+														const nextCfg = applyManualTargetConfigPatch({
 															bridgeId: nextBridgeId,
 														});
-														persistDesktopPermissions(
-															desktopWorkspaceAllow,
-															desktopAllowExec,
-															desktopAllowBrowser,
-															{ bridgeId: nextBridgeId },
-														);
+														if (
+															pendingDiscoveryDraftRef.current === null &&
+															configRef.current !== prevCfg
+														) {
+															persistDesktopPermissions(
+																desktopWorkspaceAllow,
+																desktopAllowExec,
+																desktopAllowBrowser,
+																nextCfg,
+															);
+														}
 													}}
 													placeholder={t("localBridge.bridgeId")}
 												/>

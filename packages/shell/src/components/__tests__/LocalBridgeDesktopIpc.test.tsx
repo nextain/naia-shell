@@ -7,10 +7,14 @@ import {
 	LOCAL_BRIDGE_CONFIG_KEY,
 	LOCAL_BRIDGE_TOKEN_KEY,
 	clearLocalBridgeToken,
+	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
 	getLocalBridgeTokenTargetKey,
 	loadLocalBridgeConfig,
 	resetLocalBridgeRelayTransport,
+	resetPendingLocalBridgeHashDiscoveryForTests,
+	saveLocalBridgeConfig,
+	setLocalBridgeToken,
 } from "../../lib/web-runtime/local-bridge-client";
 import type {
 	AccountMasterDiscoveryClient,
@@ -1015,5 +1019,247 @@ describe("LocalBridgeDesktopIpc & LocalBridgeSettingsSection (Phase 2d)", () => 
 		expect(getLocalBridgeToken("http|http://127.0.0.1:47112")).toBe(
 			"tok_desktop_b7_fresh",
 		);
+	});
+
+	it("R24 fix3: draft edits while pendingDiscoveryDraft is active never call naia_bridge_set_config, and persistDesktopPermissions writes confirmed target only after handlePair succeeds", async () => {
+		await setLocale("en");
+		const origHash = window.location.hash;
+
+		const goodRelayUrl = "wss://relay.example.test/relay/client";
+		const goodBridgeId = "br_good_desktop";
+		const editedRelayUrl = "wss://edited-desktop.example.test/relay/client";
+		const editedBridgeId = "br_edited_desktop";
+
+		class R24DesktopDraftRelayWs extends EventTarget {
+			static readonly CONNECTING = 0;
+			static readonly OPEN = 1;
+			static readonly CLOSING = 2;
+			static readonly CLOSED = 3;
+
+			readonly url: string;
+			readyState = R24DesktopDraftRelayWs.CONNECTING;
+			onopen: ((ev: Event) => void) | null = null;
+			onmessage: ((ev: MessageEvent) => void) | null = null;
+			onerror: ((ev: Event) => void) | null = null;
+			onclose: ((ev: CloseEvent) => void) | null = null;
+
+			constructor(url: string) {
+				super();
+				this.url = url;
+				queueMicrotask(() => {
+					if (this.readyState !== R24DesktopDraftRelayWs.CONNECTING) return;
+					this.readyState = R24DesktopDraftRelayWs.OPEN;
+					const ev = new Event("open");
+					this.onopen?.(ev);
+					this.dispatchEvent(ev);
+				});
+			}
+
+			send(raw: string): void {
+				const msg = JSON.parse(raw) as {
+					type?: string;
+					requestId?: string;
+					path?: string;
+					code?: string;
+				};
+				if (msg.type === "client_pair") {
+					const matchesEdited =
+						this.url.includes("edited-desktop.example.test") &&
+						this.url.includes(`bridgeId=${editedBridgeId}`) &&
+						msg.code === "654321";
+					queueMicrotask(() => {
+						const payload = matchesEdited
+							? {
+									type: "client_pair_result",
+									ok: true,
+									token: "tok_confirmed_desktop",
+									expiresAt: Date.now() + 86_400_000,
+								}
+							: {
+									type: "client_pair_result",
+									ok: false,
+									error: "unexpected_target",
+								};
+						const ev = new MessageEvent("message", {
+							data: JSON.stringify(payload),
+						});
+						this.onmessage?.(ev);
+						this.dispatchEvent(ev);
+					});
+					return;
+				}
+				if (msg.type === "rpc_request" && msg.requestId) {
+					queueMicrotask(() => {
+						const body = msg.path?.includes("/v1/adapters")
+							? { ok: true, adapters: [{ id: "agy", available: true }] }
+							: { ok: true };
+						const ev = new MessageEvent("message", {
+							data: JSON.stringify({
+								type: "rpc_response",
+								requestId: msg.requestId,
+								status: 200,
+								headers: { "content-type": "application/json" },
+								body,
+							}),
+						});
+						this.onmessage?.(ev);
+						this.dispatchEvent(ev);
+					});
+				}
+			}
+
+			close(): void {
+				this.readyState = R24DesktopDraftRelayWs.CLOSED;
+				const ev = new CloseEvent("close");
+				this.onclose?.(ev);
+				this.dispatchEvent(ev);
+			}
+		}
+
+		vi.stubGlobal("WebSocket", R24DesktopDraftRelayWs as unknown as typeof WebSocket);
+		try {
+			resetPendingLocalBridgeHashDiscoveryForTests();
+			resetLocalBridgeRelayTransport();
+			localStorage.clear();
+			sessionStorage.clear();
+
+			localStorage.setItem("naia-adk-path", "/tmp/test-adk-r24-draft");
+			const activeCfg = {
+				baseUrl: "http://127.0.0.1:3940",
+				adapter: "agy" as const,
+				persistToken: true,
+				transportMode: "relay" as const,
+				relayUrl: goodRelayUrl,
+				bridgeId: goodBridgeId,
+			};
+			saveLocalBridgeConfig(activeCfg);
+			const activeTargetKey = getLocalBridgeTargetKey(activeCfg);
+			setLocalBridgeToken("tok_good_desktop", true, activeTargetKey);
+
+			let storedDesktopConfig = {
+				base_url: "http://127.0.0.1:3940",
+				transport_mode: "relay",
+				relay_url: goodRelayUrl,
+				bridge_id: goodBridgeId,
+				workspace_allow: [] as string[],
+				allow_exec: false,
+				allow_browser: false,
+			};
+
+			const invokeMock = vi.fn<DesktopIpcInvoke>(
+				async (cmd: string, args?: Record<string, unknown>) => {
+					if (cmd === "naia_bridge_sidecar_status") {
+						return {
+							running: false,
+							mode: "stopped",
+							host: null,
+							port: null,
+							pairing_code: null,
+							error: null,
+						};
+					}
+					if (cmd === "naia_bridge_get_config") {
+						return { ...storedDesktopConfig };
+					}
+					if (cmd === "naia_bridge_set_config") {
+						const next = args?.config as typeof storedDesktopConfig | undefined;
+						if (next) storedDesktopConfig = { ...next };
+						return true;
+					}
+					throw new Error(`unexpected command: ${cmd}`);
+				},
+			);
+
+			const fetchMock = vi.fn(async () => jsonResponse({ ok: true }));
+
+			// Discovery hash pointing to a different target creates pendingDiscoveryDraft
+			// while keeping the active paired session intact.
+			window.location.hash = `#naia-bridge?relay=${encodeURIComponent("wss://other.example.test/relay/client")}&bridge=br_other_desktop`;
+
+			render(
+				<LocalBridgeSettingsSection
+					desktopIpc={{ invokeFn: invokeMock }}
+					fetchImpl={fetchMock as unknown as typeof fetch}
+				/>,
+			);
+
+			// Open Advanced Connection and wait for pending discovery draft to populate inputs
+			fireEvent.click(
+				screen.getByTestId("local-bridge-advanced-connection-summary"),
+			);
+			await waitFor(() => {
+				expect(
+					(screen.getByTestId("local-bridge-relay-url") as HTMLInputElement)
+						.value,
+				).toBe("wss://other.example.test/relay/client");
+				expect(
+					(screen.getByTestId("local-bridge-bridge-id") as HTMLInputElement)
+						.value,
+				).toBe("br_other_desktop");
+			});
+
+			// Edit relay URL, bridge ID, switch transport mode to http, then back to relay
+			fireEvent.change(screen.getByTestId("local-bridge-relay-url"), {
+				target: { value: editedRelayUrl },
+			});
+			fireEvent.change(screen.getByTestId("local-bridge-bridge-id"), {
+				target: { value: editedBridgeId },
+			});
+			fireEvent.change(screen.getByTestId("local-bridge-transport-mode"), {
+				target: { value: "http" },
+			});
+			fireEvent.change(screen.getByTestId("local-bridge-transport-mode"), {
+				target: { value: "relay" },
+			});
+			fireEvent.change(screen.getByTestId("local-bridge-relay-url"), {
+				target: { value: editedRelayUrl },
+			});
+			fireEvent.change(screen.getByTestId("local-bridge-bridge-id"), {
+				target: { value: editedBridgeId },
+			});
+
+			await new Promise((r) => setTimeout(r, 20));
+
+			// Desktop config IPC must NEVER have been mutated during draft edits
+			const setConfigCallsBeforePair = invokeMock.mock.calls.filter(
+				([cmd]) => cmd === "naia_bridge_set_config",
+			);
+			expect(setConfigCallsBeforePair).toHaveLength(0);
+			expect(storedDesktopConfig.transport_mode).toBe("relay");
+			expect(storedDesktopConfig.relay_url).toBe(goodRelayUrl);
+			expect(storedDesktopConfig.bridge_id).toBe(goodBridgeId);
+			expect(loadLocalBridgeConfig().transportMode).toBe("relay");
+			expect(loadLocalBridgeConfig().relayUrl).toBe(goodRelayUrl);
+			expect(loadLocalBridgeConfig().bridgeId).toBe(goodBridgeId);
+			expect(getLocalBridgeToken(activeTargetKey)).toBe("tok_good_desktop");
+
+			// Submit a valid pairing code against the edited draft target
+			fireEvent.change(screen.getByTestId("local-bridge-pair-code"), {
+				target: { value: "654321" },
+			});
+			fireEvent.click(screen.getByTestId("local-bridge-pair-btn"));
+
+			await waitFor(() => {
+				const setConfigCallsAfterPair = invokeMock.mock.calls.filter(
+					([cmd]) => cmd === "naia_bridge_set_config",
+				);
+				expect(setConfigCallsAfterPair.length).toBeGreaterThanOrEqual(1);
+			});
+
+			expect(storedDesktopConfig.transport_mode).toBe("relay");
+			expect(storedDesktopConfig.relay_url).toBe(editedRelayUrl);
+			expect(storedDesktopConfig.bridge_id).toBe(editedBridgeId);
+			expect(loadLocalBridgeConfig().transportMode).toBe("relay");
+			expect(loadLocalBridgeConfig().relayUrl).toBe(editedRelayUrl);
+			expect(loadLocalBridgeConfig().bridgeId).toBe(editedBridgeId);
+			expect(
+				getLocalBridgeToken(`relay|${editedRelayUrl}|${editedBridgeId}`),
+			).toBe("tok_confirmed_desktop");
+		} finally {
+			window.location.hash = origHash;
+			resetPendingLocalBridgeHashDiscoveryForTests();
+			resetLocalBridgeRelayTransport();
+			vi.unstubAllGlobals();
+		}
 	});
 });
