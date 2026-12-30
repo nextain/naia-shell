@@ -231,6 +231,10 @@ export function LocalBridgeSettingsSection({
 	const [pendingDiscoveryDraft, setPendingDiscoveryDraft] =
 		useState<LocalBridgeConfig | null>(null);
 	const pendingDiscoveryDraftRef = useRef<LocalBridgeConfig | null>(null);
+	const clearPendingDiscoveryDraft = useCallback(() => {
+		pendingDiscoveryDraftRef.current = null;
+		setPendingDiscoveryDraft(null);
+	}, []);
 	const lastCommittedEndpointRef = useRef<string>(
 		normalizeLoopbackEndpointInput(loadLocalBridgeConfig().endpoint) ?? "",
 	);
@@ -1341,6 +1345,8 @@ export function LocalBridgeSettingsSection({
 					message: t("localBridge.accountQuickConnectSuccess"),
 				};
 				setLastLocalBridgeHealth(null);
+				clearPendingDiscoveryDraft();
+				configRef.current = nextCfg;
 				setConfig(nextCfg);
 				setHealth(null);
 				setAuthReadyTargetKey(null);
@@ -1421,8 +1427,7 @@ export function LocalBridgeSettingsSection({
 				getLocalBridgeToken(existingTargetKey) !== null;
 			const candidateTargetKey = getLocalBridgeTargetKey(candidateNext);
 			if (!hasActivePairedSession || candidateTargetKey === existingTargetKey) {
-				pendingDiscoveryDraftRef.current = null;
-				setPendingDiscoveryDraft(null);
+				clearPendingDiscoveryDraft();
 				saveLocalBridgeConfig(candidateNext);
 				configRef.current = candidateNext;
 				setConfig(candidateNext);
@@ -2051,9 +2056,48 @@ export function LocalBridgeSettingsSection({
 	const applyManualTargetConfigPatch = useCallback(
 		(patch: Partial<LocalBridgeConfig>): LocalBridgeConfig => {
 			const draftBase = pendingDiscoveryDraftRef.current;
+			if (
+				draftBase !== null &&
+				getLocalBridgeToken(getLocalBridgeTargetKey(configRef.current)) !== null
+			) {
+				const nextTransportMode =
+					patch.transportMode ??
+					draftBase.transportMode ??
+					configRef.current.transportMode;
+				const nextDraft: LocalBridgeConfig = {
+					...draftBase,
+					...patch,
+					...(nextTransportMode === "relay"
+						? { embeddedSidecar: undefined }
+						: {
+								embeddedSidecar: false,
+								bridgeId: patch.bridgeId?.trim() || undefined,
+							}),
+				};
+				if (
+					getLocalBridgeTargetKey(nextDraft) !==
+					getLocalBridgeTargetKey(draftBase)
+				) {
+					abortPendingQuickConnect();
+					if (manualPairAbortRef.current) {
+						manualPairAbortRef.current.abort();
+						manualPairAbortRef.current = null;
+						setBusy(false);
+					}
+				}
+				if (
+					getLocalBridgeTargetKey(nextDraft) ===
+					getLocalBridgeTargetKey(configRef.current)
+				) {
+					clearPendingDiscoveryDraft();
+					return configRef.current;
+				}
+				pendingDiscoveryDraftRef.current = nextDraft;
+				setPendingDiscoveryDraft(nextDraft);
+				return nextDraft;
+			}
 			if (draftBase) {
-				pendingDiscoveryDraftRef.current = null;
-				setPendingDiscoveryDraft(null);
+				clearPendingDiscoveryDraft();
 			}
 			const prevTargetKey = getLocalBridgeTargetKey(configRef.current);
 			const storedTokenTarget = getLocalBridgeTokenTargetKey();
@@ -2099,6 +2143,7 @@ export function LocalBridgeSettingsSection({
 		[
 			updateConfig,
 			abortPendingQuickConnect,
+			clearPendingDiscoveryDraft,
 			invalidateLocalBridgeSession,
 			invalidatePendingManagedOps,
 		],
@@ -2112,6 +2157,7 @@ export function LocalBridgeSettingsSection({
 			if (directUrl && directUrl.trim().length > 0) {
 				const trimmed = directUrl.trim();
 				userPinnedDirectUrlRef.current = true;
+				clearPendingDiscoveryDraft();
 				const nextCfg = applyManualTargetConfigPatch({
 					transportMode: "http",
 					baseUrl: trimmed,
@@ -2148,6 +2194,7 @@ export function LocalBridgeSettingsSection({
 					setStatusMessage(t("localBridge.mobileRemoteWssRequired"));
 					return;
 				}
+				clearPendingDiscoveryDraft();
 				const nextCfg = applyManualTargetConfigPatch({
 					transportMode: "relay",
 					relayUrl: resolved.relayUrl,
@@ -2171,6 +2218,7 @@ export function LocalBridgeSettingsSection({
 		[
 			abortPendingQuickConnect,
 			applyManualTargetConfigPatch,
+			clearPendingDiscoveryDraft,
 			fetchImpl,
 			requireRemoteRelay,
 		],
@@ -2273,6 +2321,8 @@ export function LocalBridgeSettingsSection({
 					justPairedTargetRef.current = getLocalBridgeTargetKey(nextCfg);
 					pairingGenRef.current += 1;
 					setLastLocalBridgeHealth(null);
+					clearPendingDiscoveryDraft();
+					configRef.current = nextCfg;
 					setConfig(nextCfg);
 					setHealth(null);
 					setAuthReadyTargetKey(null);
@@ -2305,6 +2355,7 @@ export function LocalBridgeSettingsSection({
 			}
 		},
 		[
+			clearPendingDiscoveryDraft,
 			desktopAvailable,
 			fetchImpl,
 			invalidatePendingManagedOps,
@@ -2339,6 +2390,7 @@ export function LocalBridgeSettingsSection({
 				current.relayUrl !== resolved.relayUrl ||
 				current.bridgeId !== resolved.bridgeId
 			) {
+				clearPendingDiscoveryDraft();
 				targetChangeSeqRef.current += 1;
 				invalidatePendingManagedOps();
 				if (manualPairAbortRef.current || desktopPairAbortRef.current) {
@@ -2397,6 +2449,7 @@ export function LocalBridgeSettingsSection({
 		[
 			autoPairAccountMaster,
 			cancelPendingProbe,
+			clearPendingDiscoveryDraft,
 			fetchImpl,
 			invalidateLocalBridgeSession,
 			invalidatePendingManagedOps,
@@ -2528,6 +2581,7 @@ export function LocalBridgeSettingsSection({
 			setLastLocalBridgeHealth(null);
 			setHealth(null);
 			setAuthReadyTargetKey(null);
+			clearPendingDiscoveryDraft();
 			configRef.current = nextConfig;
 			setConfig(nextConfig);
 			saveLocalBridgeConfig(nextConfig);
@@ -2638,6 +2692,7 @@ export function LocalBridgeSettingsSection({
 			if (!isRevokeStillCurrent()) return;
 			pairingGenRef.current += 1;
 			pendingPairSuccessRef.current = null;
+			clearPendingDiscoveryDraft();
 			setAuthReadyTargetKey(null);
 			setDesktopSnapshot((prev) =>
 				prev
@@ -3174,8 +3229,7 @@ export function LocalBridgeSettingsSection({
 				setLastLocalBridgeHealth(null);
 				setHealth(null);
 				setAuthReadyTargetKey(null);
-				pendingDiscoveryDraftRef.current = null;
-				setPendingDiscoveryDraft(null);
+				clearPendingDiscoveryDraft();
 				configRef.current = commitCfg;
 				setConfig(commitCfg);
 				setPaired(true);
@@ -3288,6 +3342,7 @@ export function LocalBridgeSettingsSection({
 			if (!revokedOrigin || !isRevokeStillCurrent()) return;
 			pairingGenRef.current += 1;
 			pendingPairSuccessRef.current = null;
+			clearPendingDiscoveryDraft();
 			setAuthReadyTargetKey(null);
 			setPaired(false);
 			setEnabled(false);

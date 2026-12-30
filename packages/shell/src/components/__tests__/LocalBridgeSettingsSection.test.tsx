@@ -11338,5 +11338,391 @@ describe("LocalBridgeSettingsSection", () => {
 				}
 			}
 		});
+
+		it("R24 Fix2 (r1 Blocker #1): editing a discovered replacement draft keeps active paired session intact and targets edited draft on Pair", async () => {
+			setLocale("en");
+			const win = window as unknown as {
+				Capacitor?: { isNativePlatform?: () => boolean };
+			};
+			const prevCapacitor = win.Capacitor;
+			const origWebSocket = globalThis.WebSocket;
+			const origHash = window.location.hash;
+			const tokenClearedSpy = vi.fn();
+			const unsubCleared = onLocalBridgeTokenCleared(tokenClearedSpy);
+
+			const pairAttempts: Array<{ url: string; bridgeId?: string }> = [];
+
+			class MockDraftEditRelayWs {
+				static readonly CONNECTING = 0;
+				static readonly OPEN = 1;
+				static readonly CLOSING = 2;
+				static readonly CLOSED = 3;
+				readyState = MockDraftEditRelayWs.CONNECTING;
+				private readonly listeners = new Map<string, Set<(ev: unknown) => void>>();
+				constructor(public readonly url: string) {
+					queueMicrotask(() => {
+						this.readyState = MockDraftEditRelayWs.OPEN;
+						this.emit("open", {});
+					});
+				}
+				addEventListener(type: string, fn: (ev: unknown) => void) {
+					if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+					this.listeners.get(type)!.add(fn);
+				}
+				removeEventListener(type: string, fn: (ev: unknown) => void) {
+					this.listeners.get(type)?.delete(fn);
+				}
+				emit(type: string, ev: unknown) {
+					for (const fn of this.listeners.get(type) ?? []) fn(ev);
+				}
+				send(raw: string) {
+					const msg = JSON.parse(raw) as {
+						type?: string;
+						bridgeId?: string;
+						requestId?: string;
+						path?: string;
+					};
+					if (msg.type === "client_pair") {
+						pairAttempts.push({ url: this.url, bridgeId: msg.bridgeId });
+						queueMicrotask(() => {
+							this.emit("message", {
+								data: JSON.stringify({
+									type: "client_pair_result",
+									ok: false,
+									errorCode: "invalid_pairing_code",
+								}),
+							});
+						});
+						return;
+					}
+					if (msg.type === "relay_http_request" && msg.requestId) {
+						queueMicrotask(() => {
+							const status = msg.path?.includes("/v1/pair/exchange") ? 401 : 200;
+							const body = msg.path?.includes("/v1/pair/exchange")
+								? JSON.stringify({ error: "invalid_pairing_code" })
+								: JSON.stringify({
+										ok: true,
+										adapters: [{ id: "agy", available: true }],
+									});
+							this.emit("message", {
+								data: JSON.stringify({
+									type: "relay_http_response",
+									requestId: msg.requestId,
+									status,
+									headers: { "content-type": "application/json" },
+									body,
+								}),
+							});
+						});
+					}
+				}
+				close() {
+					this.readyState = MockDraftEditRelayWs.CLOSED;
+				}
+			}
+
+			try {
+				win.Capacitor = { isNativePlatform: () => true };
+				globalThis.WebSocket = MockDraftEditRelayWs as unknown as typeof WebSocket;
+
+				const goodRelayUrl = "wss://relay.example.test/relay/client";
+				const goodBridgeId = "br_good_1";
+				const goodTargetKey = `relay|${goodRelayUrl}|${goodBridgeId}`;
+
+				resetPendingLocalBridgeHashDiscoveryForTests();
+				resetLocalBridgeRelayTransport();
+				localStorage.clear();
+				sessionStorage.clear();
+				saveLocalBridgeConfig({
+					baseUrl: "http://127.0.0.1:3940",
+					adapter: "agy",
+					persistToken: true,
+					transportMode: "relay",
+					relayUrl: goodRelayUrl,
+					bridgeId: goodBridgeId,
+				});
+				setLocalBridgeToken("tok_good_1", true, goodTargetKey);
+
+				window.location.hash = `#naia-bridge?relay=${encodeURIComponent("wss://other.example.test/relay/client")}&bridge=br_other`;
+				const fetchImpl = vi.fn(async () => jsonResponse({ ok: true }));
+				render(
+					<LocalBridgeSettingsSection
+						viewMode="full"
+						fetchImpl={fetchImpl as unknown as typeof fetch}
+					/>,
+				);
+
+				await waitFor(() => {
+					expect(
+						(screen.getByTestId("local-bridge-relay-url") as HTMLInputElement)
+							.value,
+					).toBe("wss://other.example.test/relay/client");
+					expect(
+						(screen.getByTestId("local-bridge-bridge-id") as HTMLInputElement)
+							.value,
+					).toBe("br_other");
+				});
+
+				// Edit relay URL and bridge ID while discovery draft is active
+				fireEvent.change(screen.getByTestId("local-bridge-relay-url"), {
+					target: { value: "wss://edited.example.test/relay/client" },
+				});
+				fireEvent.change(screen.getByTestId("local-bridge-bridge-id"), {
+					target: { value: "br_edited" },
+				});
+
+				expect(
+					(screen.getByTestId("local-bridge-relay-url") as HTMLInputElement)
+						.value,
+				).toBe("wss://edited.example.test/relay/client");
+				expect(
+					(screen.getByTestId("local-bridge-bridge-id") as HTMLInputElement)
+						.value,
+				).toBe("br_edited");
+				expect(loadLocalBridgeConfig().relayUrl).toBe(goodRelayUrl);
+				expect(loadLocalBridgeConfig().bridgeId).toBe(goodBridgeId);
+				expect(getLocalBridgeToken(goodTargetKey)).toBe("tok_good_1");
+				expect(tokenClearedSpy).toHaveBeenCalledTimes(0);
+
+				// Attempt pairing with a failing code -> sends client_pair to edited draft while preserving active session
+				fireEvent.change(screen.getByTestId("local-bridge-pair-code"), {
+					target: { value: "999999" },
+				});
+				fireEvent.click(screen.getByTestId("local-bridge-pair-btn"));
+
+				await waitFor(() => {
+					expect(pairAttempts.length).toBe(1);
+					expect(pairAttempts[0]?.url).toContain("edited.example.test");
+					expect(pairAttempts[0]?.url).toContain("bridgeId=br_edited");
+					expect(pairAttempts[0]?.bridgeId).toBe("br_edited");
+					expect(
+						(screen.getByTestId("local-bridge-pair-btn") as HTMLButtonElement)
+							.disabled,
+					).toBe(false);
+				});
+
+				expect(loadLocalBridgeConfig().relayUrl).toBe(goodRelayUrl);
+				expect(loadLocalBridgeConfig().bridgeId).toBe(goodBridgeId);
+				expect(getLocalBridgeToken(goodTargetKey)).toBe("tok_good_1");
+				expect(tokenClearedSpy).toHaveBeenCalledTimes(0);
+			} finally {
+				unsubCleared();
+				resetPendingLocalBridgeHashDiscoveryForTests();
+				resetLocalBridgeRelayTransport();
+				globalThis.WebSocket = origWebSocket;
+				window.location.hash = origHash;
+				if (prevCapacitor === undefined) {
+					delete win.Capacitor;
+				} else {
+					win.Capacitor = prevCapacitor;
+				}
+			}
+		});
+
+		it("R24 Fix2 (r1 Blocker #2): successful Account Quick Connect clears earlier discovery draft and targets the connected bridge on Probe", async () => {
+			setLocale("en");
+			const win = window as unknown as {
+				Capacitor?: { isNativePlatform?: () => boolean };
+			};
+			const prevCapacitor = win.Capacitor;
+			const origWebSocket = globalThis.WebSocket;
+			const origHash = window.location.hash;
+
+			const probeRequestUrls: string[] = [];
+
+			class MockAccountQuickConnectRelayWs {
+				static readonly CONNECTING = 0;
+				static readonly OPEN = 1;
+				static readonly CLOSING = 2;
+				static readonly CLOSED = 3;
+				readyState = MockAccountQuickConnectRelayWs.CONNECTING;
+				private readonly listeners = new Map<string, Set<(ev: unknown) => void>>();
+				constructor(public readonly url: string) {
+					queueMicrotask(() => {
+						this.readyState = MockAccountQuickConnectRelayWs.OPEN;
+						this.emit("open", {});
+					});
+				}
+				addEventListener(type: string, fn: (ev: unknown) => void) {
+					if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+					this.listeners.get(type)!.add(fn);
+				}
+				removeEventListener(type: string, fn: (ev: unknown) => void) {
+					this.listeners.get(type)?.delete(fn);
+				}
+				emit(type: string, ev: unknown) {
+					for (const fn of this.listeners.get(type) ?? []) fn(ev);
+				}
+				send(raw: string) {
+					const msg = JSON.parse(raw) as {
+						type?: string;
+						requestId?: string;
+						path?: string;
+					};
+					if (msg.type === "client_pair") {
+						queueMicrotask(() => {
+							this.emit("message", {
+								data: JSON.stringify({
+									type: "client_pair_result",
+									ok: true,
+									token: "tok_acct_1",
+									expiresAt: Date.now() + 60_000,
+								}),
+							});
+						});
+						return;
+					}
+					if (msg.type === "rpc_request" && msg.requestId) {
+						if (msg.path?.includes("/health")) {
+							probeRequestUrls.push(this.url);
+						}
+						queueMicrotask(() => {
+							const body = msg.path?.includes("/v1/adapters")
+								? {
+										ok: true,
+										adapters: [{ id: "agy", available: true }],
+									}
+								: {
+										ok: true,
+										version: "0.1.0",
+										adapters: [{ id: "agy", available: true }],
+									};
+							this.emit("message", {
+								data: JSON.stringify({
+									type: "rpc_response",
+									requestId: msg.requestId,
+									status: 200,
+									headers: { "content-type": "application/json" },
+									body,
+								}),
+							});
+						});
+					}
+				}
+				close() {
+					this.readyState = MockAccountQuickConnectRelayWs.CLOSED;
+				}
+			}
+
+			try {
+				win.Capacitor = { isNativePlatform: () => true };
+				globalThis.WebSocket =
+					MockAccountQuickConnectRelayWs as unknown as typeof WebSocket;
+
+				const goodRelayUrl = "wss://relay.example.test/relay/client";
+				const goodBridgeId = "br_good_1";
+				const goodTargetKey = `relay|${goodRelayUrl}|${goodBridgeId}`;
+				const accountRelayUrl = "wss://account.example.test/relay/client";
+				const accountBridgeId = "br_account_1";
+
+				resetPendingLocalBridgeHashDiscoveryForTests();
+				resetLocalBridgeRelayTransport();
+				localStorage.clear();
+				sessionStorage.clear();
+				saveLocalBridgeConfig({
+					baseUrl: "http://127.0.0.1:3940",
+					adapter: "agy",
+					persistToken: true,
+					transportMode: "relay",
+					relayUrl: goodRelayUrl,
+					bridgeId: goodBridgeId,
+				});
+				setLocalBridgeToken("tok_good_1", true, goodTargetKey);
+
+				window.location.hash = `#naia-bridge?relay=${encodeURIComponent("wss://other.example.test/relay/client")}&bridge=br_other`;
+
+				const accountSnapshot = {
+					accountId: "acct_r24",
+					masterBridgeId: accountBridgeId,
+					masterEpoch: 1,
+					relayUrl: accountRelayUrl,
+					bridges: [
+						{
+							bridgeId: accountBridgeId,
+							deviceName: "Account Master PC",
+							platform: "win32",
+							role: "master" as const,
+							online: true,
+							relayUrl: accountRelayUrl,
+						},
+					],
+				};
+				const discoveryClient = {
+					fetchAccountMaster: vi.fn(async () => accountSnapshot),
+					promotePcAsMaster: vi.fn(async () => accountSnapshot),
+				} as unknown as AccountMasterDiscoveryClient;
+				const fetchImpl = vi.fn(async () => jsonResponse({ ok: true }));
+
+				render(
+					<LocalBridgeSettingsSection
+						viewMode="full"
+						fetchImpl={fetchImpl as unknown as typeof fetch}
+						accountDiscoveryClient={discoveryClient}
+						accountTokenOverride="tok_r24_acct"
+						accountApiBaseUrlOverride="https://api.example.test"
+					/>,
+				);
+
+				// Verify pending discovery draft is initially visible in advanced inputs
+				await waitFor(() => {
+					expect(
+						(screen.getByTestId("local-bridge-relay-url") as HTMLInputElement)
+							.value,
+					).toBe("wss://other.example.test/relay/client");
+					expect(
+						(screen.getByTestId("local-bridge-bridge-id") as HTMLInputElement)
+							.value,
+					).toBe("br_other");
+				});
+
+				// Quick Connect to the account master bridge
+				const connectBtn = await screen.findByTestId(
+					"account-bridge-connect-btn",
+				);
+				fireEvent.click(connectBtn);
+
+				// Advanced inputs must now reflect the newly connected account master (NOT the stale discovery draft)
+				await waitFor(() => {
+					expect(
+						(screen.getByTestId("local-bridge-relay-url") as HTMLInputElement)
+							.value,
+					).toBe(accountRelayUrl);
+					expect(
+						(screen.getByTestId("local-bridge-bridge-id") as HTMLInputElement)
+							.value,
+					).toBe(accountBridgeId);
+				});
+
+				// Clicking Probe must target the connected account master, never other.example.test / br_other
+				probeRequestUrls.length = 0;
+				fireEvent.click(screen.getByTestId("local-bridge-probe-btn"));
+
+				await waitFor(() => {
+					expect(
+						probeRequestUrls.some(
+							(url) =>
+								url.includes("account.example.test") &&
+								url.includes(`bridgeId=${accountBridgeId}`),
+						),
+					).toBe(true);
+				});
+				expect(
+					probeRequestUrls.some(
+						(url) =>
+							url.includes("other.example.test") || url.includes("br_other"),
+					),
+				).toBe(false);
+			} finally {
+				resetPendingLocalBridgeHashDiscoveryForTests();
+				resetLocalBridgeRelayTransport();
+				globalThis.WebSocket = origWebSocket;
+				window.location.hash = origHash;
+				if (prevCapacitor === undefined) {
+					delete win.Capacitor;
+				} else {
+					win.Capacitor = prevCapacitor;
+				}
+			}
+		});
 	});
 });
