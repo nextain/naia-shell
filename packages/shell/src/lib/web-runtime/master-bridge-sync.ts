@@ -903,6 +903,20 @@ export class MasterBridgeSyncClient {
 			path: "/v1/master-state/meta",
 			signal: opts?.signal,
 		});
+		if (opts?.signal?.aborted) {
+			throw new MasterSyncError(
+				"transport_error",
+				"Master compatibility check aborted",
+				{ retryable: true },
+			);
+		}
+		if (this.getSharedCanonicalGeneration() !== startAliasGen) {
+			throw new MasterSyncError(
+				"stale_master_epoch",
+				"Master bridge identity changed while checking compatibility",
+				{ retryable: true },
+			);
+		}
 		this.throwOnCommonAuthOrLeaseErrors(res);
 		if (res.status < 200 || res.status >= 300) {
 			const { error, message } = extractErrorField(res.body);

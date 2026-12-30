@@ -3002,9 +3002,17 @@ describe("MasterBridgeSyncClient", () => {
 				updatedAt: "2026-12-30T10:00:00Z",
 			},
 		});
-		await metaPromise;
+		await expect(metaPromise).rejects.toMatchObject({
+			name: "MasterSyncError",
+			code: "stale_master_epoch",
+			retryable: true,
+		});
 
 		// Must NOT revert shared/persisted alias to br_A or poison clientA's compatibility/status
+		const cache = new MasterStateLocalCache(storage);
+		expect(
+			cache.readCanonicalBridgeId("target:http|http://127.0.0.1:49271"),
+		).toBe("br_B");
 		expect(clientB.getCanonicalBridgeId()).toBe("br_B");
 		expect(clientA.getCanonicalBridgeId()).toBe("br_B");
 		expect(clientA.getLastCompatibility()).toBeNull();
@@ -3106,7 +3114,12 @@ describe("MasterBridgeSyncClient", () => {
 			},
 		});
 
-		const [, patchRes] = await Promise.all([metaPromise, patchPromise]);
+		await expect(metaPromise).rejects.toMatchObject({
+			name: "MasterSyncError",
+			code: "stale_master_epoch",
+			retryable: true,
+		});
+		const patchRes = await patchPromise;
 
 		// Both must detect the external generation advance and reject delayed br_A state
 		expect(patchRes.ok).toBe(false);
