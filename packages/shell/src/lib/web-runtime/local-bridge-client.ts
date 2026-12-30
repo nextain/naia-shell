@@ -1676,6 +1676,7 @@ export function setLocalBridgePersistTokenPreference(nextPersist: boolean): {
 	const latestCfg = loadLocalBridgeConfig();
 	const currentTargetKey = getLocalBridgeTargetKey(latestCfg);
 	const existingToken = getLocalBridgeToken(currentTargetKey);
+	const prevStorageKind = getLocalBridgeTokenStorageKind(currentTargetKey);
 	if (!nextPersist) {
 		if (existingToken !== null) {
 			const migrated = migrateLocalBridgeTokenStorage(false);
@@ -1696,10 +1697,36 @@ export function setLocalBridgePersistTokenPreference(nextPersist: boolean): {
 				...latestCfg,
 				persistToken: false,
 			});
+			if (configSaved) {
+				return {
+					ok: true,
+					migrated: true,
+					configSaved: true,
+					sessionInvalidated: false,
+				};
+			}
+			if (prevStorageKind === "local") {
+				const restored = migrateLocalBridgeTokenStorage(true);
+				if (restored) {
+					return {
+						ok: false,
+						migrated: false,
+						configSaved: false,
+						sessionInvalidated: false,
+					};
+				}
+				clearLocalBridgeToken();
+				return {
+					ok: false,
+					migrated: false,
+					configSaved: false,
+					sessionInvalidated: true,
+				};
+			}
 			return {
-				ok: configSaved,
-				migrated: true,
-				configSaved,
+				ok: false,
+				migrated: false,
+				configSaved: false,
 				sessionInvalidated: false,
 			};
 		}

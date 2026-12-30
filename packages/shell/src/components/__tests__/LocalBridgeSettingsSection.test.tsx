@@ -12610,7 +12610,7 @@ describe("LocalBridgeSettingsSection", () => {
 				});
 
 			try {
-				render(
+				const { unmount } = render(
 					<LocalBridgeSettingsSection
 						viewMode="full"
 						fetchImpl={fetchImpl as unknown as typeof fetch}
@@ -12625,13 +12625,74 @@ describe("LocalBridgeSettingsSection", () => {
 
 				expect(checkbox.checked).toBe(true);
 				expect(loadLocalBridgeConfig().persistToken).toBe(true);
+				// Rolled back: persistent token remains in localStorage and sessionStorage is empty
+				expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
+					"tok_r28_b4_fail_cfg",
+				);
+				expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+				expect(
+					screen.getByText((content) =>
+						content.includes(t("localBridge.persistOptOutFailed")),
+					),
+				).toBeTruthy();
+				unmount();
+			} finally {
+				alwaysThrowCfgSpy.mockRestore();
+			}
+
+			// (c) When BOTH LOCAL_BRIDGE_CONFIG_KEY write AND rollback restore to localStorage throw, fail closed (invalidate session & clear both storages)
+			localStorage.clear();
+			sessionStorage.clear();
+			saveLocalBridgeConfig({
+				baseUrl: httpUrl,
+				adapter: "agy",
+				persistToken: true,
+				transportMode: "http",
+			});
+			setLocalBridgeToken("tok_r28_b4_fail_both", true, targetKey);
+
+			const onBridgeDeactivated = vi.fn();
+			const alwaysThrowLocalSpy = vi
+				.spyOn(Storage.prototype, "setItem")
+				.mockImplementation(function (this: Storage, key: string, value: string) {
+					if (
+						this === localStorage &&
+						(key === LOCAL_BRIDGE_CONFIG_KEY || key === LOCAL_BRIDGE_TOKEN_KEY)
+					) {
+						throw new DOMException("QuotaExceededError", "QuotaExceededError");
+					}
+					return origSetItem.call(this, key, value);
+				});
+
+			try {
+				render(
+					<LocalBridgeSettingsSection
+						viewMode="full"
+						onBridgeDeactivated={onBridgeDeactivated}
+						fetchImpl={fetchImpl as unknown as typeof fetch}
+					/>,
+				);
+				const checkbox = screen.getByTestId(
+					"local-bridge-persist-token",
+				) as HTMLInputElement;
+				expect(checkbox.checked).toBe(true);
+
+				fireEvent.click(checkbox);
+
+				expect(onBridgeDeactivated).toHaveBeenCalledTimes(1);
+				expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+				expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+				const enableToggle = screen.getByTestId(
+					"local-bridge-enable-toggle",
+				) as HTMLInputElement;
+				expect(enableToggle.checked).toBe(false);
 				expect(
 					screen.getByText((content) =>
 						content.includes(t("localBridge.persistOptOutFailed")),
 					),
 				).toBeTruthy();
 			} finally {
-				alwaysThrowCfgSpy.mockRestore();
+				alwaysThrowLocalSpy.mockRestore();
 			}
 		});
 	});

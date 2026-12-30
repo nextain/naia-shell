@@ -22,6 +22,7 @@ import {
 	resetLocalBridgeRelayTransport,
 	resolveBridgeFetch,
 	saveLocalBridgeConfig,
+	setLocalBridgePersistTokenPreference,
 	setLocalBridgeToken,
 } from "../local-bridge-client";
 import { syncWebChatEngineWithAuth } from "../web-chat-engine-choice";
@@ -2119,5 +2120,92 @@ describe("reconnectPersistedLocalBridgeOnBoot", () => {
 		expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)).toBe(
 			prevTarget,
 		);
+	});
+
+	it("R28 r1 Blocker #2: setLocalBridgePersistTokenPreference(false) rolls back session migration if config save fails", () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		const cfg = {
+			baseUrl: "http://127.0.0.1:3945",
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+		const targetKey = getLocalBridgeTargetKey(cfg);
+		saveLocalBridgeConfig(cfg);
+		setLocalBridgeToken("tok_optout_rollback_ok", true, targetKey);
+
+		const origSetItem = Storage.prototype.setItem;
+		const cfgThrowSpy = vi
+			.spyOn(Storage.prototype, "setItem")
+			.mockImplementation(function (this: Storage, key: string, value: string) {
+				if (this === localStorage && key === LOCAL_BRIDGE_CONFIG_KEY) {
+					throw new DOMException("QuotaExceededError", "QuotaExceededError");
+				}
+				return origSetItem.call(this, key, value);
+			});
+
+		try {
+			const res = setLocalBridgePersistTokenPreference(false);
+			expect(res).toEqual({
+				ok: false,
+				migrated: false,
+				configSaved: false,
+				sessionInvalidated: false,
+			});
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
+				"tok_optout_rollback_ok",
+			);
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)).toBe(
+				targetKey,
+			);
+			expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+			expect(loadLocalBridgeConfig().persistToken).toBe(true);
+		} finally {
+			cfgThrowSpy.mockRestore();
+		}
+	});
+
+	it("R28 r1 Blocker #2: setLocalBridgePersistTokenPreference(false) fails closed when both config save and rollback restore fail", () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		const cfg = {
+			baseUrl: "http://127.0.0.1:3946",
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+		const targetKey = getLocalBridgeTargetKey(cfg);
+		saveLocalBridgeConfig(cfg);
+		setLocalBridgeToken("tok_optout_rollback_fail", true, targetKey);
+
+		const origSetItem = Storage.prototype.setItem;
+		const localWriteThrowSpy = vi
+			.spyOn(Storage.prototype, "setItem")
+			.mockImplementation(function (this: Storage, key: string, value: string) {
+				if (
+					this === localStorage &&
+					(key === LOCAL_BRIDGE_CONFIG_KEY || key === LOCAL_BRIDGE_TOKEN_KEY)
+				) {
+					throw new DOMException("QuotaExceededError", "QuotaExceededError");
+				}
+				return origSetItem.call(this, key, value);
+			});
+
+		try {
+			const res = setLocalBridgePersistTokenPreference(false);
+			expect(res).toEqual({
+				ok: false,
+				migrated: false,
+				configSaved: false,
+				sessionInvalidated: true,
+			});
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+			expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+			expect(getLocalBridgeToken(targetKey)).toBeNull();
+			expect(loadLocalBridgeConfig().persistToken).toBe(true);
+		} finally {
+			localWriteThrowSpy.mockRestore();
+		}
 	});
 });

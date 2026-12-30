@@ -1483,6 +1483,10 @@ export class MasterBridgeSyncClient {
 				currentPayload,
 				detectedAt: this.now().toISOString(),
 			};
+			// Server-reported 409 conflicts are marked retryable: false so callers
+			// never blind-retry the stale payload; higher-level same-bridge helpers
+			// intentionally perform at most one fresh pull + merge-retry, whereas
+			// canonical_bridge_changed is never retried.
 			return {
 				ok: false,
 				status: "conflict",
@@ -2015,7 +2019,12 @@ async function pushMasterBrainRoutingOnce(
 			masterEpoch: snap.masterEpoch,
 		});
 		if (first.ok) return true;
+		// Intentionally perform a single fresh pull + merge-retry ONLY on a
+		// server-reported 409 (state_conflict / stale_master_epoch) against the
+		// same canonical bridge; never retry canonical_bridge_changed or across
+		// a canonical bridge switch.
 		if (
+			first.errorCode !== "canonical_bridge_changed" &&
 			(first.errorCode === "state_conflict" ||
 				first.errorCode === "stale_master_epoch") &&
 			client.getCanonicalBridgeId() === originBridgeId &&
@@ -2268,7 +2277,12 @@ async function pushMasterPersonaSettingsOnce(
 			masterEpoch: snap.masterEpoch,
 		});
 		if (first.ok) return true;
+		// Intentionally perform a single fresh pull + merge-retry ONLY on a
+		// server-reported 409 (state_conflict / stale_master_epoch) against the
+		// same canonical bridge; never retry canonical_bridge_changed or across
+		// a canonical bridge switch.
 		if (
+			first.errorCode !== "canonical_bridge_changed" &&
 			(first.errorCode === "state_conflict" ||
 				first.errorCode === "stale_master_epoch") &&
 			client.getCanonicalBridgeId() === originBridgeId &&
