@@ -527,6 +527,9 @@ export function MasterBridgeSyncPanel({
 		setPromoteError(null);
 		setPromotingBridgeId(null);
 		setDiscoveryBusy(false);
+		setDevicesBusy(false);
+		setSyncBusy(false);
+		setRevokingTokenId(null);
 		setActiveSnapshot(null);
 	}, [accountToken, accountApiBaseUrl, discoveryClient]);
 

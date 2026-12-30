@@ -1071,6 +1071,8 @@ export function LocalBridgeSettingsSection({
 			configRef.current.transportMode === "relay"
 		) {
 			invalidateLocalBridgeSession();
+		} else if (pairedRef.current && accountEpochRef.current > 0) {
+			setPairAuthCheckTick((n) => n + 1);
 		}
 		setAccountSnapshot(null);
 		setSelectedAccountBridgeId("");

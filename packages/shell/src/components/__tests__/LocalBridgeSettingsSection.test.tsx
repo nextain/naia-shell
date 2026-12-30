@@ -8950,5 +8950,103 @@ describe("LocalBridgeSettingsSection", () => {
 				vi.unstubAllGlobals();
 			}
 		});
+
+		it("R11 r1 Blocker #1: account switch while HTTP bridge stays paired restarts readiness probe instead of stalling on Checking", async () => {
+			await setLocale("en");
+			const httpCfg = {
+				baseUrl: "http://127.0.0.1:4111",
+				adapter: "agy",
+				persistToken: true,
+				transportMode: "http" as const,
+			};
+			saveLocalBridgeConfig(httpCfg);
+			setLocalBridgeToken(
+				"tok_http_r1_stay_paired",
+				true,
+				getLocalBridgeTargetKey(httpCfg),
+			);
+
+			let adaptersCallCount = 0;
+			let resolveFirstAdapters: ((res: Response) => void) | null = null;
+			const fetchImpl = vi.fn((input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.endsWith("/v1/adapters")) {
+					adaptersCallCount += 1;
+					if (adaptersCallCount === 1) {
+						return new Promise<Response>((resolve) => {
+							resolveFirstAdapters = resolve;
+						});
+					}
+					return Promise.resolve(
+						new Response(
+							JSON.stringify({
+								adapters: [{ id: "agy", available: true }],
+							}),
+							{ status: 200, headers: { "content-type": "application/json" } },
+						),
+					);
+				}
+				if (url.endsWith("/health")) {
+					return Promise.resolve(
+						new Response(JSON.stringify({ ok: true }), {
+							status: 200,
+							headers: { "content-type": "application/json" },
+						}),
+					);
+				}
+				return Promise.resolve(
+					new Response(JSON.stringify({}), {
+						status: 404,
+						headers: { "content-type": "application/json" },
+					}),
+				);
+			});
+
+			const discoveryClient = {
+				fetchAccountMaster: vi.fn(async () => null),
+				promotePcAsMaster: vi.fn(),
+			} as unknown as AccountMasterDiscoveryClient;
+
+			const { rerender } = render(
+				<LocalBridgeSettingsSection
+					accountDiscoveryClient={discoveryClient}
+					accountTokenOverride="tok_acct_a"
+					accountApiBaseUrlOverride="https://api-dev.naia.land"
+					fetchImpl={fetchImpl as unknown as typeof fetch}
+				/>,
+			);
+
+			// First /v1/adapters probe is in flight and held pending
+			await waitFor(() => {
+				expect(adaptersCallCount).toBe(1);
+				expect(resolveFirstAdapters).not.toBeNull();
+			});
+
+			// Switch account A -> B (404 discovery so HTTP bridge stays paired)
+			rerender(
+				<LocalBridgeSettingsSection
+					accountDiscoveryClient={discoveryClient}
+					accountTokenOverride="tok_acct_b"
+					accountApiBaseUrlOverride="https://api-dev.naia.land"
+					fetchImpl={fetchImpl as unknown as typeof fetch}
+				/>,
+			);
+
+			// Must issue a fresh /v1/adapters probe, resolve 200, and show connected pill (not stuck on Checking...)
+			await waitFor(() => {
+				expect(adaptersCallCount).toBe(2);
+				expect(screen.getByTestId("local-bridge-connected-pill")).toBeDefined();
+			});
+
+			// Resolving the stale pre-switch probe later must be ignored
+			resolveFirstAdapters!(
+				new Response(JSON.stringify({ error: "unauthorized" }), {
+					status: 401,
+					headers: { "content-type": "application/json" },
+				}),
+			);
+			await new Promise((r) => setTimeout(r, 30));
+			expect(screen.getByTestId("local-bridge-connected-pill")).toBeDefined();
+		});
 	});
 });

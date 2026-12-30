@@ -935,6 +935,141 @@ describe("Wave 2 B3 UI Components", () => {
 			unmount();
 			expect(receivedSignal?.aborted).toBe(true);
 		});
+
+		it("R11 r1 Blocker #2: account switch clears in-flight syncBusy and devicesBusy immediately and fences stale resolutions", async () => {
+			await setLocale("en");
+			let resolvePull:
+				| ((val: {
+						status: "synced";
+						stateRev: number;
+						updatedAt: string;
+						cachedAt: string;
+				  }) => void)
+				| null = null;
+			let resolveDevices:
+				| ((
+						val: Array<{
+							tokenId: string;
+							deviceName: string;
+							platform: string;
+							lastSeenAt: string;
+							revoked: boolean;
+						}>,
+				  ) => void)
+				| null = null;
+
+			const syncClient = {
+				getCachedState: () => null,
+				getStatus: () => "idle" as const,
+				pullSnapshot: vi.fn(
+					() =>
+						new Promise<{
+							status: "synced";
+							stateRev: number;
+							updatedAt: string;
+							cachedAt: string;
+						}>((resolve) => {
+							resolvePull = resolve;
+						}),
+				),
+				listPairedDevices: vi.fn(
+					() =>
+						new Promise<
+							Array<{
+								tokenId: string;
+								deviceName: string;
+								platform: string;
+								lastSeenAt: string;
+								revoked: boolean;
+							}>
+						>((resolve) => {
+							resolveDevices = resolve;
+						}),
+				),
+				revokePairedDevice: vi.fn(async () => ({ revoked: true })),
+			} as unknown as MasterBridgeSyncClient;
+
+			const bridgeConfig = {
+				transportMode: "http" as const,
+				baseUrl: "http://127.0.0.1:4111",
+				adapter: "agy",
+				persistToken: true,
+			};
+
+			const { rerender } = render(
+				<MasterBridgeSyncPanel
+					paired={true}
+					autoLoadDevices={false}
+					syncClient={syncClient}
+					bridgeConfig={bridgeConfig}
+					accountToken="tok_acct_a"
+					accountApiBaseUrl="https://api-dev.naia.land"
+				/>,
+			);
+
+			const syncBtn = screen.getByTestId(
+				"master-sync-now-btn",
+			) as HTMLButtonElement;
+			const refreshDevicesBtn = screen.getByTestId(
+				"master-sync-refresh-devices-btn",
+			) as HTMLButtonElement;
+			expect(syncBtn.disabled).toBe(false);
+			expect(refreshDevicesBtn.disabled).toBe(false);
+
+			// Start in-flight pullSnapshot and listPairedDevices
+			fireEvent.click(syncBtn);
+			fireEvent.click(refreshDevicesBtn);
+
+			await waitFor(() => {
+				expect(syncBtn.disabled).toBe(true);
+				expect(refreshDevicesBtn.disabled).toBe(true);
+				expect(resolvePull).not.toBeNull();
+				expect(resolveDevices).not.toBeNull();
+			});
+
+			// Switch accountToken while bridgeConfig remains identical
+			rerender(
+				<MasterBridgeSyncPanel
+					paired={true}
+					autoLoadDevices={false}
+					syncClient={syncClient}
+					bridgeConfig={bridgeConfig}
+					accountToken="tok_acct_b"
+					accountApiBaseUrl="https://api-dev.naia.land"
+				/>,
+			);
+
+			// Both controls must immediately clear busy/disabled state
+			await waitFor(() => {
+				expect(syncBtn.disabled).toBe(false);
+				expect(refreshDevicesBtn.disabled).toBe(false);
+			});
+
+			// Resolving stale pre-switch requests later must NOT overwrite state or re-enable busy
+			resolvePull!({
+				status: "synced",
+				stateRev: 99,
+				updatedAt: "2026-12-30T00:00:00Z",
+				cachedAt: "2026-12-30T00:00:00Z",
+			});
+			resolveDevices!([
+				{
+					tokenId: "tok_stale_dev",
+					deviceName: "Stale PC",
+					platform: "linux",
+					lastSeenAt: "2026-12-30T00:00:00Z",
+					revoked: false,
+				},
+			]);
+			await new Promise((r) => setTimeout(r, 30));
+
+			expect(syncBtn.disabled).toBe(false);
+			expect(refreshDevicesBtn.disabled).toBe(false);
+			expect(screen.getByTestId("master-sync-state-rev").textContent).not.toContain(
+				"99",
+			);
+			expect(screen.queryByTestId("master-sync-device-tok_stale_dev")).toBeNull();
+		});
 	});
 
 	describe("MultimodalAttachmentBar", () => {
