@@ -3484,4 +3484,254 @@ describe("MasterBridgeSyncClient", () => {
 		throwOnAliasRead = false;
 		expect(client.getCanonicalBridgeId()).toBe("br_B");
 	});
+
+	it("R28 Fix2: pushDomainPatch classifies conflicts strictly on HTTP 409; non-409 (500/200) with conflict error strings throw http_error without touching lastConflict", async () => {
+		const storage = createMemoryStorage();
+		let nextResponse: MasterBridgeRpcResponse = {
+			status: 500,
+			body: { error: "state_conflict", message: "unexpected 500 conflict body" },
+		};
+		const { transport } = createMockTransport(() => nextResponse);
+		const client = new MasterBridgeSyncClient({
+			transport,
+			bridgeId: "br_r28_fix2",
+			deviceId: "dev-r28-fix2",
+			storage,
+		});
+
+		const non409Cases: Array<{
+			status: number;
+			error: "state_conflict" | "stale_master_epoch";
+		}> = [
+			{ status: 500, error: "state_conflict" },
+			{ status: 500, error: "stale_master_epoch" },
+			{ status: 200, error: "state_conflict" },
+			{ status: 200, error: "stale_master_epoch" },
+		];
+
+		for (const c of non409Cases) {
+			nextResponse = {
+				status: c.status,
+				body: {
+					error: c.error,
+					currentRev: 99,
+					currentMasterEpoch: 7,
+				},
+			};
+			let caught: unknown;
+			try {
+				await client.pushDomainPatch("settings", { locale: "ko" });
+			} catch (err) {
+				caught = err;
+			}
+			expect(caught).toBeInstanceOf(MasterSyncError);
+			expect((caught as MasterSyncError).code).toBe("http_error");
+			expect((caught as MasterSyncError).status).toBe(c.status);
+			expect(client.getLastConflict()).toBeNull();
+			expect(client.getStatus()).toBe("idle");
+		}
+	});
+
+	it("R28 Fix2: pushMasterBrainRouting and pushMasterPersonaSettings never merge-retry non-409 conflict error payloads, while real HTTP 409 on the same bridge still performs a single pull+merge-retry", async () => {
+		localStorage.clear();
+		const bridgeCfg = {
+			baseUrl: "http://127.0.0.1:45809",
+			adapter: "agy" as const,
+			model: "gemini-2.5-pro",
+			persistToken: true,
+			transportMode: "http" as const,
+			embeddedSidecar: false,
+		};
+		const targetKey = getLocalBridgeTargetKey(bridgeCfg);
+		saveLocalBridgeConfig(bridgeCfg);
+		setLocalBridgeToken("tok_r28_fix2", true, targetKey);
+
+		const personaCfg = {
+			agentName: "Naia",
+			userName: "Jun",
+			honorific: "",
+			persona: "helpful",
+			personaDisabled: false,
+		} as AppConfig;
+
+		// 1) Non-409 (HTTP 500) carrying state_conflict or stale_master_epoch must NOT retry
+		for (const errorCode of ["state_conflict", "stale_master_epoch"] as const) {
+			let brainPatchCalls = 0;
+			const fetchBrain500 = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+				const url = String(input);
+				if (url.includes("/v1/master-state/snapshot")) {
+					return new Response(
+						JSON.stringify({
+							protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+							schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+							bridgeId: "br_same",
+							masterEpoch: 1,
+							stateRev: 3,
+							unchanged: false,
+							data: { settings: { bridgeAdapter: "claude" } },
+							updatedAt: "2026-12-30T12:00:00Z",
+						}),
+						{ status: 200, headers: { "Content-Type": "application/json" } },
+					);
+				}
+				if (url.includes("/v1/master-state/patch") && init?.method === "POST") {
+					brainPatchCalls += 1;
+					return new Response(
+						JSON.stringify({ error: errorCode, currentRev: 4, currentMasterEpoch: 2 }),
+						{ status: 500, headers: { "Content-Type": "application/json" } },
+					);
+				}
+				return new Response(JSON.stringify({ ok: true }), { status: 200 });
+			});
+
+			const brainOk = await pushMasterBrainRouting(bridgeCfg, {
+				fetchImpl: fetchBrain500 as unknown as typeof fetch,
+				token: "tok_r28_fix2",
+				deviceId: "dev-r28-fix2-brain-500",
+			});
+			expect(brainOk).toBe(false);
+			expect(brainPatchCalls).toBe(1);
+
+			let personaPatchCalls = 0;
+			const fetchPersona500 = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+				const url = String(input);
+				if (url.includes("/v1/master-state/snapshot")) {
+					return new Response(
+						JSON.stringify({
+							protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+							schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+							bridgeId: "br_same",
+							masterEpoch: 1,
+							stateRev: 3,
+							unchanged: false,
+							data: { settings: { bridgeAdapter: "agy" } },
+							updatedAt: "2026-12-30T12:00:00Z",
+						}),
+						{ status: 200, headers: { "Content-Type": "application/json" } },
+					);
+				}
+				if (url.includes("/v1/master-state/patch") && init?.method === "POST") {
+					personaPatchCalls += 1;
+					return new Response(
+						JSON.stringify({ error: errorCode, currentRev: 4, currentMasterEpoch: 2 }),
+						{ status: 500, headers: { "Content-Type": "application/json" } },
+					);
+				}
+				return new Response(JSON.stringify({ ok: true }), { status: 200 });
+			});
+
+			const personaOk = await pushMasterPersonaSettings(personaCfg, {
+				bridgeConfig: bridgeCfg,
+				fetchImpl: fetchPersona500 as unknown as typeof fetch,
+				token: "tok_r28_fix2",
+				deviceId: "dev-r28-fix2-persona-500",
+			});
+			expect(personaOk).toBe(false);
+			expect(personaPatchCalls).toBe(1);
+		}
+
+		// 2) Real HTTP 409 on the same canonical bridge still performs a single pull+merge-retry
+		let brain409PatchCalls = 0;
+		let brainSnapCalls = 0;
+		const fetchBrain409 = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url.includes("/v1/master-state/snapshot")) {
+				brainSnapCalls += 1;
+				return new Response(
+					JSON.stringify({
+						protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+						schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+						bridgeId: "br_same",
+						masterEpoch: 1,
+						stateRev: brainSnapCalls === 1 ? 3 : 4,
+						unchanged: false,
+						data: { settings: { bridgeAdapter: "claude", keepMe: true } },
+						updatedAt: "2026-12-30T12:01:00Z",
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			if (url.includes("/v1/master-state/patch") && init?.method === "POST") {
+				brain409PatchCalls += 1;
+				if (brain409PatchCalls === 1) {
+					return new Response(
+						JSON.stringify({ error: "state_conflict", currentRev: 4, currentMasterEpoch: 1 }),
+						{ status: 409, headers: { "Content-Type": "application/json" } },
+					);
+				}
+				return new Response(
+					JSON.stringify({
+						ok: true,
+						bridgeId: "br_same",
+						stateRev: 5,
+						masterEpoch: 1,
+						updatedAt: "2026-12-30T12:02:00Z",
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			return new Response(JSON.stringify({ ok: true }), { status: 200 });
+		});
+
+		const brainRetryOk = await pushMasterBrainRouting(bridgeCfg, {
+			fetchImpl: fetchBrain409 as unknown as typeof fetch,
+			token: "tok_r28_fix2",
+			deviceId: "dev-r28-fix2-brain-409",
+		});
+		expect(brainRetryOk).toBe(true);
+		expect(brainSnapCalls).toBe(2);
+		expect(brain409PatchCalls).toBe(2);
+
+		let persona409PatchCalls = 0;
+		let personaSnapCalls = 0;
+		const fetchPersona409 = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url.includes("/v1/master-state/snapshot")) {
+				personaSnapCalls += 1;
+				return new Response(
+					JSON.stringify({
+						protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+						schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+						bridgeId: "br_same",
+						masterEpoch: personaSnapCalls === 1 ? 1 : 2,
+						stateRev: personaSnapCalls === 1 ? 5 : 6,
+						unchanged: false,
+						data: { settings: { bridgeAdapter: "agy" } },
+						updatedAt: "2026-12-30T12:03:00Z",
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			if (url.includes("/v1/master-state/patch") && init?.method === "POST") {
+				persona409PatchCalls += 1;
+				if (persona409PatchCalls === 1) {
+					return new Response(
+						JSON.stringify({ error: "stale_master_epoch", currentRev: 6, currentMasterEpoch: 2 }),
+						{ status: 409, headers: { "Content-Type": "application/json" } },
+					);
+				}
+				return new Response(
+					JSON.stringify({
+						ok: true,
+						bridgeId: "br_same",
+						stateRev: 7,
+						masterEpoch: 2,
+						updatedAt: "2026-12-30T12:04:00Z",
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			return new Response(JSON.stringify({ ok: true }), { status: 200 });
+		});
+
+		const personaRetryOk = await pushMasterPersonaSettings(personaCfg, {
+			bridgeConfig: bridgeCfg,
+			fetchImpl: fetchPersona409 as unknown as typeof fetch,
+			token: "tok_r28_fix2",
+			deviceId: "dev-r28-fix2-persona-409",
+		});
+		expect(personaRetryOk).toBe(true);
+		expect(personaSnapCalls).toBe(2);
+		expect(persona409PatchCalls).toBe(2);
+	});
 });

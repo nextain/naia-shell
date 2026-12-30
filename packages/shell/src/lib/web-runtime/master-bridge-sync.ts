@@ -1456,11 +1456,7 @@ export class MasterBridgeSyncClient {
 			};
 		}
 
-		if (
-			res.status === 409 ||
-			error === "state_conflict" ||
-			error === "stale_master_epoch"
-		) {
+		if (res.status === 409) {
 			const errorCode: "state_conflict" | "stale_master_epoch" =
 				error === "stale_master_epoch"
 					? "stale_master_epoch"
@@ -1513,6 +1509,14 @@ export class MasterBridgeSyncClient {
 				message ?? error ?? `Master state patch failed with HTTP ${res.status}`,
 				{ status: res.status, details: raw },
 			);
+		}
+
+		if (error === "state_conflict" || error === "stale_master_epoch") {
+			throw new MasterSyncError("http_error", message ?? error, {
+				status: res.status,
+				retryable: false,
+				details: raw,
+			});
 		}
 
 		if (
