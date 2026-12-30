@@ -461,6 +461,15 @@ export class MasterStateLocalCache {
 		}
 	}
 
+	clearCanonicalBridgeId(aliasScope: string): void {
+		if (!this.storage) return;
+		try {
+			this.storage.removeItem(this.aliasKeyFor(aliasScope));
+		} catch {
+			// ignore
+		}
+	}
+
 	read(bridgeId: string): MasterStateCacheRecord | null {
 		if (!this.storage) return null;
 		try {
@@ -618,9 +627,15 @@ export class MasterBridgeSyncClient {
 			(isPlaceholderMasterBridgeId(this.bridgeId) && options.transport.targetKey
 				? `target:${options.transport.targetKey}`
 				: this.bridgeId);
+		const persistedCanonical = this.cache.readCanonicalBridgeId(
+			this.cacheAliasKey,
+		);
+		const isTargetScoped = this.cacheAliasKey !== this.bridgeId;
 		this.cacheBridgeId =
-			this.cache.readCanonicalBridgeId(this.cacheAliasKey) ??
-			this.cacheAliasKey;
+			persistedCanonical &&
+			(!isTargetScoped || !isPlaceholderMasterBridgeId(persistedCanonical))
+				? persistedCanonical
+				: this.cacheAliasKey;
 		this.now = options.now ?? (() => new Date());
 		this.shouldCommitCache = options.shouldCommitCache;
 	}
@@ -645,6 +660,8 @@ export class MasterBridgeSyncClient {
 		this.cacheBridgeId = canonicalBridgeId;
 		if (canonicalBridgeId !== this.cacheAliasKey) {
 			this.cache.writeCanonicalBridgeId(this.cacheAliasKey, canonicalBridgeId);
+		} else {
+			this.cache.clearCanonicalBridgeId(this.cacheAliasKey);
 		}
 	}
 

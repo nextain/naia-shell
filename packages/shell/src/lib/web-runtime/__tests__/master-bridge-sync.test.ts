@@ -2323,4 +2323,152 @@ describe("MasterBridgeSyncClient", () => {
 			domains: { settings: { theme: "server-b-local" } },
 		});
 	});
+
+	it("R20 Fix5: ignores persisted placeholder aliases on target-scoped construction and clears stale canonical alias on legacy fallback", async () => {
+		// Case 1: Pre-seed storage with a legacy snapshot under "local" AND a persisted target alias target:<targetKey> -> "local"
+		const storage1 = createMemoryStorage();
+		const cache1 = new MasterStateLocalCache(storage1);
+		const targetConfig1 = {
+			baseUrl: "http://127.0.0.1:4951",
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+		const targetKey1 = getLocalBridgeTargetKey(targetConfig1);
+		cache1.write({
+			bridgeId: "local",
+			masterEpoch: 1,
+			stateRev: 9,
+			domains: { settings: { theme: "shared-legacy-local" } },
+			updatedAt: "2026-12-30T12:10:00Z",
+			cachedAt: "2026-12-30T12:10:00Z",
+		});
+		cache1.writeCanonicalBridgeId(`target:${targetKey1}`, "local");
+
+		const offlineFetch = vi.fn(async () => {
+			throw new Error("ECONNREFUSED target offline");
+		});
+		const client1 = new MasterBridgeSyncClient({
+			transport: createLocalBridgeMasterSyncTransport({
+				config: targetConfig1,
+				token: "tok-1",
+				fetchImpl: offlineFetch as typeof fetch,
+			}),
+			bridgeId: "local-master-bridge",
+			deviceId: "dev-r20-fix5",
+			storage: storage1,
+		});
+		expect(client1.getCachedState()).toBeNull();
+		await expect(client1.pullSnapshot(["settings"])).rejects.toThrow(
+			/ECONNREFUSED target offline/,
+		);
+
+		// Case 2: Sync target-scoped client online against canonical "br_old_canonical",
+		// then sync same target online against a legacy server returning "local",
+		// then remount while offline -> must return the newly synced legacy server's state (NOT "br_old_canonical").
+		const storage2 = createMemoryStorage();
+		const cache2 = new MasterStateLocalCache(storage2);
+		const targetConfig2 = {
+			baseUrl: "http://127.0.0.1:4952",
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+		const targetAlias2 = `target:${getLocalBridgeTargetKey(targetConfig2)}`;
+
+		let serverMode: "canonical" | "legacy" = "canonical";
+		const switchingFetch = vi.fn(async () => {
+			if (serverMode === "canonical") {
+				return new Response(
+					JSON.stringify({
+						protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+						schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+						bridgeId: "br_old_canonical",
+						masterEpoch: 2,
+						stateRev: 10,
+						unchanged: false,
+						data: { settings: { theme: "old-canonical-theme" } },
+						updatedAt: "2026-12-30T12:15:00Z",
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			return new Response(
+				JSON.stringify({
+					protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+					schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+					bridgeId: "local",
+					masterEpoch: 1,
+					stateRev: 3,
+					unchanged: false,
+					data: { settings: { theme: "fresh-legacy-theme" } },
+					updatedAt: "2026-12-30T12:20:00Z",
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		});
+
+		const client2Online = new MasterBridgeSyncClient({
+			transport: createLocalBridgeMasterSyncTransport({
+				config: targetConfig2,
+				token: "tok-2",
+				fetchImpl: switchingFetch as typeof fetch,
+			}),
+			bridgeId: "local-master-bridge",
+			deviceId: "dev-r20-fix5",
+			storage: storage2,
+		});
+
+		// Step 2a: Sync against canonical "br_old_canonical"
+		const canonicalSnap = await client2Online.pullSnapshot(["settings"]);
+		expect(canonicalSnap).toMatchObject({
+			status: "synced",
+			bridgeId: "br_old_canonical",
+			masterEpoch: 2,
+			stateRev: 10,
+			domains: { settings: { theme: "old-canonical-theme" } },
+		});
+		expect(cache2.readCanonicalBridgeId(targetAlias2)).toBe("br_old_canonical");
+
+		// Step 2b: Same target now backed by legacy server returning bridgeId "local"
+		serverMode = "legacy";
+		const legacySnap = await client2Online.pullSnapshot(["settings"], {
+			forceFull: true,
+		});
+		expect(legacySnap).toMatchObject({
+			status: "synced",
+			bridgeId: targetAlias2,
+			masterEpoch: 1,
+			stateRev: 3,
+			domains: { settings: { theme: "fresh-legacy-theme" } },
+		});
+		expect(cache2.readCanonicalBridgeId(targetAlias2)).toBeNull();
+		expect(cache2.read("local")).toBeNull();
+
+		// Step 2c: Remount/recreate target-scoped client while offline
+		const client2Offline = new MasterBridgeSyncClient({
+			transport: createLocalBridgeMasterSyncTransport({
+				config: targetConfig2,
+				token: "tok-2",
+				fetchImpl: offlineFetch as typeof fetch,
+			}),
+			bridgeId: "local-master-bridge",
+			deviceId: "dev-r20-fix5",
+			storage: storage2,
+		});
+		expect(client2Offline.getCachedState()).toMatchObject({
+			bridgeId: targetAlias2,
+			masterEpoch: 1,
+			stateRev: 3,
+			domains: { settings: { theme: "fresh-legacy-theme" } },
+		});
+		expect(await client2Offline.pullSnapshot(["settings"])).toMatchObject({
+			status: "offline_cached",
+			fromCache: true,
+			bridgeId: targetAlias2,
+			masterEpoch: 1,
+			stateRev: 3,
+			domains: { settings: { theme: "fresh-legacy-theme" } },
+		});
+	});
 });
