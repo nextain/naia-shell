@@ -342,6 +342,7 @@ export default {
 	"chat.wireError.scope": "Dieser Kanal kann auf dieses Wissen nicht zugreifen.",
 	"chat.wireError.session": "Die KI-Sitzung ist abgelaufen. Starten Sie eine neue Unterhaltung.",
 	"chat.wireError.processing": "Prüfen oder genehmigen Sie den ausgewählten KI-Verarbeitungsort.",
+	"chat.wireError.contextWindow": "Die Unterhaltung hat das Kontextlimit des Modells überschritten. Starten Sie eine neue Unterhaltung oder kürzen Sie die Eingabe.",
 	"chat.noAuthMessage": "Um zu chatten, melden Sie sich bei Ihrem Naia-Konto an oder richten Sie ein KI-Modell ein.",
 	"chat.noAuthConfirm": "KI-Modell-Einstellungen",
 	"chat.settings": "Einstellungen",

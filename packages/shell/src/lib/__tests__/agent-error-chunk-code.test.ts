@@ -42,8 +42,8 @@ describe("error chunk code accepts runtime bridge codes", () => {
 		}
 	});
 
-	it("WireErrorCode 24종은 그대로 담을 수 있다(회귀 없음)", () => {
-		expect(WIRE_ERROR_CODES).toHaveLength(24);
+	it("WireErrorCode 25종은 그대로 담을 수 있다(회귀 없음)", () => {
+		expect(WIRE_ERROR_CODES).toHaveLength(25);
 		for (const code of WIRE_ERROR_CODES) {
 			const chunk: ErrorChunk = {
 				type: "error",

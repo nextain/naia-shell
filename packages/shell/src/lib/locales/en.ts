@@ -335,6 +335,7 @@ const englishCore = {
 	"chat.wireError.scope": "This channel cannot access that knowledge.",
 	"chat.wireError.session": "The AI session expired. Start a new conversation.",
 	"chat.wireError.processing": "Check or approve the selected AI processing location.",
+	"chat.wireError.contextWindow": "The conversation exceeded the model's context limit. Start a new conversation or shorten the input.",
 	"chat.noAuthMessage": "To start chatting, log in with your Naia account or configure an AI model.\nGo to the About tab to log in, or the AI Model tab to set up a model.",
 	"chat.noAuthConfirm": "AI Model Settings",
 	"chat.settings": "Settings",

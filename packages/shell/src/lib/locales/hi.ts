@@ -342,6 +342,7 @@ export default {
 	"chat.wireError.scope": "यह चैनल उस ज्ञान तक नहीं पहुँच सकता।",
 	"chat.wireError.session": "AI सत्र समाप्त हो गया। नई बातचीत शुरू करें।",
 	"chat.wireError.processing": "चुने गए AI प्रसंस्करण स्थान की जाँच या स्वीकृति दें।",
+	"chat.wireError.contextWindow": "बातचीत मॉडल की संदर्भ सीमा से अधिक हो गई है। नई बातचीत शुरू करें या इनपुट छोटा करें।",
 	"chat.noAuthMessage": "AI चैट शुरू करने के लिए, Naia खाते में लॉग इन करें या AI मॉडल सेट करें।",
 	"chat.noAuthConfirm": "AI मॉडल सेटिंग",
 	"chat.settings": "सेटिंग्स",

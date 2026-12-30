@@ -9,7 +9,7 @@
 // 표와 코드가 어긋나도 깨지고, 한쪽이 kind 를 더하거나 이름을 바꿔도 양쪽이 깨진다.
 import { describe, it, expect } from "vitest";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   CHAT_TURN_VARIANTS,
@@ -65,6 +65,10 @@ function pairedAgentSource(): string | undefined {
   if (!pinned) return undefined;
   const REL = ["src", "main", "adapters", "protocol.ts"];
   const candidates: string[] = [];
+  for (const envKey of ["NAIA_AGENT_DIR", "NAIA_WEB_AGENT_DIR"] as const) {
+    const val = process.env[envKey]?.trim();
+    if (val) candidates.push(resolve(val));
+  }
   for (let up = 2; up <= 6; up += 1) {
     const base = resolve(__dirname, ...Array.from({ length: up }, () => ".."));
     candidates.push(resolve(base, "naia-agent"));
@@ -72,6 +76,17 @@ function pairedAgentSource(): string | undefined {
     // 두 곳이 다르게 고른다 (2026-08-28 실측 — 핀을 올리자 이 테스트만 짝을 못 찾았다).
     candidates.push(resolve(base, "naia-agent-worktrees", `shell-pair-${pinned.slice(0, 7)}`));
     candidates.push(resolve(base, "naia-agent-worktrees", "env-surfaces-112"));
+    if (up === 3) {
+      try {
+        for (const entry of readdirSync(base, { withFileTypes: true })) {
+          if (entry.isDirectory()) {
+            candidates.push(resolve(base, entry.name, "naia-agent"));
+          }
+        }
+      } catch {
+        // ignore unreadable parent
+      }
+    }
   }
   for (const root of candidates) {
     if (!existsSync(resolve(root, ...REL))) continue;
@@ -184,15 +199,49 @@ describe("환경 세그먼트 kind 가 두 저장소에서 같다 (FR-WIRE-UNION
 
 describe("짝 저장소와의 표본 드리프트 (FR-WIRE-UNION.6)", () => {
   const REL = ["src", "test", "fixtures", "wire-union.json"];
-  const roots: string[] = [];
+  const pinned = (
+    JSON.parse(
+      readFileSync(resolve(__dirname, "..", "..", "packages", "shell", "agent-pairing.json"), "utf8"),
+    ) as { agentCommit?: string }
+  ).agentCommit;
+  const candidateRoots: string[] = [];
+  for (const envKey of ["NAIA_AGENT_DIR", "NAIA_WEB_AGENT_DIR"] as const) {
+    const val = process.env[envKey]?.trim();
+    if (val) candidateRoots.push(resolve(val));
+  }
   for (let up = 2; up <= 6; up += 1) {
     const base = resolve(__dirname, ...Array.from({ length: up }, () => ".."));
-    roots.push(resolve(base, "naia-agent", ...REL));
+    candidateRoots.push(resolve(base, "naia-agent"));
     for (const wt of ["env-surfaces-112"]) {
-      roots.push(resolve(base, "naia-agent-worktrees", wt, ...REL));
+      candidateRoots.push(resolve(base, "naia-agent-worktrees", wt));
+    }
+    if (up === 3) {
+      try {
+        for (const entry of readdirSync(base, { withFileTypes: true })) {
+          if (entry.isDirectory()) {
+            candidateRoots.push(resolve(base, entry.name, "naia-agent"));
+          }
+        }
+      } catch {
+        // ignore unreadable parent
+      }
     }
   }
-  const peer = roots.find((p) => existsSync(p));
+  const roots = candidateRoots.map((root) => resolve(root, ...REL));
+  const matchedRoot = candidateRoots
+    .filter((root) => existsSync(resolve(root, ...REL)))
+    .find((root) => {
+      if (!pinned) return true;
+      try {
+        execFileSync("git", ["-C", root, "merge-base", "--is-ancestor", pinned, "HEAD"], {
+          stdio: "ignore",
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  const peer = matchedRoot ? resolve(matchedRoot, ...REL) : undefined;
 
   it("짝 저장소 표본을 실제로 찾았다 — 건너뛴 게이트는 게이트가 아니다", () => {
     expect(peer, `찾은 곳 없음. 훑은 경로: ${roots.join(", ")}`).toBeDefined();

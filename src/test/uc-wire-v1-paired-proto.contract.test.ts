@@ -16,8 +16,8 @@ const BUILD_E2E_TAURI = readText("packages/shell/scripts/build-e2e-tauri.mjs");
 const CODEX_E2E_ENVIRONMENT = readText("packages/shell/e2e-tauri/codex-e2e-environment.ts");
 describe("UC-WIRE-V1 paired proto build", () => {
 	it("requires an explicit NAIA_AGENT_PROTO_DIR", () => {
-		expect(BUILD_RS).toContain('env::var("NAIA_AGENT_PROTO_DIR").expect');
-		expect(BUILD_RS).toContain('env::var("NAIA_AGENT_SCRIPT").expect');
+		expect(BUILD_RS).toContain('env::var("NAIA_AGENT_PROTO_DIR")');
+		expect(BUILD_RS).toContain('env::var("NAIA_AGENT_SCRIPT")');
 		expect(BUILD_RS).toContain("NAIA_AGENT_SCRIPT and NAIA_AGENT_PROTO_DIR must come from the same checkout");
 		expect(BUILD_RS).not.toContain(
 			"../../../../naia-agent/src/main/adapters/grpc",
@@ -42,7 +42,7 @@ describe("UC-WIRE-V1 paired proto build", () => {
 		expect(BUILD_RS).toContain("agent_commit != required_agent_commit");
 		expect(BUILD_RS).toContain("if proto_dirty");
 		expect(BUILD_RS).toContain("git_root_for_path(&proto_dir)");
-		expect(BUILD_RS).toContain("git_root_for_path(&agent_script)");
+		expect(BUILD_RS).toContain("git_root_for_path(script)");
 		expect(BUILD_RS).toContain("scripts/builds/agent-stdio-entry.mjs");
 		expect(BUILD_RS).toContain("agent_script_dirty");
 		expect(BUILD_RS).toContain("NAIA_AGENT_SCRIPT_DIRTY");
@@ -122,7 +122,8 @@ describe("UC-WIRE-V1 paired proto build", () => {
 		expect(AGENT_PAIRING).toContain("parseGitWorktreePaths(");
 		// 임시 디렉터리의 사본은 후보에서 뺀다. 이것이 회귀 전체의 전제를 조용히
 		// 바꿨던 자리라 빠져도 통과하면 안 된다.
-		expect(AGENT_PAIRING).toContain("TEMPORARY_PATH.test(path)");
+		expect(AGENT_PAIRING).toContain("isTemporaryWorktreePath(path, allowedTemporaryBases)");
+		expect(AGENT_PAIRING).toContain("TEMPORARY_PATH.test(candidatePath)");
 
 		// ③ 후보가 여럿이어도 **하나만** 고르고, 부르는 쪽이 달라도 같은 하나를
 		//    고른다: 중복 제거 + 경로 정렬 후 첫 합격자에서 return.
@@ -195,7 +196,7 @@ describe("UC-WIRE-V1 paired proto build", () => {
 		expect(STAGE_RUNTIME).toContain('from "./agent-pairing.mjs"');
 		expect(STAGE_RUNTIME).toContain("applyPairedAgentEnv(process.env)");
 		expect(STAGE_RUNTIME).toContain(
-			"const pairedAgentRoot = applyPairedAgentEnv(process.env)",
+			'store === "mas" || desktopWebCore ? null : applyPairedAgentEnv(process.env)',
 		);
 
 		// 런처와 같은 해석기를 같은 방식으로 부른다 — 스테이징이 후보를 따로

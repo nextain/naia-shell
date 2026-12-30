@@ -342,6 +342,7 @@ export default {
 	"chat.wireError.scope": "لا يمكن لهذه القناة الوصول إلى تلك المعرفة.",
 	"chat.wireError.session": "انتهت جلسة الذكاء الاصطناعي. ابدأ محادثة جديدة.",
 	"chat.wireError.processing": "تحقق من موقع معالجة الذكاء الاصطناعي المحدد أو وافق عليه.",
+	"chat.wireError.contextWindow": "تجاوزت المحادثة حد السياق الخاص بالنموذج. ابدأ محادثة جديدة أو اختصر الإدخال.",
 	"chat.noAuthMessage": "لبدء المحادثة، سجّل الدخول بحساب Naia أو اضبط نموذج الذكاء الاصطناعي.",
 	"chat.noAuthConfirm": "إعدادات نموذج AI",
 	"chat.settings": "الإعدادات",

@@ -342,6 +342,7 @@ export default {
 	"chat.wireError.scope": "このチャンネルからその知識にはアクセスできません。",
 	"chat.wireError.session": "AIセッションの有効期限が切れました。新しい会話を開始してください。",
 	"chat.wireError.processing": "選択したAI処理場所を確認または承認してください。",
+	"chat.wireError.contextWindow": "会話がモデルのコンテキスト上限を超えました。新しい会話を始めるか、入力を短くしてください。",
 	"chat.noAuthMessage": "AIチャットを開始するには、Naiaアカウントでログインか、AIモデルを設定する必要があります。",
 	"chat.noAuthConfirm": "AIモデル設定",
 	"chat.settings": "設定",

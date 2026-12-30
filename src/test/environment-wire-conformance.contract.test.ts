@@ -7,7 +7,7 @@
 // 상대 저장소가 옆에 있으면 표본이 같은지도 확인한다.
 import { describe, it, expect } from "vitest";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { surfaceRef, toEnvironmentSegment, type EnvironmentReport } from "../main/domain/environment-intent.js";
 import { observe } from "../main/adapters/herdr-environment.js";
@@ -108,6 +108,10 @@ describe("짝 저장소와의 표본 드리프트", () => {
     ) as { agentCommit?: string }
   ).agentCommit;
   const roots: string[] = [];
+  for (const envKey of ["NAIA_AGENT_DIR", "NAIA_WEB_AGENT_DIR"] as const) {
+    const val = process.env[envKey]?.trim();
+    if (val) roots.push(resolve(val));
+  }
   for (let up = 2; up <= 6; up += 1) {
     const base = resolve(__dirname, ...Array.from({ length: up }, () => ".."));
     roots.push(resolve(base, "naia-agent"));
@@ -115,6 +119,17 @@ describe("짝 저장소와의 표본 드리프트", () => {
     // 고르게 된다 (2026-08-28 실측 — 이 테스트만 이 경로를 안 봤다).
     if (pinned) roots.push(resolve(base, "naia-agent-worktrees", `shell-pair-${pinned.slice(0, 7)}`));
     roots.push(resolve(base, "naia-agent-worktrees", "env-surfaces-112"));
+    if (up === 3) {
+      try {
+        for (const entry of readdirSync(base, { withFileTypes: true })) {
+          if (entry.isDirectory()) {
+            roots.push(resolve(base, entry.name, "naia-agent"));
+          }
+        }
+      } catch {
+        // ignore unreadable parent
+      }
+    }
   }
   const peer = roots
     .filter((root) => existsSync(resolve(root, ...REL)))

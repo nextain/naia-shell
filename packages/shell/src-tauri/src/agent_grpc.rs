@@ -439,6 +439,7 @@ pub fn try_json_to_chat_request(v: &Value) -> Result<ChatRequest, WireInputError
                 Some("low") => pb::ThinkingLevel::Low,
                 Some("high") => pb::ThinkingLevel::High,
                 Some("xhigh") => pb::ThinkingLevel::Xhigh,
+                Some("max") => pb::ThinkingLevel::Max,
                 _ => pb::ThinkingLevel::Unspecified,
             } as i32,
         }),
@@ -1459,6 +1460,22 @@ mod live_tests {
             Some(ThinkingLevel::High as i32)
         );
 
+        // xhigh
+        assert_eq!(
+            parse_level(serde_json::json!({
+                "thinking": { "level": "xhigh" }
+            })),
+            Some(ThinkingLevel::Xhigh as i32)
+        );
+
+        // max
+        assert_eq!(
+            parse_level(serde_json::json!({
+                "thinking": { "level": "max" }
+            })),
+            Some(ThinkingLevel::Max as i32)
+        );
+
         // Missing and unknown values encode UNSPECIFIED.
         assert_eq!(
             parse_level(serde_json::json!({})),
@@ -1498,6 +1515,14 @@ mod live_tests {
         })).unwrap();
         assert_eq!(ordinary.app_name, None);
         assert_eq!(ordinary.messages[0].app_name, None);
+    }
+
+    #[test]
+    fn wire_error_code_25_is_context_window_exceeded() {
+        let code = super::pb::WireErrorCode::try_from(25)
+            .expect("WireErrorCode 25 should decode to ContextWindowExceeded");
+        assert_eq!(code, super::pb::WireErrorCode::ContextWindowExceeded);
+        assert_eq!(code.as_str_name(), "CONTEXT_WINDOW_EXCEEDED");
     }
 
 }

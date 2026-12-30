@@ -342,6 +342,7 @@ export default {
 	"chat.wireError.scope": "Этот канал не имеет доступа к этим знаниям.",
 	"chat.wireError.session": "Сеанс ИИ истёк. Начните новый разговор.",
 	"chat.wireError.processing": "Проверьте или подтвердите выбранное место обработки ИИ.",
+	"chat.wireError.contextWindow": "Диалог превысил лимит контекста модели. Начните новый диалог или сократите ввод.",
 	"chat.noAuthMessage": "Чтобы начать чат, войдите в учетную запись Naia или настройте AI-модель.",
 	"chat.noAuthConfirm": "Настройки AI-модели",
 	"chat.settings": "Настройки",

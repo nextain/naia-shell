@@ -23,10 +23,10 @@ describe("페어링 핀이 두 곳에서 갈라지지 않는다", () => {
     expect(buildRs).toContain('proto_sha256 != required_proto_sha256');
   });
 
-  it("CI reads agent and memory pins from the manifest", () => {
+  it("CI reads agent and webAgent pins from the manifest", () => {
     const wf = readFileSync(resolve(ROOT, ".github", "workflows", "build-installers.yml"), "utf8");
     expect(wf).toContain('require("./packages/shell/agent-pairing.json").agentCommit');
-    expect(wf).toContain('require("./packages/shell/agent-pairing.json").memoryCommit');
+    expect(wf).toContain('require("./packages/shell/agent-pairing.json").webAgentCommit');
   });
 
   it("핀이 실제 커밋 해시 형태다 — 빈 값이나 자리표시자가 아니다", () => {

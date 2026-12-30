@@ -342,6 +342,7 @@ export default {
 	"chat.wireError.scope": "此频道无法访问该知识。",
 	"chat.wireError.session": "AI 会话已过期。请开始新对话。",
 	"chat.wireError.processing": "请检查或批准所选的 AI 处理位置。",
+	"chat.wireError.contextWindow": "对话已超出模型的上下文长度限制。请开始新对话或缩短输入内容。",
 	"chat.noAuthMessage": "要开始AI对话，请登录Naia账号或设置AI模型。",
 	"chat.noAuthConfirm": "AI模型设置",
 	"chat.settings": "设置",
