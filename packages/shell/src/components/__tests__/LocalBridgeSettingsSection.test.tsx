@@ -8028,33 +8028,29 @@ describe("LocalBridgeSettingsSection", () => {
 			resetLocalBridgeRelayTransport();
 			R9FakeRelayWebSocket.instances = [];
 
-			// 1. Start paired on an HTTP bridge (http://127.0.0.1:8765) with scoped token tok_http_a
-			const baseCfg = loadLocalBridgeConfig();
-			const httpCfg = {
-				...baseCfg,
-				transportMode: "http" as const,
-				baseUrl: "http://127.0.0.1:8765",
-			};
-			saveLocalBridgeConfig(httpCfg);
-			setLocalBridgeToken("tok_http_a", true, getLocalBridgeTargetKey(httpCfg));
-
 			let httpHealthCalls = 0;
-			let httpAdaptersCalls = 0;
+			let deferNextAdapters = false;
 			let resolveOldAdapters401: ((res: Response) => void) | null = null;
 			let oldAdapters401Delivered = false;
 
 			const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
 				const url = String(input);
+				if (url === "http://127.0.0.1:8765/v1/pair/exchange") {
+					return jsonResponse(
+						{ token: "tok_http_a", tokenId: "tid_http_a" },
+						200,
+					);
+				}
 				if (url === "http://127.0.0.1:8765/health") {
 					httpHealthCalls += 1;
 					return jsonResponse({ ok: true, version: "1.0.0" }, 200);
 				}
 				if (url === "http://127.0.0.1:8765/v1/adapters") {
-					httpAdaptersCalls += 1;
-					if (httpAdaptersCalls === 1) {
+					if (!deferNextAdapters) {
 						return jsonResponse({ adapters: [] }, 200);
 					}
 					// Manual Probe's HTTP /v1/adapters stays pending across Master switch
+					deferNextAdapters = false;
 					const res = await new Promise<Response>((resolve) => {
 						resolveOldAdapters401 = resolve;
 					});
@@ -8108,31 +8104,15 @@ describe("LocalBridgeSettingsSection", () => {
 				R10RelayBridgeBWebSocket as unknown as typeof WebSocket,
 			);
 
-			let masterSwitched = false;
-			const pendingMasterResolvers: Array<
-				(snap: AccountMasterSnapshot) => void
-			> = [];
-			const triggerMasterSwitchToBridgeB = () => {
-				masterSwitched = true;
-				const snap = makeTwoDeviceSnapshot("br_b", 2);
-				while (pendingMasterResolvers.length > 0) {
-					pendingMasterResolvers.shift()!(snap);
-				}
-			};
+			let currentMasterSnap = makeTwoDeviceSnapshot("br_a", 1);
 
 			try {
 				const discoveryClient = {
-					fetchAccountMaster: vi.fn(async () => {
-						if (masterSwitched) {
-							return makeTwoDeviceSnapshot("br_b", 2);
-						}
-						return await new Promise<AccountMasterSnapshot>((resolve) => {
-							pendingMasterResolvers.push(resolve);
-						});
+					fetchAccountMaster: vi.fn(async () => currentMasterSnap),
+					promotePcAsMaster: vi.fn(async () => {
+						currentMasterSnap = makeTwoDeviceSnapshot("br_b", 2);
+						return currentMasterSnap;
 					}),
-					promotePcAsMaster: vi.fn(async () =>
-						makeTwoDeviceSnapshot("br_b", 2),
-					),
 				} as unknown as AccountMasterDiscoveryClient;
 
 				render(
@@ -8144,14 +8124,41 @@ describe("LocalBridgeSettingsSection", () => {
 					/>,
 				);
 
-				// Wait for initial HTTP mount probe to finish and show connected state
+				// 1. Establish br_a as Account Master (epoch 1) first
+				await waitFor(() => {
+					expect(
+						screen
+							.getByTestId("master-account-bridge-role-br_a")
+							.getAttribute("data-role"),
+					).toBe("master");
+					expect(
+						screen.getByTestId("master-promote-bridge-br_b"),
+					).toBeDefined();
+				});
+
+				// 2. Switch transport to HTTP (http://127.0.0.1:8765) and pair with a 6-digit code
+				fireEvent.change(screen.getByTestId("local-bridge-transport-mode"), {
+					target: { value: "http" },
+				});
+				fireEvent.change(screen.getByTestId("local-bridge-url"), {
+					target: { value: "http://127.0.0.1:8765" },
+				});
+				fireEvent.change(screen.getByTestId("local-bridge-pair-code"), {
+					target: { value: "123456" },
+				});
+				fireEvent.click(screen.getByTestId("local-bridge-pair-btn"));
+
 				await waitFor(() => {
 					expect(screen.getByTestId("local-bridge-connected-pill")).toBeDefined();
 					expect(getLocalBridgeToken()).toBe("tok_http_a");
-					expect(httpAdaptersCalls).toBe(1);
+					expect(
+						(screen.getByTestId("local-bridge-probe-btn") as HTMLButtonElement)
+							.disabled,
+					).toBe(false);
 				});
 
-				// 2. Click manual Probe -> /health resolves 200 while /v1/adapters stays pending
+				// 3. Click manual Probe -> /health resolves 200 while /v1/adapters stays pending
+				deferNextAdapters = true;
 				const healthBeforeManualProbe = httpHealthCalls;
 				fireEvent.click(screen.getByTestId("local-bridge-probe-btn"));
 				await waitFor(() => {
@@ -8163,9 +8170,14 @@ describe("LocalBridgeSettingsSection", () => {
 					).toBe(true);
 				});
 
-				// 3. Trigger Master switch to relay Bridge B (br_b) while HTTP Probe is still pending
-				triggerMasterSwitchToBridgeB();
+				// 4. Trigger a real br_a (epoch 1) -> br_b (epoch 2) Master transition via Promote button
+				fireEvent.click(screen.getByTestId("master-promote-bridge-br_b"));
 				await waitFor(() => {
+					expect(
+						screen
+							.getByTestId("master-account-bridge-role-br_b")
+							.getAttribute("data-role"),
+					).toBe("master");
 					expect(
 						R9FakeRelayWebSocket.instances.some((w) =>
 							w.url.includes("bridgeId=br_b"),
@@ -8202,9 +8214,10 @@ describe("LocalBridgeSettingsSection", () => {
 					expect(getLocalBridgeTokenTargetKey()).toBe(
 						"relay|wss://api.naia.land/relay|br_b",
 					);
+					expect(loadLocalBridgeConfig().bridgeId).toBe("br_b");
 				});
 
-				// 4. NOW deliver a REAL HTTP 401 to the still-pending old manual Probe AFTER Bridge B paired
+				// 5. NOW deliver a REAL HTTP 401 to the still-pending old manual Probe AFTER Bridge B paired
 				expect(oldAdapters401Delivered).toBe(false);
 				resolveOldAdapters401!(
 					new Response(JSON.stringify({ error: "unauthorized" }), {
@@ -8214,7 +8227,7 @@ describe("LocalBridgeSettingsSection", () => {
 				);
 				await new Promise((r) => setTimeout(r, 40));
 
-				// 5. Verify HTTP 401 was actually delivered, Bridge B's session stayed intact, and Probe is enabled
+				// 6. Verify HTTP 401 was actually delivered, Bridge B's session stayed intact, and Probe is enabled
 				expect(oldAdapters401Delivered).toBe(true);
 				expect(getLocalBridgeToken()).toBe("tok_b");
 				expect(getLocalBridgeTokenTargetKey()).toBe(
