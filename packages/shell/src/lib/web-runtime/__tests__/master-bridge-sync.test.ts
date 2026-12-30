@@ -2155,4 +2155,172 @@ describe("MasterBridgeSyncClient", () => {
 			),
 		).toBeNull();
 	});
+
+	it("R20 Fix4: isolates target-scoped clients from legacy placeholder-keyed snapshots and keeps legacy placeholder server bridgeIds target-isolated", async () => {
+		// 1. Seed legacy placeholder-keyed cache records under "local-master-bridge", "default", and "local"
+		const storage = createMemoryStorage();
+		const seededCache = new MasterStateLocalCache(storage);
+		for (const legacyId of ["local-master-bridge", "default", "local"] as const) {
+			seededCache.write({
+				bridgeId: legacyId,
+				masterEpoch: 1,
+				stateRev: 5,
+				domains: { settings: { theme: `legacy-${legacyId}` } },
+				updatedAt: "2026-12-30T11:30:00Z",
+				cachedAt: "2026-12-30T11:30:00Z",
+			});
+		}
+
+		// New target-scoped MasterBridgeSyncClient for Bridge B with no alias
+		const bridgeBConfig = {
+			baseUrl: "http://127.0.0.1:4940",
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+		const offlineFetch = vi.fn(async () => {
+			throw new Error("ECONNREFUSED bridge B");
+		});
+		const transportBOffline = createLocalBridgeMasterSyncTransport({
+			config: bridgeBConfig,
+			token: "tok-bridge-b",
+			fetchImpl: offlineFetch as typeof fetch,
+		});
+		const clientB = new MasterBridgeSyncClient({
+			transport: transportBOffline,
+			bridgeId: "local-master-bridge",
+			deviceId: "dev-r20-fix4",
+			storage,
+		});
+
+		expect(clientB.getCachedState()).toBeNull();
+		await expect(clientB.pullSnapshot(["settings"])).rejects.toThrow(
+			/ECONNREFUSED bridge B/,
+		);
+
+		// 2. Two target-scoped clients on different baseUrls whose servers both return legacy placeholder bridgeId: "local"
+		const isolatedStorage = createMemoryStorage();
+		const serverAConfig = {
+			baseUrl: "http://127.0.0.1:4941",
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+		const serverBConfig = {
+			baseUrl: "http://127.0.0.1:4942",
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+
+		const fetchServerA = vi.fn(async () => {
+			return new Response(
+				JSON.stringify({
+					protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+					schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+					bridgeId: "local",
+					masterEpoch: 1,
+					stateRev: 2,
+					unchanged: false,
+					data: { settings: { theme: "server-a-local" } },
+					updatedAt: "2026-12-30T12:00:00Z",
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		});
+		const fetchServerB = vi.fn(async () => {
+			return new Response(
+				JSON.stringify({
+					protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+					schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+					bridgeId: "local",
+					masterEpoch: 1,
+					stateRev: 4,
+					unchanged: false,
+					data: { settings: { theme: "server-b-local" } },
+					updatedAt: "2026-12-30T12:01:00Z",
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		});
+
+		const clientServerA = new MasterBridgeSyncClient({
+			transport: createLocalBridgeMasterSyncTransport({
+				config: serverAConfig,
+				token: "tok-a",
+				fetchImpl: fetchServerA as typeof fetch,
+			}),
+			bridgeId: "local-master-bridge",
+			deviceId: "dev-r20-fix4",
+			storage: isolatedStorage,
+		});
+		const clientServerB = new MasterBridgeSyncClient({
+			transport: createLocalBridgeMasterSyncTransport({
+				config: serverBConfig,
+				token: "tok-b",
+				fetchImpl: fetchServerB as typeof fetch,
+			}),
+			bridgeId: "local-master-bridge",
+			deviceId: "dev-r20-fix4",
+			storage: isolatedStorage,
+		});
+
+		const snapA = await clientServerA.pullSnapshot(["settings"]);
+		const snapB = await clientServerB.pullSnapshot(["settings"]);
+		expect(snapA.status).toBe("synced");
+		expect(snapB.status).toBe("synced");
+		expect(snapA.bridgeId).toBe(`target:${getLocalBridgeTargetKey(serverAConfig)}`);
+		expect(snapB.bridgeId).toBe(`target:${getLocalBridgeTargetKey(serverBConfig)}`);
+		expect(snapA.bridgeId).not.toBe(snapB.bridgeId);
+
+		// Neither client should have written to the un-scoped "local" key
+		const isolatedCache = new MasterStateLocalCache(isolatedStorage);
+		expect(isolatedCache.read("local")).toBeNull();
+
+		// Both clients retain their own isolated cached snapshots
+		expect(clientServerA.getCachedState()).toMatchObject({
+			bridgeId: `target:${getLocalBridgeTargetKey(serverAConfig)}`,
+			stateRev: 2,
+			domains: { settings: { theme: "server-a-local" } },
+		});
+		expect(clientServerB.getCachedState()).toMatchObject({
+			bridgeId: `target:${getLocalBridgeTargetKey(serverBConfig)}`,
+			stateRev: 4,
+			domains: { settings: { theme: "server-b-local" } },
+		});
+
+		// Remounting both offline returns each target's own cached snapshot without cross-target bleed
+		const clientServerAOffline = new MasterBridgeSyncClient({
+			transport: createLocalBridgeMasterSyncTransport({
+				config: serverAConfig,
+				token: "tok-a",
+				fetchImpl: offlineFetch as typeof fetch,
+			}),
+			bridgeId: "local-master-bridge",
+			deviceId: "dev-r20-fix4",
+			storage: isolatedStorage,
+		});
+		const clientServerBOffline = new MasterBridgeSyncClient({
+			transport: createLocalBridgeMasterSyncTransport({
+				config: serverBConfig,
+				token: "tok-b",
+				fetchImpl: offlineFetch as typeof fetch,
+			}),
+			bridgeId: "local-master-bridge",
+			deviceId: "dev-r20-fix4",
+			storage: isolatedStorage,
+		});
+		expect(await clientServerAOffline.pullSnapshot(["settings"])).toMatchObject({
+			status: "offline_cached",
+			fromCache: true,
+			stateRev: 2,
+			domains: { settings: { theme: "server-a-local" } },
+		});
+		expect(await clientServerBOffline.pullSnapshot(["settings"])).toMatchObject({
+			status: "offline_cached",
+			fromCache: true,
+			stateRev: 4,
+			domains: { settings: { theme: "server-b-local" } },
+		});
+	});
 });

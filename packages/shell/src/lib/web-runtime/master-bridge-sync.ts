@@ -619,14 +619,24 @@ export class MasterBridgeSyncClient {
 				? `target:${options.transport.targetKey}`
 				: this.bridgeId);
 		this.cacheBridgeId =
-			this.cache.readCanonicalBridgeId(this.cacheAliasKey) ?? this.bridgeId;
+			this.cache.readCanonicalBridgeId(this.cacheAliasKey) ??
+			this.cacheAliasKey;
 		this.now = options.now ?? (() => new Date());
 		this.shouldCommitCache = options.shouldCommitCache;
 	}
 
 	private adoptCanonicalBridgeId(rawBridgeId: unknown): string {
-		if (typeof rawBridgeId === "string" && rawBridgeId.trim().length > 0) {
-			return rawBridgeId.trim();
+		if (typeof rawBridgeId === "string") {
+			const trimmed = rawBridgeId.trim();
+			if (trimmed.length > 0) {
+				if (
+					isPlaceholderMasterBridgeId(trimmed) &&
+					this.cacheAliasKey !== this.bridgeId
+				) {
+					return this.cacheAliasKey;
+				}
+				return trimmed;
+			}
 		}
 		return this.cacheBridgeId;
 	}
