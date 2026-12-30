@@ -294,4 +294,107 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 		expect(badge).toBeTruthy();
 		expect(badge?.textContent).toMatch(/축약 발화 \(Light\)|Light Speech/);
 	});
+
+	it("renders dismissible Chrome guidance on macOS Apple WebKit desktop for WebM-only manifests without stacked_alpha", async () => {
+		const uaSpy = vi
+			.spyOn(navigator, "userAgent", "get")
+			.mockReturnValue(
+				"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)",
+			);
+		try {
+			activeManifest = manifest;
+			const { container } = render(<VideoAvatarCanvas nvaModel="naia" />);
+			await vi.waitFor(() =>
+				expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+					"data-video-avatar-loaded",
+					"true",
+				),
+			);
+			const notice = container.querySelector(
+				'[data-testid="mac-desktop-webm-chrome-notice"]',
+			);
+			expect(notice).toBeTruthy();
+			expect(notice?.getAttribute("role")).toBe("status");
+			const link = container.querySelector(
+				'[data-testid="mac-desktop-webm-open-chrome"]',
+			);
+			expect(link).toHaveAttribute("href", "https://www.naia.land/app");
+
+			const dismissBtn = container.querySelector(
+				'[data-testid="mac-desktop-webm-chrome-dismiss"]',
+			) as HTMLButtonElement;
+			expect(dismissBtn).toBeTruthy();
+			fireEvent.click(dismissBtn);
+			expect(
+				container.querySelector(
+					'[data-testid="mac-desktop-webm-chrome-notice"]',
+				),
+			).toBeNull();
+		} finally {
+			uaSpy.mockRestore();
+		}
+	});
+
+	it("does not render Chrome guidance on macOS Apple WebKit desktop when manifest includes stacked_alpha", async () => {
+		const uaSpy = vi
+			.spyOn(navigator, "userAgent", "get")
+			.mockReturnValue(
+				"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)",
+			);
+		try {
+			activeManifest = btoa(
+				JSON.stringify({
+					nva_version: "0.2",
+					canvas: { width: 720, height: 1280 },
+					animations: {
+						idle: { clip: "clips/body.webm", loop: true, can_talk: false },
+					},
+					vrm_slots: {
+						profile: {
+							generation_mode: "prebaked_webm_only",
+							default_locale: "ko-KR",
+						},
+						visemes: { aiueo: { clip: "clips/viseme-aiueo.webm" } },
+						speech: {},
+					},
+					stacked_alpha: {
+						layout: "color-top-alpha-bottom",
+						clips: {
+							"clips/body.webm": "clips/body.stacked.mp4",
+						},
+					},
+				}),
+			);
+			const { container } = render(<VideoAvatarCanvas nvaModel="jina" />);
+			await vi.waitFor(() =>
+				expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+					"data-video-avatar-loaded",
+					"true",
+				),
+			);
+			expect(
+				container.querySelector(
+					'[data-testid="mac-desktop-webm-chrome-notice"]',
+				),
+			).toBeNull();
+		} finally {
+			uaSpy.mockRestore();
+		}
+	});
+
+	it("does not render Chrome guidance on non-Apple desktop for WebM-only manifests", async () => {
+		activeManifest = manifest;
+		const { container } = render(<VideoAvatarCanvas nvaModel="naia" />);
+		await vi.waitFor(() =>
+			expect(container.querySelector("[data-video-avatar]")).toHaveAttribute(
+				"data-video-avatar-loaded",
+				"true",
+			),
+		);
+		expect(
+			container.querySelector(
+				'[data-testid="mac-desktop-webm-chrome-notice"]',
+			),
+		).toBeNull();
+	});
 });

@@ -36,6 +36,8 @@ function mockNavigator(
 afterEach(() => {
 	cleanup();
 	sessionStorage.clear();
+	document.documentElement.style.removeProperty("--naia-safari-notice-height");
+	delete document.documentElement.dataset.naiaSafariNotice;
 	vi.restoreAllMocks();
 	vi.mocked(isKioskDemo).mockReturnValue(false);
 	vi.mocked(isWebMode).mockReturnValue(true);
@@ -132,6 +134,104 @@ describe("Mac Safari notice rendering", () => {
 				match?.[1],
 				`${file} should not restrict macSafari.title to Mac`,
 			).not.toContain("On Mac");
+		}
+	});
+
+	it("syncs --naia-safari-notice-height and dataset on documentElement when reserveMenuSpace is true, and clears both on dismiss and unmount", async () => {
+		await setLocale("ko");
+		mockNavigator(IPHONE_SAFARI_UA, "iPhone", 5);
+		const rectSpy = vi
+			.spyOn(HTMLElement.prototype, "getBoundingClientRect")
+			.mockReturnValue({
+				x: 0,
+				y: 0,
+				top: 0,
+				left: 0,
+				right: 390,
+				bottom: 62.4,
+				width: 390,
+				height: 62.4,
+				toJSON: () => ({}),
+			});
+
+		const first = render(<MacSafariNotice reserveMenuSpace />);
+		expect(
+			document.documentElement.style.getPropertyValue(
+				"--naia-safari-notice-height",
+			),
+		).toBe("63px");
+		expect(document.documentElement.dataset.naiaSafariNotice).toBe("visible");
+
+		fireEvent.click(screen.getByTestId("mac-safari-notice-dismiss"));
+		expect(
+			document.documentElement.style.getPropertyValue(
+				"--naia-safari-notice-height",
+			),
+		).toBe("");
+		expect(document.documentElement.dataset.naiaSafariNotice).toBeUndefined();
+		first.unmount();
+
+		sessionStorage.clear();
+		const second = render(<MacSafariNotice reserveMenuSpace />);
+		expect(
+			document.documentElement.style.getPropertyValue(
+				"--naia-safari-notice-height",
+			),
+		).toBe("63px");
+		expect(document.documentElement.dataset.naiaSafariNotice).toBe("visible");
+
+		second.unmount();
+		expect(
+			document.documentElement.style.getPropertyValue(
+				"--naia-safari-notice-height",
+			),
+		).toBe("");
+		expect(document.documentElement.dataset.naiaSafariNotice).toBeUndefined();
+		rectSpy.mockRestore();
+	});
+
+	it("does not mutate root CSS height or dataset when reserveMenuSpace is false (login screen)", async () => {
+		await setLocale("ko");
+		mockNavigator(MAC_SAFARI_UA, "MacIntel", 0);
+		const view = render(<MacSafariNotice />);
+		expect(screen.getByTestId("mac-safari-notice")).toBeInTheDocument();
+		expect(
+			document.documentElement.style.getPropertyValue(
+				"--naia-safari-notice-height",
+			),
+		).toBe("");
+		expect(document.documentElement.dataset.naiaSafariNotice).toBeUndefined();
+		view.unmount();
+	});
+
+	it("defines avatar.macWebmChromeNotice, avatar.macWebmOpenChrome, and avatar.macWebmChromeDismiss across all 14 locales", () => {
+		const localesDir = resolve(__dirname, "../../lib/locales");
+		const expectedLocales = [
+			"ar",
+			"bn",
+			"de",
+			"en",
+			"es",
+			"fr",
+			"hi",
+			"id",
+			"ja",
+			"ko",
+			"pt",
+			"ru",
+			"vi",
+			"zh",
+		];
+		for (const loc of expectedLocales) {
+			const content = readFileSync(resolve(localesDir, `${loc}.ts`), "utf8");
+			for (const key of [
+				"avatar.macWebmChromeNotice",
+				"avatar.macWebmOpenChrome",
+				"avatar.macWebmChromeDismiss",
+			]) {
+				const pattern = new RegExp(`"${key.replace(/\./g, "\\.")}":\\s*"[^"]+"`);
+				expect(content, `${loc}.ts should define ${key}`).toMatch(pattern);
+			}
 		}
 	});
 });

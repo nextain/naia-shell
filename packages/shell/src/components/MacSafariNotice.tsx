@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { t } from "../lib/i18n";
 import { isKioskDemo } from "../lib/kiosk-demo/flag";
 import { isWebMode } from "../lib/web-runtime/web-assets";
@@ -54,13 +54,53 @@ export function MacSafariNotice({
 	reserveMenuSpace = false,
 }: { reserveMenuSpace?: boolean }) {
 	const [dismissed, setDismissed] = useState(readDismissed);
-	if (
-		dismissed ||
-		!isWebMode() ||
-		isKioskDemo() ||
-		typeof navigator === "undefined" ||
-		!isSafariBrowser(navigator)
-	) {
+	const noticeRef = useRef<HTMLElement | null>(null);
+	const visible =
+		!dismissed &&
+		isWebMode() &&
+		!isKioskDemo() &&
+		typeof navigator !== "undefined" &&
+		isSafariBrowser(navigator);
+
+	useLayoutEffect(() => {
+		if (!reserveMenuSpace) return;
+		const root =
+			typeof document !== "undefined" ? document.documentElement : null;
+		if (!root) return;
+		const clear = () => {
+			root.style.removeProperty("--naia-safari-notice-height");
+			delete root.dataset.naiaSafariNotice;
+		};
+		if (!visible) {
+			clear();
+			return;
+		}
+		const el = noticeRef.current;
+		if (!el) {
+			clear();
+			return;
+		}
+		const syncHeight = () => {
+			const measured = el.getBoundingClientRect().height || el.offsetHeight || 0;
+			const heightPx = Math.max(0, Math.ceil(measured));
+			root.style.setProperty("--naia-safari-notice-height", `${heightPx}px`);
+			root.dataset.naiaSafariNotice = "visible";
+		};
+		syncHeight();
+		const observer =
+			typeof ResizeObserver !== "undefined"
+				? new ResizeObserver(syncHeight)
+				: null;
+		observer?.observe(el);
+		window.addEventListener("resize", syncHeight);
+		return () => {
+			observer?.disconnect();
+			window.removeEventListener("resize", syncHeight);
+			clear();
+		};
+	}, [reserveMenuSpace, visible]);
+
+	if (!visible) {
 		return null;
 	}
 	const copy = (
@@ -76,15 +116,16 @@ export function MacSafariNotice({
 	};
 	return (
 		<aside
+			ref={noticeRef}
 			data-testid="mac-safari-notice"
 			style={{
 				position: "relative",
-				zIndex: 20,
+				zIndex: reserveMenuSpace ? 40 : 20,
 				flexShrink: 0,
 				boxSizing: "border-box",
 				width: "100%",
 				padding: reserveMenuSpace
-					? "10px 100px 10px 16px"
+					? "max(10px, env(safe-area-inset-top, 0px)) 52px 10px 16px"
 					: "10px 44px 10px 16px",
 				background: "#eaf3ff",
 				color: "#14263e",
@@ -115,8 +156,13 @@ export function MacSafariNotice({
 				style={{
 					position: "absolute",
 					top: "50%",
-					right: reserveMenuSpace ? "64px" : "10px",
+					right: reserveMenuSpace ? "6px" : "10px",
 					transform: "translateY(-50%)",
+					minWidth: "44px",
+					minHeight: "44px",
+					display: "inline-flex",
+					alignItems: "center",
+					justifyContent: "center",
 					background: "transparent",
 					border: "none",
 					color: "#14263e",

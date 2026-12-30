@@ -162,7 +162,7 @@
 .web-mobile-menu .widget-bar {
 	position: fixed;
 	left: 8px;
-	top: max(env(safe-area-inset-top), 8px);
+	top: var(--naia-top-safe-offset, max(env(safe-area-inset-top), 8px));
 }
 
 @media (max-width: 610px) {
@@ -201,7 +201,7 @@
 	display: grid;
 	place-items: center;
 	position: fixed;
-	top: calc(max(8px, env(safe-area-inset-top)) + 56px);
+	top: calc(var(--naia-top-safe-offset, max(8px, env(safe-area-inset-top))) + 56px);
 	left: 8px;
 	height: 46px;
 	width: 62px;
