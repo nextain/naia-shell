@@ -6466,4 +6466,720 @@ describe("LocalBridgeSettingsSection", () => {
 			await new Promise((resolve) => setTimeout(resolve, 20));
 		});
 	});
+
+	describe("Round 9 peer-review fixes (B3.1–B3.3, N1)", () => {
+		class R9FakeRelayWebSocket extends EventTarget {
+			static readonly CONNECTING = 0;
+			static readonly OPEN = 1;
+			static readonly CLOSING = 2;
+			static readonly CLOSED = 3;
+			static instances: R9FakeRelayWebSocket[] = [];
+
+			readonly url: string;
+			readyState = R9FakeRelayWebSocket.CONNECTING;
+			sentFrames: Array<Record<string, unknown>> = [];
+			onopen: ((ev: Event) => void) | null = null;
+			onmessage: ((ev: MessageEvent) => void) | null = null;
+			onerror: ((ev: Event) => void) | null = null;
+			onclose: ((ev: CloseEvent) => void) | null = null;
+
+			constructor(url: string) {
+				super();
+				this.url = url;
+				R9FakeRelayWebSocket.instances.push(this);
+			}
+
+			send(data: string): void {
+				this.sentFrames.push(JSON.parse(data) as Record<string, unknown>);
+			}
+
+			open(): void {
+				this.readyState = R9FakeRelayWebSocket.OPEN;
+				const ev = new Event("open");
+				this.onopen?.(ev);
+				this.dispatchEvent(ev);
+			}
+
+			emitMessage(payload: Record<string, unknown>): void {
+				const ev = new MessageEvent("message", {
+					data: JSON.stringify(payload),
+				});
+				this.onmessage?.(ev);
+				this.dispatchEvent(ev);
+			}
+
+			close(): void {
+				this.readyState = R9FakeRelayWebSocket.CLOSED;
+				const ev = new CloseEvent("close");
+				this.onclose?.(ev);
+				this.dispatchEvent(ev);
+			}
+		}
+
+		const makeTwoDeviceSnapshot = (
+			masterBridgeId: "br_a" | "br_b",
+			masterEpoch: number,
+		): AccountMasterSnapshot => ({
+			accountId: "acct_r9",
+			masterBridgeId,
+			masterEpoch,
+			leaseUntil: Date.now() + 60_000,
+			relayUrl: "wss://api.naia.land/relay",
+			bridges: [
+				{
+					bridgeId: "br_a",
+					deviceName: "Device A",
+					platform: "linux",
+					role: masterBridgeId === "br_a" ? "master" : "standby",
+					online: true,
+				},
+				{
+					bridgeId: "br_b",
+					deviceName: "Device B",
+					platform: "win32",
+					role: masterBridgeId === "br_b" ? "master" : "standby",
+					online: true,
+				},
+			],
+		});
+
+		const makeThreeDeviceSnapshot = (
+			masterBridgeId: "br_a" | "br_b" | "br_c",
+			masterEpoch: number,
+		): AccountMasterSnapshot => ({
+			accountId: "acct_r9_3dev",
+			masterBridgeId,
+			masterEpoch,
+			leaseUntil: Date.now() + 60_000,
+			relayUrl: "wss://api.naia.land/relay",
+			bridges: [
+				{
+					bridgeId: "br_a",
+					deviceName: "Device A",
+					platform: "linux",
+					role: masterBridgeId === "br_a" ? "master" : "standby",
+					online: true,
+				},
+				{
+					bridgeId: "br_b",
+					deviceName: "Device B",
+					platform: "win32",
+					role: masterBridgeId === "br_b" ? "master" : "standby",
+					online: true,
+				},
+				{
+					bridgeId: "br_c",
+					deviceName: "Device C",
+					platform: "macos",
+					role: masterBridgeId === "br_c" ? "master" : "standby",
+					online: true,
+				},
+			],
+		});
+
+		it("B3.1 Case A: fences pending Quick Connect pairing when newer discovery promotes A (epoch 4)", async () => {
+			await setLocale("en");
+			resetLocalBridgeRelayTransport();
+			R9FakeRelayWebSocket.instances = [];
+			vi.stubGlobal(
+				"WebSocket",
+				R9FakeRelayWebSocket as unknown as typeof WebSocket,
+			);
+			const onBridgeActivated = vi.fn();
+
+			try {
+				let fetchCount = 0;
+				const discoveryClient = {
+					fetchAccountMaster: vi.fn(async () => {
+						fetchCount += 1;
+						if (fetchCount === 1) {
+							return makeTwoDeviceSnapshot("br_a", 2);
+						}
+						return makeTwoDeviceSnapshot("br_a", 4);
+					}),
+					promotePcAsMaster: vi.fn(async () =>
+						makeTwoDeviceSnapshot("br_b", 3),
+					),
+				} as unknown as AccountMasterDiscoveryClient;
+
+				render(
+					<LocalBridgeSettingsSection
+						accountDiscoveryClient={discoveryClient}
+						accountTokenOverride="tok_r9_b31a"
+						accountApiBaseUrlOverride="https://api-dev.naia.land"
+						onBridgeActivated={onBridgeActivated}
+					/>,
+				);
+
+				await screen.findByTestId("account-bridge-item-br_b");
+				fireEvent.click(screen.getByTestId("account-bridge-item-br_b"));
+				fireEvent.click(screen.getByTestId("account-bridge-connect-btn"));
+
+				await waitFor(() => {
+					expect(R9FakeRelayWebSocket.instances.length).toBe(1);
+				});
+				const wsB = R9FakeRelayWebSocket.instances[0]!;
+				wsB.open();
+				await waitFor(() => {
+					expect(
+						wsB.sentFrames.some(
+							(f) => f.type === "client_pair" && f.bridgeId === "br_b",
+						),
+					).toBe(true);
+				});
+
+				// Refresh returns A (epoch 4) while B's WSS pairing is still pending
+				fireEvent.click(screen.getByTestId("master-account-refresh-btn"));
+				await waitFor(() => {
+					expect(
+						screen
+							.getByTestId("master-account-bridge-role-br_a")
+							.getAttribute("data-role"),
+					).toBe("master");
+					expect(loadLocalBridgeConfig().bridgeId).toBe("br_a");
+				});
+
+				// Delayed pairing response for B arrives after A (epoch 4) was accepted
+				wsB.emitMessage({
+					type: "client_pair_result",
+					ok: true,
+					token: "stale_token_for_b",
+					expiresAt: Date.now() + 60_000,
+				});
+				await new Promise((r) => setTimeout(r, 40));
+
+				expect(
+					screen
+						.getByTestId("master-account-bridge-role-br_a")
+						.getAttribute("data-role"),
+				).toBe("master");
+				expect(loadLocalBridgeConfig().bridgeId).toBe("br_a");
+				expect(getLocalBridgeToken()).toBeFalsy();
+				expect(onBridgeActivated).not.toHaveBeenCalled();
+			} finally {
+				resetLocalBridgeRelayTransport();
+				vi.unstubAllGlobals();
+			}
+		});
+
+		it("B3.1 Case B: fences pending Quick Connect pairing when newer refresh returns 404 clearing lists", async () => {
+			await setLocale("en");
+			resetLocalBridgeRelayTransport();
+			R9FakeRelayWebSocket.instances = [];
+			vi.stubGlobal(
+				"WebSocket",
+				R9FakeRelayWebSocket as unknown as typeof WebSocket,
+			);
+			const onBridgeActivated = vi.fn();
+
+			try {
+				let fetchCount = 0;
+				const discoveryClient = {
+					fetchAccountMaster: vi.fn(async () => {
+						fetchCount += 1;
+						if (fetchCount === 1) {
+							return makeTwoDeviceSnapshot("br_a", 2);
+						}
+						throw new AccountMasterDiscoveryError("not_found", "No bridges", {
+							status: 404,
+						});
+					}),
+					promotePcAsMaster: vi.fn(async () =>
+						makeTwoDeviceSnapshot("br_b", 3),
+					),
+				} as unknown as AccountMasterDiscoveryClient;
+
+				render(
+					<LocalBridgeSettingsSection
+						accountDiscoveryClient={discoveryClient}
+						accountTokenOverride="tok_r9_b31b"
+						accountApiBaseUrlOverride="https://api-dev.naia.land"
+						onBridgeActivated={onBridgeActivated}
+					/>,
+				);
+
+				await screen.findByTestId("account-bridge-item-br_b");
+				fireEvent.click(screen.getByTestId("account-bridge-item-br_b"));
+				fireEvent.click(screen.getByTestId("account-bridge-connect-btn"));
+
+				await waitFor(() => {
+					expect(R9FakeRelayWebSocket.instances.length).toBe(1);
+				});
+				const wsB = R9FakeRelayWebSocket.instances[0]!;
+				wsB.open();
+				await waitFor(() => {
+					expect(
+						wsB.sentFrames.some(
+							(f) => f.type === "client_pair" && f.bridgeId === "br_b",
+						),
+					).toBe(true);
+				});
+
+				// Refresh returns 404 clearing both lists while B's pairing is pending
+				fireEvent.click(screen.getByTestId("master-account-refresh-btn"));
+				await waitFor(() => {
+					expect(screen.queryByTestId("account-bridge-item-br_a")).toBeNull();
+					expect(screen.queryByTestId("account-bridge-item-br_b")).toBeNull();
+					expect(screen.queryByTestId("master-account-bridge-br_a")).toBeNull();
+					expect(screen.queryByTestId("master-account-bridge-br_b")).toBeNull();
+				});
+
+				// Delayed pairing response for B resolves
+				wsB.emitMessage({
+					type: "client_pair_result",
+					ok: true,
+					token: "stale_token_after_404",
+					expiresAt: Date.now() + 60_000,
+				});
+				await new Promise((r) => setTimeout(r, 40));
+
+				expect(screen.queryByTestId("account-bridge-item-br_b")).toBeNull();
+				expect(screen.queryByTestId("master-account-bridge-br_b")).toBeNull();
+				expect(getLocalBridgeToken()).toBeFalsy();
+				expect(onBridgeActivated).not.toHaveBeenCalled();
+			} finally {
+				resetLocalBridgeRelayTransport();
+				vi.unstubAllGlobals();
+			}
+		});
+
+		it("B3.2 Order 1: Master-panel B superseded by Quick Connect C (B resolves first at epoch 3, then C at epoch 4)", async () => {
+			await setLocale("en");
+			resetLocalBridgeRelayTransport();
+			R9FakeRelayWebSocket.instances = [];
+			vi.stubGlobal(
+				"WebSocket",
+				R9FakeRelayWebSocket as unknown as typeof WebSocket,
+			);
+			const onBridgeActivated = vi.fn();
+
+			try {
+				let resolvePromoteB: ((snap: AccountMasterSnapshot) => void) | null =
+					null;
+				let resolvePromoteC: ((snap: AccountMasterSnapshot) => void) | null =
+					null;
+
+				const discoveryClient = {
+					fetchAccountMaster: vi.fn(async () =>
+						makeThreeDeviceSnapshot("br_a", 2),
+					),
+					promotePcAsMaster: vi.fn(
+						async (opts: { bridgeId: string }) =>
+							await new Promise<AccountMasterSnapshot>((resolve) => {
+								if (opts.bridgeId === "br_b") resolvePromoteB = resolve;
+								if (opts.bridgeId === "br_c") resolvePromoteC = resolve;
+							}),
+					),
+				} as unknown as AccountMasterDiscoveryClient;
+
+				render(
+					<LocalBridgeSettingsSection
+						accountDiscoveryClient={discoveryClient}
+						accountTokenOverride="tok_r9_b32_o1"
+						accountApiBaseUrlOverride="https://api-dev.naia.land"
+						onBridgeActivated={onBridgeActivated}
+					/>,
+				);
+
+				await screen.findByTestId("master-promote-bridge-br_b");
+
+				// 1. Start Master-panel promotion of B
+				fireEvent.click(screen.getByTestId("master-promote-bridge-br_b"));
+				await waitFor(() => {
+					expect(resolvePromoteB).not.toBeNull();
+				});
+
+				// 2. Start Quick Connect promotion of C before B finishes
+				fireEvent.click(screen.getByTestId("account-bridge-item-br_c"));
+				fireEvent.click(screen.getByTestId("account-bridge-connect-btn"));
+				await waitFor(() => {
+					expect(resolvePromoteC).not.toBeNull();
+				});
+
+				// 3. Resolve B at epoch 3 FIRST
+				resolvePromoteB!(makeThreeDeviceSnapshot("br_b", 3));
+				await new Promise((r) => setTimeout(r, 30));
+
+				// 4. Resolve C at epoch 4 SECOND
+				resolvePromoteC!(makeThreeDeviceSnapshot("br_c", 4));
+				await waitFor(() => {
+					expect(R9FakeRelayWebSocket.instances.length).toBe(1);
+				});
+				const wsC = R9FakeRelayWebSocket.instances[0]!;
+				wsC.open();
+				await waitFor(() => {
+					expect(
+						wsC.sentFrames.some(
+							(f) => f.type === "client_pair" && f.bridgeId === "br_c",
+						),
+					).toBe(true);
+				});
+				wsC.emitMessage({
+					type: "client_pair_result",
+					ok: true,
+					token: "tok_device_c_o1",
+					expiresAt: Date.now() + 60_000,
+				});
+
+				await waitFor(() => {
+					expect(onBridgeActivated).toHaveBeenCalledTimes(1);
+				});
+
+				expect(
+					screen
+						.getByTestId("master-account-bridge-role-br_c")
+						.getAttribute("data-role"),
+				).toBe("master");
+				expect(loadLocalBridgeConfig().bridgeId).toBe("br_c");
+				expect(getLocalBridgeToken()).toBe("tok_device_c_o1");
+			} finally {
+				resetLocalBridgeRelayTransport();
+				vi.unstubAllGlobals();
+			}
+		});
+
+		it("B3.2 Order 2: Master-panel B superseded by Quick Connect C (C resolves first at epoch 4, then B at epoch 3)", async () => {
+			await setLocale("en");
+			resetLocalBridgeRelayTransport();
+			R9FakeRelayWebSocket.instances = [];
+			vi.stubGlobal(
+				"WebSocket",
+				R9FakeRelayWebSocket as unknown as typeof WebSocket,
+			);
+			const onBridgeActivated = vi.fn();
+
+			try {
+				let resolvePromoteB: ((snap: AccountMasterSnapshot) => void) | null =
+					null;
+				let resolvePromoteC: ((snap: AccountMasterSnapshot) => void) | null =
+					null;
+
+				const discoveryClient = {
+					fetchAccountMaster: vi.fn(async () =>
+						makeThreeDeviceSnapshot("br_a", 2),
+					),
+					promotePcAsMaster: vi.fn(
+						async (opts: { bridgeId: string }) =>
+							await new Promise<AccountMasterSnapshot>((resolve) => {
+								if (opts.bridgeId === "br_b") resolvePromoteB = resolve;
+								if (opts.bridgeId === "br_c") resolvePromoteC = resolve;
+							}),
+					),
+				} as unknown as AccountMasterDiscoveryClient;
+
+				render(
+					<LocalBridgeSettingsSection
+						accountDiscoveryClient={discoveryClient}
+						accountTokenOverride="tok_r9_b32_o2"
+						accountApiBaseUrlOverride="https://api-dev.naia.land"
+						onBridgeActivated={onBridgeActivated}
+					/>,
+				);
+
+				await screen.findByTestId("master-promote-bridge-br_b");
+
+				// 1. Start Master-panel promotion of B
+				fireEvent.click(screen.getByTestId("master-promote-bridge-br_b"));
+				await waitFor(() => {
+					expect(resolvePromoteB).not.toBeNull();
+				});
+
+				// 2. Start Quick Connect promotion of C before B finishes
+				fireEvent.click(screen.getByTestId("account-bridge-item-br_c"));
+				fireEvent.click(screen.getByTestId("account-bridge-connect-btn"));
+				await waitFor(() => {
+					expect(resolvePromoteC).not.toBeNull();
+				});
+
+				// 3. Resolve C at epoch 4 FIRST
+				resolvePromoteC!(makeThreeDeviceSnapshot("br_c", 4));
+				await waitFor(() => {
+					expect(R9FakeRelayWebSocket.instances.length).toBe(1);
+				});
+				const wsC = R9FakeRelayWebSocket.instances[0]!;
+				wsC.open();
+				await waitFor(() => {
+					expect(
+						wsC.sentFrames.some(
+							(f) => f.type === "client_pair" && f.bridgeId === "br_c",
+						),
+					).toBe(true);
+				});
+				wsC.emitMessage({
+					type: "client_pair_result",
+					ok: true,
+					token: "tok_device_c_o2",
+					expiresAt: Date.now() + 60_000,
+				});
+
+				await waitFor(() => {
+					expect(onBridgeActivated).toHaveBeenCalledTimes(1);
+				});
+
+				// 4. Resolve B at epoch 3 SECOND
+				resolvePromoteB!(makeThreeDeviceSnapshot("br_b", 3));
+				await new Promise((r) => setTimeout(r, 40));
+
+				expect(
+					screen
+						.getByTestId("master-account-bridge-role-br_c")
+						.getAttribute("data-role"),
+				).toBe("master");
+				expect(loadLocalBridgeConfig().bridgeId).toBe("br_c");
+				expect(getLocalBridgeToken()).toBe("tok_device_c_o2");
+			} finally {
+				resetLocalBridgeRelayTransport();
+				vi.unstubAllGlobals();
+			}
+		});
+
+		it("B3.2 Order 3: Quick Connect B superseded by Master-panel C (B resolves at epoch 3, then C at epoch 4)", async () => {
+			await setLocale("en");
+			resetLocalBridgeRelayTransport();
+			R9FakeRelayWebSocket.instances = [];
+			vi.stubGlobal(
+				"WebSocket",
+				R9FakeRelayWebSocket as unknown as typeof WebSocket,
+			);
+			const onBridgeActivated = vi.fn();
+
+			try {
+				let resolvePromoteB: ((snap: AccountMasterSnapshot) => void) | null =
+					null;
+				let resolvePromoteC: ((snap: AccountMasterSnapshot) => void) | null =
+					null;
+
+				const discoveryClient = {
+					fetchAccountMaster: vi.fn(async () =>
+						makeThreeDeviceSnapshot("br_a", 2),
+					),
+					promotePcAsMaster: vi.fn(
+						async (opts: { bridgeId: string }) =>
+							await new Promise<AccountMasterSnapshot>((resolve) => {
+								if (opts.bridgeId === "br_b") resolvePromoteB = resolve;
+								if (opts.bridgeId === "br_c") resolvePromoteC = resolve;
+							}),
+					),
+				} as unknown as AccountMasterDiscoveryClient;
+
+				render(
+					<LocalBridgeSettingsSection
+						accountDiscoveryClient={discoveryClient}
+						accountTokenOverride="tok_r9_b32_o3"
+						accountApiBaseUrlOverride="https://api-dev.naia.land"
+						onBridgeActivated={onBridgeActivated}
+					/>,
+				);
+
+				await screen.findByTestId("account-bridge-item-br_b");
+
+				// 1. Start Quick Connect promotion of B
+				fireEvent.click(screen.getByTestId("account-bridge-item-br_b"));
+				fireEvent.click(screen.getByTestId("account-bridge-connect-btn"));
+				await waitFor(() => {
+					expect(resolvePromoteB).not.toBeNull();
+				});
+
+				// 2. Start Master-panel promotion of C before B finishes
+				fireEvent.click(screen.getByTestId("master-promote-bridge-br_c"));
+				await waitFor(() => {
+					expect(resolvePromoteC).not.toBeNull();
+				});
+
+				// 3. Resolve B (epoch 3) then C (epoch 4)
+				resolvePromoteB!(makeThreeDeviceSnapshot("br_b", 3));
+				await new Promise((r) => setTimeout(r, 30));
+				resolvePromoteC!(makeThreeDeviceSnapshot("br_c", 4));
+
+				await waitFor(() => {
+					expect(
+						screen
+							.getByTestId("master-account-bridge-role-br_c")
+							.getAttribute("data-role"),
+					).toBe("master");
+					expect(loadLocalBridgeConfig().bridgeId).toBe("br_c");
+				});
+
+				// Quick Connect B must never have opened a pairing socket or activated
+				expect(R9FakeRelayWebSocket.instances.length).toBe(0);
+				expect(getLocalBridgeToken()).toBeFalsy();
+				expect(onBridgeActivated).not.toHaveBeenCalled();
+			} finally {
+				resetLocalBridgeRelayTransport();
+				vi.unstubAllGlobals();
+			}
+		});
+
+		it.each([
+			{
+				label: "404 not_found",
+				err: new AccountMasterDiscoveryError("not_found", "No bridges", {
+					status: 404,
+				}),
+			},
+			{
+				label: "503 server error",
+				err: new AccountMasterDiscoveryError("http_error", "Unavailable", {
+					status: 503,
+				}),
+			},
+		])(
+			"B3.3: preserves highestAcceptedMasterEpoch across $label so stale epoch 2 is rejected while epoch 5 is accepted",
+			async ({ err }) => {
+				await setLocale("en");
+				let fetchCount = 0;
+				const discoveryClient = {
+					fetchAccountMaster: vi.fn(async () => {
+						fetchCount += 1;
+						if (fetchCount === 1) {
+							return makeTwoDeviceSnapshot("br_b", 4);
+						}
+						if (fetchCount === 2) {
+							throw err;
+						}
+						if (fetchCount === 3) {
+							return makeTwoDeviceSnapshot("br_a", 2);
+						}
+						return makeTwoDeviceSnapshot("br_a", 5);
+					}),
+					promotePcAsMaster: vi.fn(),
+				} as unknown as AccountMasterDiscoveryClient;
+
+				render(
+					<LocalBridgeSettingsSection
+						accountDiscoveryClient={discoveryClient}
+						accountTokenOverride="tok_r9_b33"
+						accountApiBaseUrlOverride="https://api-dev.naia.land"
+					/>,
+				);
+
+				// 1. Initial discovery returns B (epoch 4)
+				await waitFor(() => {
+					expect(
+						screen
+							.getByTestId("master-account-bridge-role-br_b")
+							.getAttribute("data-role"),
+					).toBe("master");
+					expect(loadLocalBridgeConfig().bridgeId).toBe("br_b");
+				});
+
+				// 2. Refresh returns 404/503 clearing both lists
+				fireEvent.click(screen.getByTestId("master-account-refresh-btn"));
+				await waitFor(() => {
+					expect(fetchCount).toBe(2);
+					expect(screen.queryByTestId("account-bridge-item-br_b")).toBeNull();
+					expect(screen.queryByTestId("master-account-bridge-br_b")).toBeNull();
+				});
+
+				// 3. Subsequent stale response A (epoch 2) arrives -> must be rejected for BOTH UI and route
+				fireEvent.click(screen.getByTestId("master-account-refresh-btn"));
+				await waitFor(() => {
+					expect(fetchCount).toBe(3);
+				});
+				await new Promise((r) => setTimeout(r, 30));
+
+				expect(screen.queryByTestId("account-bridge-item-br_a")).toBeNull();
+				expect(screen.queryByTestId("master-account-bridge-br_a")).toBeNull();
+				expect(loadLocalBridgeConfig().bridgeId).toBe("br_b");
+
+				// 4. Newer response A (epoch 5) arrives -> accepted for BOTH UI and route
+				fireEvent.click(screen.getByTestId("master-account-refresh-btn"));
+				await waitFor(() => {
+					expect(fetchCount).toBe(4);
+					expect(
+						screen
+							.getByTestId("master-account-bridge-role-br_a")
+							.getAttribute("data-role"),
+					).toBe("master");
+					expect(
+						screen.getByTestId("account-bridge-item-br_a"),
+					).toBeDefined();
+					expect(loadLocalBridgeConfig().bridgeId).toBe("br_a");
+				});
+			},
+		);
+
+		it.each([
+			{
+				label: "404 refresh",
+				secondFetch: async (): Promise<AccountMasterSnapshot> => {
+					throw new AccountMasterDiscoveryError("not_found", "No bridges", {
+						status: 404,
+					});
+				},
+			},
+			{
+				label: "empty masterBridgeId: null snapshot",
+				secondFetch: async (): Promise<AccountMasterSnapshot> => ({
+					accountId: "acct_r9_n1",
+					masterBridgeId: null,
+					masterEpoch: 5,
+					leaseUntil: Date.now() + 60_000,
+					relayUrl: "wss://api.naia.land/relay",
+					bridges: [],
+				}),
+			},
+		])(
+			"N1: Use Auto Relay does not restore obsolete B route after $label",
+			async ({ secondFetch }) => {
+				await setLocale("en");
+				let fetchCount = 0;
+				const discoveryClient = {
+					fetchAccountMaster: vi.fn(async () => {
+						fetchCount += 1;
+						if (fetchCount === 1) {
+							return makeTwoDeviceSnapshot("br_b", 4);
+						}
+						return await secondFetch();
+					}),
+					promotePcAsMaster: vi.fn(),
+				} as unknown as AccountMasterDiscoveryClient;
+
+				render(
+					<LocalBridgeSettingsSection
+						accountDiscoveryClient={discoveryClient}
+						accountTokenOverride="tok_r9_n1"
+						accountApiBaseUrlOverride="https://api-dev.naia.land"
+					/>,
+				);
+
+				await waitFor(() => {
+					expect(loadLocalBridgeConfig().bridgeId).toBe("br_b");
+					expect(loadLocalBridgeConfig().transportMode).toBe("relay");
+				});
+
+				// Apply LAN direct URL
+				fireEvent.click(screen.getByTestId("master-advanced-lan-toggle"));
+				const lanInput = await screen.findByTestId(
+					"master-advanced-lan-url-input",
+				);
+				fireEvent.change(lanInput, {
+					target: { value: "http://192.168.1.42:3940" },
+				});
+				fireEvent.click(screen.getByTestId("master-advanced-lan-apply-btn"));
+
+				await waitFor(() => {
+					const cfg = loadLocalBridgeConfig();
+					expect(cfg.transportMode).toBe("http");
+					expect(cfg.baseUrl).toBe("http://192.168.1.42:3940");
+				});
+
+				// Refresh returns 404 or empty masterBridgeId: null snapshot
+				fireEvent.click(screen.getByTestId("master-account-refresh-btn"));
+				await waitFor(() => {
+					expect(fetchCount).toBe(2);
+					expect(screen.queryByTestId("account-bridge-item-br_b")).toBeNull();
+				});
+
+				// Click "Use Auto Relay" (master-advanced-lan-clear-btn)
+				fireEvent.click(screen.getByTestId("master-advanced-lan-clear-btn"));
+				await new Promise((r) => setTimeout(r, 30));
+
+				// Obsolete B relay route must NOT be restored
+				const finalCfg = loadLocalBridgeConfig();
+				expect(finalCfg.transportMode).toBe("http");
+				expect(finalCfg.baseUrl).toBe("http://192.168.1.42:3940");
+			},
+		);
+	});
 });

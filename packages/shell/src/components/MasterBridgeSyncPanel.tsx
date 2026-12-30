@@ -115,7 +115,12 @@ export interface MasterBridgeSyncPanelProps {
 	 */
 	onPromoteThisPc?: (
 		bridgeId: string,
-	) => Promise<AccountMasterSnapshot | void> | AccountMasterSnapshot | void;
+		options?: { signal?: AbortSignal },
+	) =>
+		| Promise<AccountMasterSnapshot | null | void>
+		| AccountMasterSnapshot
+		| null
+		| void;
 	/** Optional initial value for the collapsed Advanced LAN/Tailscale direct URL input. */
 	initialLanDirectUrl?: string;
 	/** Optional callback invoked when the user applies or clears a LAN/Tailscale direct URL. */
@@ -430,6 +435,7 @@ export function MasterBridgeSyncPanel({
 
 	const lastResolvedMasterKeyRef = useRef<string | null>(null);
 	const lastResolvedMasterEpochRef = useRef<number>(-1);
+	const highestAcceptedMasterEpochRef = useRef<number>(-1);
 	const activeSnapshotRef = useRef<AccountMasterSnapshot | null>(
 		accountSnapshot ?? null,
 	);
@@ -512,6 +518,7 @@ export function MasterBridgeSyncPanel({
 		lastAutoDiscoverRef.current = null;
 		lastResolvedMasterKeyRef.current = null;
 		lastResolvedMasterEpochRef.current = -1;
+		highestAcceptedMasterEpochRef.current = -1;
 		activeSnapshotRef.current = null;
 		setDiscoveryHint(null);
 		setDiscoveryHintKind("status");
@@ -529,9 +536,15 @@ export function MasterBridgeSyncPanel({
 			activeSnapshotRef.current = accountSnapshot;
 			setActiveSnapshot(accountSnapshot);
 			if (accountSnapshot !== null) {
+				highestAcceptedMasterEpochRef.current = Math.max(
+					highestAcceptedMasterEpochRef.current,
+					accountSnapshot.masterEpoch,
+				);
 				setDiscoveryHint(null);
 				setDiscoveryBusy(false);
 				notifyMasterResolved(accountSnapshot);
+			} else {
+				lastResolvedMasterKeyRef.current = null;
 			}
 		}
 	}, [accountSnapshot, notifyMasterResolved]);
@@ -607,11 +620,16 @@ export function MasterBridgeSyncPanel({
 						return;
 					}
 				} else if (
-					activeSnapshotRef.current !== null &&
-					snapshot.masterEpoch < activeSnapshotRef.current.masterEpoch
+					snapshot.masterEpoch < highestAcceptedMasterEpochRef.current ||
+					(activeSnapshotRef.current !== null &&
+						snapshot.masterEpoch < activeSnapshotRef.current.masterEpoch)
 				) {
 					return;
 				}
+				highestAcceptedMasterEpochRef.current = Math.max(
+					highestAcceptedMasterEpochRef.current,
+					snapshot.masterEpoch,
+				);
 				activeSnapshotRef.current = snapshot;
 				setActiveSnapshot(snapshot);
 				setDiscoveryHint(null);
@@ -791,9 +809,14 @@ export function MasterBridgeSyncPanel({
 				bridgeId: trimmedId,
 			});
 			try {
-				let updated: AccountMasterSnapshot | void = undefined;
+				let updated: AccountMasterSnapshot | null | void = undefined;
 				if (onPromoteThisPc) {
-					updated = await onPromoteThisPc(trimmedId);
+					updated =
+						onPromoteThisPc.length >= 2
+							? await onPromoteThisPc(trimmedId, {
+									signal: controller.signal,
+								})
+							: await onPromoteThisPc(trimmedId);
 				} else if (discoveryClient && accountToken) {
 					updated = await discoveryClient.promotePcAsMaster({
 						accountToken,
@@ -809,6 +832,9 @@ export function MasterBridgeSyncPanel({
 				) {
 					return;
 				}
+				if (updated === null) {
+					return;
+				}
 				if (updated && typeof updated === "object") {
 					if (onDiscoverySuccessRef.current) {
 						const accepted = onDiscoverySuccessRef.current(
@@ -821,6 +847,7 @@ export function MasterBridgeSyncPanel({
 					} else {
 						const currentSnap = activeSnapshotRef.current;
 						if (
+							updated.masterEpoch < highestAcceptedMasterEpochRef.current ||
 							(discoverySeqRef.current > promoteStartSeq &&
 								(currentSnap === null ||
 									updated.masterEpoch <= currentSnap.masterEpoch)) ||
@@ -830,6 +857,10 @@ export function MasterBridgeSyncPanel({
 							return;
 						}
 					}
+					highestAcceptedMasterEpochRef.current = Math.max(
+						highestAcceptedMasterEpochRef.current,
+						updated.masterEpoch,
+					);
 					activeDiscoveryAbortRef.current?.abort();
 					activeDiscoveryAbortRef.current = null;
 					discoverySeqRef.current += 1;

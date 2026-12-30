@@ -1581,6 +1581,7 @@ export async function connectToAccountBridge(options: {
 	platform?: "pc" | "mobile" | "web";
 	persistToken?: boolean;
 	signal?: AbortSignal;
+	shouldCommit?: () => boolean;
 	fetchImpl?: typeof fetch;
 	webSocketFactory?: (url: string) => WebSocket;
 }): Promise<ConnectToAccountBridgeResult> {
@@ -1623,6 +1624,12 @@ export async function connectToAccountBridge(options: {
 				ok: false,
 				error: pairRes.ok ? "empty_token" : pairRes.errorCode,
 			};
+		}
+		if (
+			options.signal?.aborted ||
+			(options.shouldCommit && !options.shouldCommit())
+		) {
+			return { ok: false, error: "aborted" };
 		}
 		saveLocalBridgeConfig(nextCfg);
 		setLocalBridgeToken(pairRes.token, persistToken);
