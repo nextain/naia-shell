@@ -811,12 +811,9 @@ export function MasterBridgeSyncPanel({
 			try {
 				let updated: AccountMasterSnapshot | null | void = undefined;
 				if (onPromoteThisPc) {
-					updated =
-						onPromoteThisPc.length >= 2
-							? await onPromoteThisPc(trimmedId, {
-									signal: controller.signal,
-								})
-							: await onPromoteThisPc(trimmedId);
+					updated = await onPromoteThisPc(trimmedId, {
+						signal: controller.signal,
+					});
 				} else if (discoveryClient && accountToken) {
 					updated = await discoveryClient.promotePcAsMaster({
 						accountToken,

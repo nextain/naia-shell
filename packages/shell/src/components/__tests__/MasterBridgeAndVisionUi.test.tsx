@@ -403,7 +403,10 @@ describe("Wave 2 B3 UI Components", () => {
 			fireEvent.click(promoteBtn);
 
 			await waitFor(() => {
-				expect(onPromote).toHaveBeenCalledWith("br_pc_office");
+				expect(onPromote).toHaveBeenCalledWith(
+					"br_pc_office",
+					expect.objectContaining({ signal: expect.any(AbortSignal) }),
+				);
 				expect(
 					screen
 						.getByTestId("master-account-bridge-role-br_pc_office")
@@ -870,6 +873,67 @@ describe("Wave 2 B3 UI Components", () => {
 				"master-advanced-lan-details",
 			) as HTMLDetailsElement;
 			expect(details.open).toBe(false);
+		});
+
+		it("passes AbortSignal to onPromoteThisPc handlers with default second parameter (length === 1) and aborts on unmount", async () => {
+			await setLocale("en");
+			const snapshot: AccountMasterSnapshot = {
+				accountId: "acct_abort_01",
+				masterBridgeId: "br_pc_home",
+				masterEpoch: 5,
+				leaseUntil: 1_796_600_000_000,
+				relayUrl: "wss://api.naia.land",
+				bridges: [
+					{
+						bridgeId: "br_pc_home",
+						deviceName: "Home PC",
+						platform: "linux",
+						role: "master",
+						online: true,
+					},
+					{
+						bridgeId: "br_pc_office",
+						deviceName: "Office PC",
+						platform: "win32",
+						role: "standby",
+						online: true,
+					},
+				],
+			};
+
+			let receivedBridgeId: string | undefined;
+			let receivedSignal: AbortSignal | undefined;
+			const onPromoteDefaultParam = (
+				bridgeId: string,
+				options: { signal?: AbortSignal } = {},
+			): Promise<AccountMasterSnapshot | null> => {
+				receivedBridgeId = bridgeId;
+				receivedSignal = options.signal;
+				return new Promise(() => {
+					// Keep in-flight until unmount aborts the controller
+				});
+			};
+			expect(onPromoteDefaultParam.length).toBe(1);
+
+			const { unmount } = render(
+				<MasterBridgeSyncPanel
+					paired={false}
+					accountSnapshot={snapshot}
+					localBridgeId="br_pc_office"
+					onPromoteThisPc={onPromoteDefaultParam}
+				/>,
+			);
+
+			fireEvent.click(screen.getByTestId("master-promote-this-pc-btn"));
+
+			await waitFor(() => {
+				expect(receivedBridgeId).toBe("br_pc_office");
+				expect(receivedSignal).toBeInstanceOf(AbortSignal);
+			});
+			expect(receivedSignal?.aborted).toBe(false);
+
+			unmount();
+			expect(receivedSignal?.aborted).toBe(true);
 		});
 	});
 
