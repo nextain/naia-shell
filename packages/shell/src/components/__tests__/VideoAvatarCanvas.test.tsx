@@ -310,23 +310,32 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 					"true",
 				),
 			);
-			const notice = container.querySelector(
+			const avatarRoot = container.querySelector("[data-video-avatar]");
+			const notice = document.body.querySelector(
 				'[data-testid="mac-desktop-webm-chrome-notice"]',
-			);
+			) as HTMLElement | null;
 			expect(notice).toBeTruthy();
+			expect(avatarRoot?.contains(notice)).toBe(false);
+			expect(
+				container.querySelector(
+					'[data-testid="mac-desktop-webm-chrome-notice"]',
+				),
+			).toBeNull();
 			expect(notice?.getAttribute("role")).toBe("status");
-			const link = container.querySelector(
+			expect(notice?.style.position).toBe("fixed");
+			expect(Number(notice?.style.zIndex)).toBeGreaterThanOrEqual(100);
+			const link = notice?.querySelector(
 				'[data-testid="mac-desktop-webm-open-chrome"]',
 			);
 			expect(link).toHaveAttribute("href", "https://www.naia.land/app");
 
-			const dismissBtn = container.querySelector(
+			const dismissBtn = notice?.querySelector(
 				'[data-testid="mac-desktop-webm-chrome-dismiss"]',
 			) as HTMLButtonElement;
 			expect(dismissBtn).toBeTruthy();
 			fireEvent.click(dismissBtn);
 			expect(
-				container.querySelector(
+				document.body.querySelector(
 					'[data-testid="mac-desktop-webm-chrome-notice"]',
 				),
 			).toBeNull();
@@ -373,7 +382,7 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 				),
 			);
 			expect(
-				container.querySelector(
+				document.body.querySelector(
 					'[data-testid="mac-desktop-webm-chrome-notice"]',
 				),
 			).toBeNull();
@@ -392,7 +401,7 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 			),
 		);
 		expect(
-			container.querySelector(
+			document.body.querySelector(
 				'[data-testid="mac-desktop-webm-chrome-notice"]',
 			),
 		).toBeNull();

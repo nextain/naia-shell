@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { getAdkPath, readLocalBlob, toLocalBlobUrl } from "../lib/adk-store";
 import { DEFAULT_NVA_MODEL } from "../lib/avatar-presets";
 import { selectAmbientIdle } from "../lib/avatar/ambient-idle";
@@ -1253,74 +1254,79 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 					{speechTierBadge}
 				</span>
 			)}
-			{showMacDesktopWebmChromeNotice && (
-				<aside
-					data-testid="mac-desktop-webm-chrome-notice"
-					role="status"
-					style={{
-						position: "absolute",
-						left: 12,
-						right: 12,
-						bottom: 12,
-						zIndex: 4,
-						display: "flex",
-						alignItems: "center",
-						justifyContent: "space-between",
-						gap: 10,
-						padding: "10px 12px",
-						borderRadius: 10,
-						background: "rgba(15, 23, 42, 0.9)",
-						border: "1px solid rgba(148, 163, 184, 0.45)",
-						color: "#f8fafc",
-						fontSize: scaledFontSize(12),
-						lineHeight: 1.4,
-						boxShadow: "0 6px 20px rgba(0, 0, 0, 0.35)",
-					}}
-				>
-					<span style={{ flex: "1 1 auto", minWidth: 0 }}>
-						{t("avatar.macWebmChromeNotice")}{" "}
-						<a
-							href="https://www.naia.land/app"
-							target="_blank"
-							rel="noopener noreferrer"
-							data-testid="mac-desktop-webm-open-chrome"
-							data-track-id="desktop.video-avatar.mac-webm-open-chrome"
-							style={{
-								color: "#93c5fd",
-								textDecoration: "underline",
-								fontWeight: 600,
-								whiteSpace: "nowrap",
-							}}
-						>
-							{t("avatar.macWebmOpenChrome")}
-						</a>
-					</span>
-					<button
-						type="button"
-						data-testid="mac-desktop-webm-chrome-dismiss"
-						data-track-id="desktop.video-avatar.mac-webm-chrome-dismiss"
-						aria-label={t("avatar.macWebmChromeDismiss")}
-						onClick={() => setMacWebmNoticeDismissed(true)}
+			{showMacDesktopWebmChromeNotice &&
+				typeof document !== "undefined" &&
+				createPortal(
+					<aside
+						data-testid="mac-desktop-webm-chrome-notice"
+						role="status"
 						style={{
-							flexShrink: 0,
-							minWidth: 28,
-							minHeight: 28,
-							display: "inline-flex",
+							position: "fixed",
+							top: 40,
+							left: "50%",
+							transform: "translateX(-50%)",
+							width: "min(640px, calc(100vw - 32px))",
+							zIndex: 120,
+							pointerEvents: "auto",
+							display: "flex",
 							alignItems: "center",
-							justifyContent: "center",
-							border: "none",
-							borderRadius: 6,
-							background: "transparent",
-							color: "#cbd5e1",
-							fontSize: scaledFontSize(16),
-							lineHeight: 1,
-							cursor: "pointer",
+							justifyContent: "space-between",
+							gap: 10,
+							padding: "10px 12px",
+							borderRadius: 10,
+							background: "rgba(15, 23, 42, 0.9)",
+							border: "1px solid rgba(148, 163, 184, 0.45)",
+							color: "#f8fafc",
+							fontSize: scaledFontSize(12),
+							lineHeight: 1.4,
+							boxShadow: "0 6px 20px rgba(0, 0, 0, 0.35)",
 						}}
 					>
-						×
-					</button>
-				</aside>
-			)}
+						<span style={{ flex: "1 1 auto", minWidth: 0 }}>
+							{t("avatar.macWebmChromeNotice")}{" "}
+							<a
+								href="https://www.naia.land/app"
+								target="_blank"
+								rel="noopener noreferrer"
+								data-testid="mac-desktop-webm-open-chrome"
+								data-track-id="desktop.video-avatar.mac-webm-open-chrome"
+								style={{
+									color: "#93c5fd",
+									textDecoration: "underline",
+									fontWeight: 600,
+									whiteSpace: "nowrap",
+								}}
+							>
+								{t("avatar.macWebmOpenChrome")}
+							</a>
+						</span>
+						<button
+							type="button"
+							data-testid="mac-desktop-webm-chrome-dismiss"
+							data-track-id="desktop.video-avatar.mac-webm-chrome-dismiss"
+							aria-label={t("avatar.macWebmChromeDismiss")}
+							onClick={() => setMacWebmNoticeDismissed(true)}
+							style={{
+								flexShrink: 0,
+								minWidth: 28,
+								minHeight: 28,
+								display: "inline-flex",
+								alignItems: "center",
+								justifyContent: "center",
+								border: "none",
+								borderRadius: 6,
+								background: "transparent",
+								color: "#cbd5e1",
+								fontSize: scaledFontSize(16),
+								lineHeight: 1,
+								cursor: "pointer",
+							}}
+						>
+							×
+						</button>
+					</aside>,
+					document.body,
+				)}
 			{mode !== "prebaked" && (
 				<output data-video-avatar-status={mode} aria-live="polite">
 					{mode === "loading"
