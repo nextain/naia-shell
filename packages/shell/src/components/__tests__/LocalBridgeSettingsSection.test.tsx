@@ -9876,5 +9876,230 @@ describe("LocalBridgeSettingsSection", () => {
 				expect(screen.getByTestId("local-bridge-connected-pill")).toBeDefined();
 			});
 		});
+
+		it("R13 B2: unchecking persistence while manual pairing is pending persists false and stores token in sessionStorage only", async () => {
+			await setLocale("en");
+			const cfg = {
+				baseUrl: "http://127.0.0.1:4299",
+				adapter: "agy",
+				persistToken: true,
+				transportMode: "http" as const,
+			};
+			saveLocalBridgeConfig(cfg);
+
+			let resolvePair!: (res: Response) => void;
+			const fetchImpl = vi.fn((input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.endsWith("/v1/pair/exchange")) {
+					return new Promise<Response>((resolve) => {
+						resolvePair = resolve;
+					});
+				}
+				return Promise.resolve(
+					new Response(
+						JSON.stringify({ adapters: [{ id: "agy", available: true }] }),
+						{ status: 200, headers: { "content-type": "application/json" } },
+					),
+				);
+			});
+
+			render(
+				<LocalBridgeSettingsSection
+					viewMode="full"
+					fetchImpl={fetchImpl as unknown as typeof fetch}
+				/>,
+			);
+
+			const codeInput = screen.getByTestId(
+				"local-bridge-pair-code",
+			) as HTMLInputElement;
+			fireEvent.change(codeInput, { target: { value: "123456" } });
+			fireEvent.click(screen.getByTestId("local-bridge-pair-btn"));
+
+			await waitFor(() => {
+				expect(
+					fetchImpl.mock.calls.some(([u]) =>
+						String(u).endsWith("/v1/pair/exchange"),
+					),
+				).toBe(true);
+			});
+
+			// Uncheck persistence while manual pairing is still in flight
+			const persistCheckbox = screen.getByTestId(
+				"local-bridge-persist-token",
+			) as HTMLInputElement;
+			expect(persistCheckbox.checked).toBe(true);
+			fireEvent.click(persistCheckbox);
+			expect(persistCheckbox.checked).toBe(false);
+
+			resolvePair(
+				new Response(
+					JSON.stringify({
+						token: "tok_manual_session_only",
+						tokenId: "tid-b2",
+						expiresAt: Date.now() + 60_000,
+					}),
+					{ status: 200, headers: { "content-type": "application/json" } },
+				),
+			);
+
+			await waitFor(() => {
+				expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
+					"tok_manual_session_only",
+				);
+			});
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+			expect(loadLocalBridgeConfig().persistToken).toBe(false);
+		});
+
+		it("R13 B3: independent activation of Bridge B during pending revoke/Desktop Stop and before clicking Disconnect in stale A panel cannot clear B token, deactivate engine, or stop sidecar", async () => {
+			await setLocale("en");
+			const cfgA = {
+				baseUrl: "http://127.0.0.1:4301",
+				adapter: "agy",
+				persistToken: true,
+				transportMode: "http" as const,
+			};
+			const cfgB = {
+				baseUrl: "http://127.0.0.1:4302",
+				adapter: "codex",
+				persistToken: true,
+				transportMode: "http" as const,
+			};
+
+			// Case 1: Independent activation of Bridge B DURING pending Desktop Stop on Bridge A
+			saveLocalBridgeConfig(cfgA);
+			setLocalBridgeToken("tok_a_live", true, getLocalBridgeTargetKey(cfgA));
+			const onBridgeDeactivated1 = vi.fn();
+			const stopSidecarSpy = vi.fn(async () => undefined);
+			const invokeFn1 = vi.fn(async (cmd: string) => {
+				if (cmd === "naia_bridge_sidecar_status") {
+					return {
+						running: true,
+						mode: "embedded",
+						host: "127.0.0.1",
+						port: 4301,
+						pairing_code: null,
+						error: null,
+					};
+				}
+				if (cmd === "naia_bridge_sidecar_stop") {
+					await stopSidecarSpy();
+					return undefined;
+				}
+				return {};
+			});
+
+			let resolveRevokeA!: (res: Response) => void;
+			const fetchImpl1 = vi.fn((input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.endsWith("/v1/pair/revoke")) {
+					return new Promise<Response>((resolve) => {
+						resolveRevokeA = resolve;
+					});
+				}
+				return Promise.resolve(
+					new Response(
+						JSON.stringify({ adapters: [{ id: "agy", available: true }] }),
+						{ status: 200, headers: { "content-type": "application/json" } },
+					),
+				);
+			});
+
+			const first = render(
+				<LocalBridgeSettingsSection
+					viewMode="full"
+					desktopIpc={{ invokeFn: invokeFn1 }}
+					onBridgeDeactivated={onBridgeDeactivated1}
+					fetchImpl={fetchImpl1 as unknown as typeof fetch}
+				/>,
+			);
+
+			await waitFor(() => {
+				expect(
+					screen.getByTestId("local-bridge-desktop-stop-btn"),
+				).toBeDefined();
+			});
+			fireEvent.click(screen.getByTestId("local-bridge-desktop-stop-btn"));
+			await waitFor(() => {
+				expect(
+					fetchImpl1.mock.calls.some(([u]) =>
+						String(u).endsWith("/v1/pair/revoke"),
+					),
+				).toBe(true);
+			});
+
+			// Independent activation of Bridge B while A's revoke is in flight
+			saveLocalBridgeConfig(cfgB);
+			setLocalBridgeToken("tok_b_active", true, getLocalBridgeTargetKey(cfgB));
+
+			resolveRevokeA(
+				new Response(JSON.stringify({ ok: true }), {
+					status: 200,
+					headers: { "content-type": "application/json" },
+				}),
+			);
+			await new Promise((r) => setTimeout(r, 30));
+
+			expect(getLocalBridgeToken(getLocalBridgeTargetKey(cfgB))).toBe(
+				"tok_b_active",
+			);
+			expect(stopSidecarSpy).not.toHaveBeenCalled();
+			expect(onBridgeDeactivated1).not.toHaveBeenCalled();
+			first.unmount();
+
+			// Case 2: Independent activation of Bridge B BEFORE clicking Disconnect in stale A panel
+			localStorage.clear();
+			sessionStorage.clear();
+			saveLocalBridgeConfig(cfgA);
+			setLocalBridgeToken("tok_a_stale", true, getLocalBridgeTargetKey(cfgA));
+			const onBridgeDeactivated2 = vi.fn();
+			const fetchImpl2 = vi.fn((input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.endsWith("/v1/adapters")) {
+					return Promise.resolve(
+						new Response(
+							JSON.stringify({ adapters: [{ id: "agy", available: true }] }),
+							{ status: 200, headers: { "content-type": "application/json" } },
+						),
+					);
+				}
+				return Promise.resolve(
+					new Response(JSON.stringify({ ok: true }), {
+						status: 200,
+						headers: { "content-type": "application/json" },
+					}),
+				);
+			});
+
+			render(
+				<LocalBridgeSettingsSection
+					viewMode="full"
+					onBridgeDeactivated={onBridgeDeactivated2}
+					fetchImpl={fetchImpl2 as unknown as typeof fetch}
+				/>,
+			);
+
+			await waitFor(() => {
+				expect(screen.getByTestId("local-bridge-revoke-btn")).toBeDefined();
+			});
+
+			// Bridge B becomes active in storage before user clicks Disconnect in stale A panel
+			saveLocalBridgeConfig(cfgB);
+			setLocalBridgeToken("tok_b_before", true, getLocalBridgeTargetKey(cfgB));
+
+			fireEvent.click(screen.getByTestId("local-bridge-revoke-btn"));
+			await new Promise((r) => setTimeout(r, 30));
+
+			expect(
+				fetchImpl2.mock.calls.some(([u]) =>
+					String(u).endsWith("/v1/pair/revoke"),
+				),
+			).toBe(false);
+			expect(getLocalBridgeToken(getLocalBridgeTargetKey(cfgB))).toBe(
+				"tok_b_before",
+			);
+			expect(onBridgeDeactivated2).not.toHaveBeenCalled();
+		});
 	});
 });

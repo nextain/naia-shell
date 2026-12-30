@@ -1454,4 +1454,237 @@ describe("LocalBridgeSettingsSection Managed Local LLM & Zero-Friction UX", () =
 		expect(loadLocalBridgeConfig().model).toBe("initial-model");
 		expect(screen.getByTestId("local-bridge-disconnected-pill")).toBeTruthy();
 	});
+
+	it("R13 B5: stale handleRefreshManagedCatalog cannot overwrite new bridge catalog or busy state", async () => {
+		let resolveRefreshA!: (res: Response) => void;
+		let refreshCalls = 0;
+
+		const catalogB = {
+			...MOCK_CATALOG,
+			models: [
+				{
+					...MOCK_CATALOG.models[0]!,
+					id: "bridge-b-model",
+					alias: "bridge-b:8b",
+					label: "Bridge B Model",
+				},
+			],
+		};
+
+		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url.includes("/v1/local-llm/managed/catalog?refresh=1")) {
+				refreshCalls += 1;
+				return new Promise<Response>((resolve) => {
+					resolveRefreshA = resolve;
+				});
+			}
+			if (url.endsWith("/v1/local-llm/managed/catalog")) {
+				return jsonRes(url.includes("42002") ? catalogB : MOCK_CATALOG);
+			}
+			if (url.endsWith("/v1/local-llm/managed/status")) {
+				return jsonRes({ phase: "idle" });
+			}
+			if (url.endsWith("/v1/adapters")) {
+				return jsonRes({ adapters: [{ id: "local-openai", available: true }] });
+			}
+			if (url.endsWith("/v1/hardware")) {
+				return jsonRes({
+					gpus: [
+						{
+							index: 0,
+							name: "NVIDIA GeForce RTX 4090",
+							memoryTotalMb: 24576,
+							memoryFreeMb: 20000,
+						},
+					],
+					gpuCount: 1,
+					voiceEngine: { reachable: false, ttsReady: false, url: "" },
+				});
+			}
+			if (url.endsWith("/v1/capabilities")) {
+				return jsonRes({ capabilities: ["local_llm"] });
+			}
+			return jsonRes({ ok: true, models: [] });
+		});
+
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:42001",
+			adapter: "local-openai",
+			persistToken: true,
+		});
+		setLocalBridgeToken("tok_cat_a", true, "http|http://127.0.0.1:42001");
+
+		render(
+			<LocalBridgeSettingsSection
+				viewMode="full"
+				fetchImpl={fetchMock as unknown as typeof fetch}
+			/>,
+		);
+
+		await waitFor(() => {
+			expect(
+				screen.getByTestId("local-bridge-managed-refresh-btn"),
+			).toBeTruthy();
+		});
+
+		// Trigger catalog refresh on Bridge A (held in-flight)
+		fireEvent.click(screen.getByTestId("local-bridge-managed-refresh-btn"));
+		await waitFor(() => expect(refreshCalls).toBe(1));
+
+		// Switch URL to Bridge B and pair cleanly
+		fireEvent.change(screen.getByTestId("local-bridge-url"), {
+			target: { value: "http://127.0.0.1:42002" },
+		});
+		setLocalBridgeToken("tok_cat_b", true, "http|http://127.0.0.1:42002");
+
+		// Resolve stale Bridge A refresh with unsupported=false/404 and bogus error
+		resolveRefreshA(jsonRes({ error: "stale_a_error" }, 404));
+		await new Promise((r) => setTimeout(r, 30));
+
+		// Bridge A's stale 404 must NOT set managedSupported(false) or show stale error
+		expect(screen.queryByText(/stale_a_error/)).toBeNull();
+	});
+
+	it("R13 B6: same-target re-pair resets stuck managed busy state and restarts status polling", async () => {
+		let resolveStaleStart!: (res: Response) => void;
+		let repaired = false;
+		let statusPollCount = 0;
+
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url.endsWith("/v1/pair/exchange") && init?.method === "POST") {
+				repaired = true;
+				return jsonRes({
+					token: "tok_repair_gen2",
+					tokenId: "tid-b6-2",
+					expiresAt: Date.now() + 60_000,
+				});
+			}
+			if (url.endsWith("/v1/local-llm/managed/start") && init?.method === "POST") {
+				return new Promise<Response>((resolve) => {
+					resolveStaleStart = resolve;
+				});
+			}
+			if (url.endsWith("/v1/local-llm/managed/catalog")) {
+				return jsonRes(MOCK_CATALOG);
+			}
+			if (url.endsWith("/v1/local-llm/managed/status")) {
+				statusPollCount += 1;
+				return jsonRes(
+					repaired
+						? {
+								phase: "starting",
+								activeModelId: "qwen3-8b-q4",
+								activeAlias: "qwen3:8b",
+								endpoint: null,
+								port: null,
+								gpuIndex: 0,
+								pid: 9001,
+								downloadProgress: null,
+								lastError: null,
+							}
+						: {
+								phase: "idle",
+								activeModelId: null,
+								activeAlias: null,
+								endpoint: null,
+								port: null,
+								gpuIndex: null,
+								pid: null,
+								downloadProgress: null,
+								lastError: null,
+							},
+				);
+			}
+			if (url.endsWith("/v1/adapters")) {
+				return jsonRes({ adapters: [{ id: "local-openai", available: true }] });
+			}
+			if (url.endsWith("/v1/hardware")) {
+				return jsonRes({
+					gpus: [
+						{
+							index: 0,
+							name: "NVIDIA GeForce RTX 4090",
+							memoryTotalMb: 24576,
+							memoryFreeMb: 20000,
+						},
+					],
+					gpuCount: 1,
+					voiceEngine: { reachable: false, ttsReady: false, url: "" },
+				});
+			}
+			if (url.endsWith("/v1/capabilities")) {
+				return jsonRes({ capabilities: ["local_llm"] });
+			}
+			return jsonRes({ ok: true, models: [] });
+		});
+
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:42010",
+			adapter: "local-openai",
+			persistToken: true,
+		});
+		setLocalBridgeToken("tok_repair_gen1", true, "http|http://127.0.0.1:42010");
+
+		render(
+			<LocalBridgeSettingsSection
+				viewMode="full"
+				fetchImpl={fetchMock as unknown as typeof fetch}
+			/>,
+		);
+
+		await waitFor(() => {
+			expect(
+				screen.getByTestId("local-bridge-managed-refresh-btn"),
+			).toBeTruthy();
+		});
+
+		// Trigger a managed start that stays in-flight (sets managedBusy=true)
+		fireEvent.click(screen.getByTestId("local-bridge-managed-tier-8gb_fallback"));
+		await waitFor(() => {
+			expect(
+				screen.getByTestId("local-bridge-managed-start-qwen3-8b-q4"),
+			).toBeTruthy();
+		});
+		fireEvent.click(screen.getByTestId("local-bridge-managed-start-qwen3-8b-q4"));
+		await waitFor(() => {
+			expect(
+				(
+					screen.getByTestId(
+						"local-bridge-managed-refresh-btn",
+					) as HTMLButtonElement
+				).disabled,
+			).toBe(true);
+		});
+
+		// Re-pair against the SAME target while the prior-session start is still in-flight
+		fireEvent.change(screen.getByTestId("local-bridge-pair-code"), {
+			target: { value: "654321" },
+		});
+		fireEvent.click(screen.getByTestId("local-bridge-pair-btn"));
+
+		// Same-target re-pair must clear stuck managedBusy (Refresh button re-enabled)
+		await waitFor(() => {
+			expect(
+				(
+					screen.getByTestId(
+						"local-bridge-managed-refresh-btn",
+					) as HTMLButtonElement
+				).disabled,
+			).toBe(false);
+		});
+
+		// Resolve stale start after re-pair; it must not break the new session
+		resolveStaleStart(jsonRes({ ok: true, status: { phase: "idle" } }));
+
+		// Verify status polling restarts cleanly with the new token generation
+		const pollsAfterRepair = statusPollCount;
+		await waitFor(
+			() => {
+				expect(statusPollCount).toBeGreaterThan(pollsAfterRepair);
+			},
+			{ timeout: 4000 },
+		);
+	});
 });

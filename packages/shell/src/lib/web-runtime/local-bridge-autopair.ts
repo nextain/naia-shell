@@ -77,6 +77,7 @@ async function runPendingLocalBridgeAutoPairOnce(
 	const pairingCode = discovered.pairingCode;
 	const existingCfg = loadLocalBridgeConfig();
 	const hadSavedConfig = hasSavedLocalBridgeConfig();
+	const resolvePersist = (): boolean => loadLocalBridgeConfig().persistToken;
 
 	if (isTrustedRelayCandidate) {
 		const relayUrl = discovered.relayUrl?.trim();
@@ -88,7 +89,8 @@ async function runPendingLocalBridgeAutoPairOnce(
 		let res: Awaited<ReturnType<typeof pairLocalBridge>>;
 		try {
 			res = await pairLocalBridge(baseUrl, pairingCode, {
-				persistToken: true,
+				persistToken: resolvePersist(),
+				getPersistToken: resolvePersist,
 				transportMode: "relay",
 				relayUrl,
 				bridgeId,
@@ -103,7 +105,7 @@ async function runPendingLocalBridgeAutoPairOnce(
 			transportMode: "relay",
 			relayUrl,
 			bridgeId,
-			persistToken: true,
+			persistToken: resolvePersist(),
 		});
 		await bestEffortBindAuthenticatedAccount({
 			baseUrl,
@@ -132,7 +134,8 @@ async function runPendingLocalBridgeAutoPairOnce(
 	let res: Awaited<ReturnType<typeof pairLocalBridge>>;
 	try {
 		res = await pairLocalBridge(baseUrl, pairingCode, {
-			persistToken: true,
+			persistToken: resolvePersist(),
+			getPersistToken: resolvePersist,
 			transportMode: "http",
 			...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
 		});
@@ -147,7 +150,7 @@ async function runPendingLocalBridgeAutoPairOnce(
 		...loadLocalBridgeConfig(),
 		transportMode: "http",
 		baseUrl,
-		persistToken: true,
+		persistToken: resolvePersist(),
 	});
 	await bestEffortBindAuthenticatedAccount({
 		baseUrl,

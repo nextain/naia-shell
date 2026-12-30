@@ -4,6 +4,7 @@ import { type AppConfig, loadConfig, saveConfig } from "../../config";
 import {
 	clearLocalBridgeToken,
 	createLocalBridgeAgent,
+	getLocalBridgeTargetKey,
 	injectLocalOpenAiSystemPrompt,
 	saveLocalBridgeConfig,
 	setLocalBridgeToken,
@@ -11,6 +12,7 @@ import {
 import { createLocalBridgeWebFs } from "../local-bridge-fs";
 import {
 	applyMasterPersonaToConfig,
+	MasterStateLocalCache,
 	pullAndApplyMasterPersonaSettings,
 	pushMasterBrainRouting,
 	pushMasterPersonaSettings,
@@ -406,6 +408,88 @@ describe("Wave 2B: Master Bridge Persona Sync", () => {
 			"new-sys",
 		) as Array<{ role: string; content: string }>;
 		expect(kept[0]?.content).toBe("keep-me");
+	});
+
+	it("R13 B4: delayed persona snapshot after target switch does not overwrite persona config or persistent cache", async () => {
+		saveConfig(
+			makeBaseConfig({
+				agentName: "브릿지B나이아",
+				persona: "현재 유지되어야 할 성격",
+				uiPreferences: { b2cPersonaUpdatedAt: 2000 },
+			}),
+		);
+		const cfgA = {
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "codex" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+			bridgeId: "br-persona-a",
+		};
+		const cfgB = {
+			baseUrl: "http://127.0.0.1:4999",
+			adapter: "codex" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+			bridgeId: "br-persona-b",
+		};
+		saveLocalBridgeConfig(cfgA);
+		setLocalBridgeToken("tok-a", true, getLocalBridgeTargetKey(cfgA));
+		new MasterStateLocalCache().write({
+			bridgeId: "br-persona-a",
+			masterEpoch: 2,
+			stateRev: 40,
+			domains: { settings: {} },
+			updatedAt: "2026-12-30T00:00:00Z",
+			cachedAt: "2026-12-30T00:00:00Z",
+		});
+
+		let resolveSnap!: (res: Response) => void;
+		const fetchImpl = vi.fn(
+			() =>
+				new Promise<Response>((resolve) => {
+					resolveSnap = resolve;
+				}),
+		);
+
+		const pullPromise = pullAndApplyMasterPersonaSettings({
+			fetchImpl: fetchImpl as unknown as typeof fetch,
+		});
+		await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(1));
+
+		// Switch active bridge target to B before Bridge A's persona snapshot resolves
+		saveLocalBridgeConfig(cfgB);
+		setLocalBridgeToken("tok-b", true, getLocalBridgeTargetKey(cfgB));
+
+		resolveSnap(
+			new Response(
+				JSON.stringify({
+					protocolVersion: 1,
+					schemaVersion: 1,
+					bridgeId: "br-persona-a",
+					masterEpoch: 1,
+					stateRev: 3,
+					unchanged: false,
+					data: {
+						settings: {
+							personaSync: {
+								agentName: "오염된A나이아",
+								persona: "오염된 성격",
+								personaDisabled: false,
+								personaUpdatedAt: 99999,
+							},
+						},
+					},
+					updatedAt: "2026-12-28T00:00:00Z",
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			),
+		);
+
+		const res = await pullPromise;
+		expect(res.applied).toBe(false);
+		expect(loadConfig()?.agentName).toBe("브릿지B나이아");
+		expect(loadConfig()?.persona).toBe("현재 유지되어야 할 성격");
+		expect(new MasterStateLocalCache().read("br-persona-a")?.stateRev).toBe(40);
 	});
 });
 

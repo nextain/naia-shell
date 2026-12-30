@@ -7612,4 +7612,41 @@ describe("SettingsTab — PulipTTS open-source attribution & live status UX", ()
 			setWebAssetsModeForTests(null);
 		}
 	});
+
+	it("R13 Neon #2 / Astra N2: cross-target stored token does not mark an unpaired target paired or collapse Brain local-bridge selection", () => {
+		setWebAssetsModeForTests(false);
+		localStorage.setItem(
+			"naia-local-bridge-config",
+			JSON.stringify({
+				baseUrl: "http://127.0.0.1:4999",
+				adapter: "agy",
+				persistToken: true,
+				transportMode: "http",
+			}),
+		);
+		// Token in storage belongs to a DIFFERENT target (3940, not 4999)
+		localStorage.setItem("naia-local-bridge-token", "tok_other_target");
+		localStorage.setItem(
+			"naia-local-bridge-token-target",
+			"http|http://127.0.0.1:3940",
+		);
+
+		render(<SettingsTab />);
+		gotoSettingsTab("brain");
+		const select = document.getElementById("provider-select") as HTMLSelectElement;
+		fireEvent.change(select, { target: { value: "local-bridge" } });
+		expect(select).toHaveValue("local-bridge");
+
+		// Background direct event must NOT collapse the user's unpaired local-bridge selection
+		// even though a stale cross-target token exists in localStorage.
+		act(() => {
+			window.dispatchEvent(
+				new CustomEvent("naia-web-chat-engine-changed", {
+					detail: { engine: "direct" },
+				}),
+			);
+		});
+		expect(select).toHaveValue("local-bridge");
+		expect(screen.getByTestId("local-bridge-pair-code")).toBeTruthy();
+	});
 });

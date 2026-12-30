@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import { finalizeEffectiveBridgeConfig, parseArgs } from "../bin/naia-bridge.mjs";
 import { resolveEffectiveConfig, validateBridgeConfig } from "../src/config.js";
 import { resolveLaunchMode, shouldLoadAmbientConfig, validateInteractiveWorkspacePath, resolveSafeOllamaPullArgs, runSafeOllamaPull, runSetupWizard, startLiveConsole } from "../src/interactive-cli.js";
+import { buildBridgeConnectUrl } from "../src/open-browser.js";
 import { LOCAL_MODEL_RECOMMENDATION_CATALOG } from "../src/model-defaults.js";
 
 const base = { stdinIsTTY: true, stdoutIsTTY: true, ciEnv: false, printReadyJson: false, explicitInteractive: false, explicitNoInteractive: false, configExists: false, hasExplicitRuntimeFlags: false };
@@ -370,7 +371,11 @@ for term in ('xterm', 'dumb'):
    const quit = vi.fn();
    const ask = vi.fn().mockResolvedValueOnce("n").mockResolvedValueOnce("");
    const buildConnectUrl = (code: string) =>
-    `https://www.naia.land/app#bridge_url=http%3A%2F%2F127.0.0.1%3A3940&code=${code}`;
+    buildBridgeConnectUrl({
+     appUrl: "https://www.naia.land/app",
+     baseUrl: "http://127.0.0.1:3940",
+     pairingCode: code,
+    });
    const handle = startLiveConsole({
     stdin: input,
     stdout: output,
@@ -417,10 +422,18 @@ for term in ('xterm', 'dumb'):
    const quit = vi.fn();
    const rotate = vi.fn();
    const ask = vi.fn().mockResolvedValueOnce("n").mockResolvedValueOnce("");
-   const initialRelayUrl =
-    "https://www.naia.land/app#relay_url=wss%3A%2F%2Fapi.naia.land&bridge_id=br_relay_1&code=222222";
-   const rotatedRelayUrl =
-    "https://www.naia.land/app#relay_url=wss%3A%2F%2Fapi.naia.land&bridge_id=br_relay_1&code=987654";
+   const initialRelayUrl = buildBridgeConnectUrl({
+    appUrl: "https://www.naia.land/app",
+    relayUrl: "wss://api.naia.land",
+    bridgeId: "br_relay_1",
+    pairingCode: "222222",
+   });
+   const rotatedRelayUrl = buildBridgeConnectUrl({
+    appUrl: "https://www.naia.land/app",
+    relayUrl: "wss://api.naia.land",
+    bridgeId: "br_relay_1",
+    pairingCode: "987654",
+   });
    const handle = startLiveConsole({
     stdin: input,
     stdout: output,

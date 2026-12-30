@@ -111,7 +111,9 @@ export async function ensureDesktopBridgeAutoMasterBoot(
 			let bridgeToken = lastStartedToken;
 
 			if (!baseUrl || !bridgeToken) {
-				const startResult = await autoStart({ persistToken: true });
+				const startResult = await autoStart({
+					persistToken: loadLocalBridgeConfig().persistToken,
+				});
 				if (!startResult.ok) {
 					Logger.warn(
 						"DesktopBridgeBoot",

@@ -40,6 +40,7 @@ export interface DesktopSidecarStartOptions {
 	allowExec?: boolean;
 	allowBrowser?: boolean;
 	relayUrl?: string;
+	forceRestart?: boolean;
 }
 
 export type DesktopIpcInvoke = (
@@ -51,6 +52,7 @@ export interface DesktopBridgeIpcDeps {
 	invokeFn?: DesktopIpcInvoke;
 	fetchImpl?: typeof fetch;
 	persistToken?: boolean;
+	getPersistToken?: () => boolean;
 	adkPath?: string;
 	workspaceAllow?: string[];
 	allowExec?: boolean;
@@ -305,6 +307,9 @@ function buildSidecarStartArgs(
 	if (typeof startOpts.relayUrl === "string" && startOpts.relayUrl.trim()) {
 		args.relayUrl = startOpts.relayUrl.trim();
 	}
+	if (startOpts.forceRestart === true) {
+		args.forceRestart = true;
+	}
 	return Object.keys(args).length > 0 ? args : undefined;
 }
 
@@ -347,6 +352,18 @@ function resolveDesktopAdkPath(
 	return "";
 }
 
+function isConsumedOrInvalidCodeError(err?: string): boolean {
+	if (!err) return false;
+	const lower = err.toLowerCase();
+	return (
+		lower.includes("no active pairing code") ||
+		lower.includes("invalid_code") ||
+		lower.includes("expired") ||
+		lower.includes("pairing_code") ||
+		lower.includes("pairing code")
+	);
+}
+
 /**
  * Starts the embedded `naia-bridge` sidecar via Tauri IPC and immediately
  * exchanges the ephemeral 6-digit pairing code for a Bearer token [H3, H6, M8].
@@ -356,13 +373,22 @@ function resolveDesktopAdkPath(
 export async function autoStartAndPairDesktopBridge(
 	deps?: DesktopBridgeIpcDeps,
 ): Promise<AutoStartAndPairResult> {
-	if (deps?.signal?.aborted || (deps?.shouldCommit && !deps.shouldCommit())) {
+	const isAborted = (): boolean =>
+		Boolean(
+			deps?.signal?.aborted || (deps?.shouldCommit && !deps.shouldCommit()),
+		);
+	if (isAborted()) {
 		return {
 			ok: false,
 			externalLoopbackRequired: false,
 			message: "aborted",
 		};
 	}
+	const resolvePersistToken = (): boolean =>
+		deps?.getPersistToken
+			? deps.getPersistToken()
+			: (deps?.persistToken ?? loadLocalBridgeConfig().persistToken);
+
 	let workspaceAllow = deps?.workspaceAllow;
 	let allowExec = deps?.allowExec;
 	let allowBrowser = deps?.allowBrowser;
@@ -409,6 +435,204 @@ export async function autoStartAndPairDesktopBridge(
 		}
 	}
 
+	const persistDesktopHttpConfigBestEffort = async (
+		commitCfg: LocalBridgeConfig,
+	): Promise<void> => {
+		const adkPath = resolveDesktopAdkPath(deps);
+		if (!adkPath) return;
+		try {
+			await setDesktopLocalBridgeConfig(
+				adkPath,
+				{
+					base_url: commitCfg.baseUrl,
+					transport_mode: "http",
+					relay_url: commitCfg.relayUrl ?? null,
+					bridge_id: commitCfg.bridgeId ?? null,
+					workspace_allow: workspaceAllow ?? [],
+					allow_exec: Boolean(allowExec),
+					allow_browser: Boolean(allowBrowser),
+				},
+				deps,
+			);
+		} catch {
+			// Best-effort persistence
+		}
+	};
+
+	const tryReuseExistingToken = async (
+		baseUrl: string,
+		httpTargetKey: string,
+		activeSnapshot: DesktopSidecarSnapshot,
+	): Promise<AutoStartAndPairResult | null> => {
+		const priorCfg = loadLocalBridgeConfig();
+		const storedTokenTarget = getLocalBridgeTokenTargetKey();
+		const existingToken = getLocalBridgeToken(httpTargetKey);
+		const canReuseExistingToken =
+			Boolean(existingToken) &&
+			(storedTokenTarget === httpTargetKey ||
+				(storedTokenTarget === null &&
+					getLocalBridgeTargetKey(priorCfg) === httpTargetKey));
+		if (!existingToken || !canReuseExistingToken) {
+			return null;
+		}
+		const effectivePersistToken = resolvePersistToken();
+		if (storedTokenTarget === null) {
+			setLocalBridgeToken(existingToken, effectivePersistToken, httpTargetKey);
+		}
+		const commitCfg: LocalBridgeConfig = {
+			...loadLocalBridgeConfig(),
+			transportMode: "http",
+			baseUrl,
+			persistToken: effectivePersistToken,
+			...(activeSnapshot.bridgeId ? { bridgeId: activeSnapshot.bridgeId } : {}),
+		};
+		if (isAborted()) {
+			return {
+				ok: false,
+				externalLoopbackRequired: false,
+				message: "aborted",
+			};
+		}
+		saveLocalBridgeConfig(commitCfg);
+		await persistDesktopHttpConfigBestEffort(commitCfg);
+		return {
+			ok: true,
+			baseUrl,
+			token: existingToken,
+			snapshot: activeSnapshot,
+		};
+	};
+
+	const restartSidecarAndPairOnce = async (): Promise<AutoStartAndPairResult> => {
+		if (isAborted()) {
+			return {
+				ok: false,
+				externalLoopbackRequired: false,
+				message: "aborted",
+			};
+		}
+		await stopDesktopSidecar(deps).catch(() => {});
+		if (isAborted()) {
+			return {
+				ok: false,
+				externalLoopbackRequired: false,
+				message: "aborted",
+			};
+		}
+		let freshSnapshot: DesktopSidecarSnapshot;
+		try {
+			freshSnapshot = await startDesktopLocalBridgeSidecar(deps, {
+				workspaceAllow,
+				allowExec,
+				allowBrowser,
+				relayUrl,
+				forceRestart: true,
+			});
+		} catch (err) {
+			const message = err instanceof Error ? err.message : String(err);
+			return {
+				ok: false,
+				externalLoopbackRequired: message.includes(
+					"external_loopback_required",
+				),
+				message,
+			};
+		}
+		if (isAborted()) {
+			return {
+				ok: false,
+				externalLoopbackRequired: false,
+				message: "aborted",
+			};
+		}
+		if (
+			freshSnapshot.mode === "external-loopback" ||
+			Boolean(freshSnapshot.error?.includes("external_loopback_required"))
+		) {
+			return {
+				ok: false,
+				externalLoopbackRequired: true,
+				message:
+					freshSnapshot.error ??
+					"external_loopback_required: external loopback bridge required in this environment",
+			};
+		}
+		if (
+			!freshSnapshot.host ||
+			!isLoopbackHost(freshSnapshot.host) ||
+			!freshSnapshot.port
+		) {
+			return {
+				ok: false,
+				externalLoopbackRequired: false,
+				message: "Invalid loopback host or port returned by embedded sidecar",
+			};
+		}
+		if (!freshSnapshot.pairingCode) {
+			return {
+				ok: false,
+				externalLoopbackRequired: false,
+				message:
+					"Embedded bridge restarted without issuing a fresh pairing code",
+			};
+		}
+		const freshBaseUrl = formatLoopbackBaseUrl(
+			freshSnapshot.host,
+			freshSnapshot.port,
+		);
+		const retryPairRes = await pairLocalBridge(
+			freshBaseUrl,
+			freshSnapshot.pairingCode,
+			{
+				persistToken: resolvePersistToken(),
+				getPersistToken: resolvePersistToken,
+				fetchImpl: deps?.fetchImpl,
+				transportMode: "http",
+				bridgeId: freshSnapshot.bridgeId ?? undefined,
+				signal: deps?.signal,
+				shouldCommit: deps?.shouldCommit,
+			},
+		);
+		if (isAborted()) {
+			return {
+				ok: false,
+				externalLoopbackRequired: false,
+				message: "aborted",
+			};
+		}
+		if (!retryPairRes.ok) {
+			return {
+				ok: false,
+				externalLoopbackRequired: false,
+				message: retryPairRes.error ?? "Failed to pair with embedded bridge",
+			};
+		}
+		const commitCfg: LocalBridgeConfig = {
+			...loadLocalBridgeConfig(),
+			transportMode: "http",
+			baseUrl: freshBaseUrl,
+			persistToken: resolvePersistToken(),
+			...(freshSnapshot.bridgeId ? { bridgeId: freshSnapshot.bridgeId } : {}),
+		};
+		const token =
+			getLocalBridgeToken(getLocalBridgeTargetKey(commitCfg)) ?? "";
+		if (isAborted()) {
+			return {
+				ok: false,
+				externalLoopbackRequired: false,
+				message: "aborted",
+			};
+		}
+		saveLocalBridgeConfig(commitCfg);
+		await persistDesktopHttpConfigBestEffort(commitCfg);
+		return {
+			ok: true,
+			baseUrl: freshBaseUrl,
+			token,
+			snapshot: freshSnapshot,
+		};
+	};
+
 	let snapshot: DesktopSidecarSnapshot;
 	try {
 		snapshot = await startDesktopLocalBridgeSidecar(deps, {
@@ -427,7 +651,7 @@ export async function autoStartAndPairDesktopBridge(
 		};
 	}
 
-	if (deps?.signal?.aborted || (deps?.shouldCommit && !deps.shouldCommit())) {
+	if (isAborted()) {
 		return {
 			ok: false,
 			externalLoopbackRequired: false,
@@ -467,17 +691,15 @@ export async function autoStartAndPairDesktopBridge(
 
 	if (snapshot.pairingCode) {
 		const pairRes = await pairLocalBridge(baseUrl, snapshot.pairingCode, {
-			persistToken: deps?.persistToken ?? loadLocalBridgeConfig().persistToken,
+			persistToken: resolvePersistToken(),
+			getPersistToken: resolvePersistToken,
 			fetchImpl: deps?.fetchImpl,
 			transportMode: "http",
 			bridgeId: snapshot.bridgeId ?? undefined,
 			signal: deps?.signal,
 			shouldCommit: deps?.shouldCommit,
 		});
-		if (
-			deps?.signal?.aborted ||
-			(deps?.shouldCommit && !deps.shouldCommit())
-		) {
+		if (isAborted()) {
 			return {
 				ok: false,
 				externalLoopbackRequired: false,
@@ -485,6 +707,15 @@ export async function autoStartAndPairDesktopBridge(
 			};
 		}
 		if (!pairRes.ok) {
+			if (isConsumedOrInvalidCodeError(pairRes.error)) {
+				const reused = await tryReuseExistingToken(
+					baseUrl,
+					httpTargetKey,
+					snapshot,
+				);
+				if (reused) return reused;
+				return restartSidecarAndPairOnce();
+			}
 			return {
 				ok: false,
 				externalLoopbackRequired: false,
@@ -495,14 +726,12 @@ export async function autoStartAndPairDesktopBridge(
 			...loadLocalBridgeConfig(),
 			transportMode: "http",
 			baseUrl,
+			persistToken: resolvePersistToken(),
 			...(snapshot.bridgeId ? { bridgeId: snapshot.bridgeId } : {}),
 		};
 		const token =
 			getLocalBridgeToken(getLocalBridgeTargetKey(commitCfg)) ?? "";
-		if (
-			deps?.signal?.aborted ||
-			(deps?.shouldCommit && !deps.shouldCommit())
-		) {
+		if (isAborted()) {
 			return {
 				ok: false,
 				externalLoopbackRequired: false,
@@ -510,6 +739,7 @@ export async function autoStartAndPairDesktopBridge(
 			};
 		}
 		saveLocalBridgeConfig(commitCfg);
+		await persistDesktopHttpConfigBestEffort(commitCfg);
 		return {
 			ok: true,
 			baseUrl,
@@ -518,43 +748,15 @@ export async function autoStartAndPairDesktopBridge(
 		};
 	}
 
-	if (deps?.signal?.aborted || (deps?.shouldCommit && !deps.shouldCommit())) {
+	if (isAborted()) {
 		return {
 			ok: false,
 			externalLoopbackRequired: false,
 			message: "aborted",
 		};
 	}
-	const priorCfg = loadLocalBridgeConfig();
-	const storedTokenTarget = getLocalBridgeTokenTargetKey();
-	const existingToken = getLocalBridgeToken(httpTargetKey);
-	const canReuseExistingToken =
-		Boolean(existingToken) &&
-		(storedTokenTarget === httpTargetKey ||
-			(storedTokenTarget === null &&
-				getLocalBridgeTargetKey(priorCfg) === httpTargetKey));
-	if (existingToken && canReuseExistingToken) {
-		if (storedTokenTarget === null) {
-			setLocalBridgeToken(existingToken, priorCfg.persistToken, httpTargetKey);
-		}
-		const commitCfg: LocalBridgeConfig = {
-			...loadLocalBridgeConfig(),
-			transportMode: "http",
-			baseUrl,
-			...(snapshot.bridgeId ? { bridgeId: snapshot.bridgeId } : {}),
-		};
-		saveLocalBridgeConfig(commitCfg);
-		return {
-			ok: true,
-			baseUrl,
-			token: existingToken,
-			snapshot,
-		};
-	}
+	const reused = await tryReuseExistingToken(baseUrl, httpTargetKey, snapshot);
+	if (reused) return reused;
 
-	return {
-		ok: false,
-		externalLoopbackRequired: false,
-		message: "Embedded bridge is running without a pairing code or active token",
-	};
+	return restartSidecarAndPairOnce();
 }

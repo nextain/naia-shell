@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SECRET_KEYS } from "../../secure-store";
 import {
 	createLocalBridgeAgent,
+	getLocalBridgeTargetKey,
 	loadLocalBridgeConfig,
 	LOCAL_BRIDGE_TOKEN_KEY,
 	MOBILE_LOOPBACK_BLOCKED_CODE,
@@ -24,6 +25,7 @@ import {
 	type MasterBridgeRpcTransport,
 	MasterStateLocalCache,
 	MasterSyncError,
+	pullAndApplyMasterBrainRouting,
 	stripSecretsForMasterSync,
 	SUPPORTED_STATE_PROTOCOL_VERSION,
 	SUPPORTED_STATE_SCHEMA_VERSION,
@@ -755,5 +757,124 @@ describe("MasterBridgeSyncClient", () => {
 			"GET /v1/master-state/devices",
 			"POST /v1/master-state/devices/tok-mob-2/revoke",
 		]);
+	});
+
+	it("R13 B4: stale pullSnapshot (shouldCommit=false) and delayed brain-routing pull after same-target re-pair do not overwrite config or persistent cache", async () => {
+		// 1. Stale pullSnapshot must not roll back persistent cache revision
+		const storage = createMemoryStorage();
+		const cache = new MasterStateLocalCache(storage);
+		cache.write({
+			bridgeId: "br_sync_b4",
+			masterEpoch: 2,
+			stateRev: 20,
+			domains: { settings: { bridgeAdapter: "claude" } },
+			updatedAt: "2026-12-30T00:00:00Z",
+			cachedAt: "2026-12-30T00:00:00Z",
+		});
+
+		let resolveStalePull!: (res: MasterBridgeRpcResponse) => void;
+		const client = new MasterBridgeSyncClient({
+			transport: {
+				request: () =>
+					new Promise<MasterBridgeRpcResponse>((resolve) => {
+						resolveStalePull = resolve;
+					}),
+			},
+			bridgeId: "br_sync_b4",
+			deviceId: "dev-b4",
+			cache,
+		});
+
+		let current = true;
+		const stalePromise = client.pullSnapshot(["settings"], {
+			forceFull: true,
+			shouldCommit: () => current,
+		});
+		current = false;
+		resolveStalePull({
+			status: 200,
+			body: {
+				protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+				schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+				bridgeId: "br_sync_b4",
+				masterEpoch: 1,
+				stateRev: 5,
+				unchanged: false,
+				data: { settings: { bridgeAdapter: "codex" } },
+				updatedAt: "2026-12-29T00:00:00Z",
+			},
+		});
+		const staleResult = await stalePromise;
+		expect(staleResult.status).toBe("idle");
+		expect(cache.read("br_sync_b4")?.stateRev).toBe(20);
+		expect(cache.read("br_sync_b4")?.domains.settings).toEqual({
+			bridgeAdapter: "claude",
+		});
+
+		// 2. Delayed brain-routing pull after same-target re-pair (tokenGen bump) must not overwrite config or cache
+		localStorage.clear();
+		sessionStorage.clear();
+		const cfg = {
+			baseUrl: "http://127.0.0.1:41940",
+			adapter: "agy" as const,
+			model: "fresh-model",
+			persistToken: true,
+			transportMode: "http" as const,
+			bridgeId: "br_same_target_b4",
+		};
+		saveLocalBridgeConfig(cfg);
+		setLocalBridgeToken("tok_gen_1", true, getLocalBridgeTargetKey(cfg));
+		new MasterStateLocalCache().write({
+			bridgeId: "br_same_target_b4",
+			masterEpoch: 3,
+			stateRev: 30,
+			domains: { settings: { bridgeAdapter: "agy", bridgeModel: "fresh-model" } },
+			updatedAt: "2026-12-30T01:00:00Z",
+			cachedAt: "2026-12-30T01:00:00Z",
+		});
+
+		let resolveFetch!: (res: Response) => void;
+		const fetchImpl = vi.fn(
+			() =>
+				new Promise<Response>((resolve) => {
+					resolveFetch = resolve;
+				}),
+		);
+
+		const routingPromise = pullAndApplyMasterBrainRouting({
+			fetchImpl: fetchImpl as unknown as typeof fetch,
+		});
+		await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(1));
+
+		// Same-target re-pair issues a new token generation
+		setLocalBridgeToken("tok_gen_2", true, getLocalBridgeTargetKey(cfg));
+
+		resolveFetch(
+			new Response(
+				JSON.stringify({
+					protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+					schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+					bridgeId: "br_same_target_b4",
+					masterEpoch: 1,
+					stateRev: 4,
+					unchanged: false,
+					data: {
+						settings: {
+							bridgeAdapter: "codex",
+							bridgeModel: "stale-model",
+						},
+					},
+					updatedAt: "2026-12-28T00:00:00Z",
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			),
+		);
+
+		expect(await routingPromise).toBeNull();
+		expect(loadLocalBridgeConfig().adapter).toBe("agy");
+		expect(loadLocalBridgeConfig().model).toBe("fresh-model");
+		expect(new MasterStateLocalCache().read("br_same_target_b4")?.stateRev).toBe(
+			30,
+		);
 	});
 });

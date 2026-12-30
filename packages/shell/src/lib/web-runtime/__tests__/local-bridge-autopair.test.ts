@@ -418,4 +418,143 @@ describe("runPendingLocalBridgeAutoPair adapter fallback", () => {
 			globalThis.WebSocket = originalWebSocket;
 		}
 	});
+
+	it("R13 B2: loopback and relay Connect URL autopair preserve persistToken: false (sessionStorage only)", async () => {
+		// 1. Loopback HTTP autopair
+		localStorage.clear();
+		sessionStorage.clear();
+		resetPendingLocalBridgeHashDiscoveryForTests();
+		resetLocalBridgeAutoPairForTests();
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy",
+			persistToken: false,
+			transportMode: "http",
+		});
+
+		const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url.endsWith("/v1/pair/exchange")) {
+				return new Response(
+					JSON.stringify({ token: "loopback-session-tok", tokenId: "t1" }),
+					{ status: 200, headers: { "content-type": "application/json" } },
+				);
+			}
+			return new Response(
+				JSON.stringify({ adapters: [{ id: "agy", available: true }] }),
+				{ status: 200, headers: { "content-type": "application/json" } },
+			);
+		});
+
+		bootstrapLocalBridgeHashDiscovery(
+			fakeWindow(
+				"#naia-bridge?url=http%3A%2F%2F127.0.0.1%3A4567&code=123456",
+			),
+		);
+		expect(
+			await runPendingLocalBridgeAutoPair({
+				fetchImpl: fetchImpl as unknown as typeof fetch,
+			}),
+		).toBe(true);
+		expect(loadLocalBridgeConfig().persistToken).toBe(false);
+		expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
+			"loopback-session-tok",
+		);
+		expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+
+		// 2. Trusted relay autopair
+		const originalWebSocket = globalThis.WebSocket;
+		class FakeRelayWebSocket {
+			static readonly OPEN = 1;
+			static readonly CLOSED = 3;
+			readyState = FakeRelayWebSocket.OPEN;
+			private listeners = new Map<string, Array<(ev: unknown) => void>>();
+			constructor(_url: string) {
+				queueMicrotask(() => this.dispatch("open", {}));
+			}
+			addEventListener(type: string, fn: (ev: unknown) => void) {
+				const list = this.listeners.get(type) ?? [];
+				list.push(fn);
+				this.listeners.set(type, list);
+			}
+			removeEventListener(type: string, fn: (ev: unknown) => void) {
+				const list = this.listeners.get(type) ?? [];
+				this.listeners.set(
+					type,
+					list.filter((f) => f !== fn),
+				);
+			}
+			send(raw: string) {
+				const frame = JSON.parse(raw) as {
+					type?: string;
+					requestId?: string;
+					path?: string;
+				};
+				if (frame.type === "client_pair") {
+					queueMicrotask(() => {
+						this.dispatch("message", {
+							data: JSON.stringify({
+								type: "client_pair_result",
+								ok: true,
+								token: "relay-session-tok",
+								expiresAt: Date.now() + 60_000,
+							}),
+						});
+					});
+				} else if (frame.type === "rpc_request" && frame.requestId) {
+					queueMicrotask(() => {
+						this.dispatch("message", {
+							data: JSON.stringify({
+								type: "rpc_response",
+								requestId: frame.requestId,
+								status: 200,
+								headers: { "content-type": "application/json" },
+								body: { adapters: [{ id: "agy", available: true }] },
+							}),
+						});
+					});
+				}
+			}
+			close() {
+				this.readyState = FakeRelayWebSocket.CLOSED;
+				this.dispatch("close", { code: 1000, reason: "closed" });
+			}
+			private dispatch(type: string, ev: unknown) {
+				for (const fn of this.listeners.get(type) ?? []) fn(ev);
+			}
+		}
+
+		try {
+			(
+				globalThis as unknown as { WebSocket: typeof FakeRelayWebSocket }
+			).WebSocket = FakeRelayWebSocket;
+			localStorage.clear();
+			sessionStorage.clear();
+			resetLocalBridgeRelayTransport();
+			resetPendingLocalBridgeHashDiscoveryForTests();
+			resetLocalBridgeAutoPairForTests();
+			saveLocalBridgeConfig({
+				baseUrl: "http://127.0.0.1:3940",
+				adapter: "agy",
+				persistToken: false,
+				transportMode: "http",
+			});
+
+			const relayUrl = "wss://api.naia.land/v1/bridge/relay";
+			bootstrapLocalBridgeHashDiscovery(
+				fakeWindow(
+					`#naia-bridge?relay=${encodeURIComponent(relayUrl)}&bridge=br-session-only&code=654321`,
+				),
+			);
+			expect(await runPendingLocalBridgeAutoPair()).toBe(true);
+			expect(loadLocalBridgeConfig().persistToken).toBe(false);
+			expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
+				"relay-session-tok",
+			);
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+		} finally {
+			resetLocalBridgeRelayTransport();
+			globalThis.WebSocket = originalWebSocket;
+		}
+	});
 });

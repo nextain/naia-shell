@@ -622,7 +622,11 @@ impl NaiaBridgeSidecarManager {
         }
     }
 
-    fn prepare_start(&mut self, cfg: &SidecarLaunchConfig) -> Result<Option<SidecarStateSnapshot>, String> {
+    fn prepare_start(
+        &mut self,
+        cfg: &SidecarLaunchConfig,
+        force_restart: bool,
+    ) -> Result<Option<SidecarStateSnapshot>, String> {
         if !cfg.channel.supports_embedded_naia_bridge() {
             let msg = match cfg.channel {
                 Channel::MacAppStore => {
@@ -639,7 +643,7 @@ impl NaiaBridgeSidecarManager {
         self.refresh_running();
         let requested_flags = EffectiveSidecarFlags::from_config(cfg);
         let needs_restart = if let Some(active) = &self.running {
-            if active.flags == requested_flags {
+            if !force_restart && active.flags == requested_flags {
                 return Ok(Some(SidecarStateSnapshot {
                     running: true,
                     mode: "embedded".to_string(),
@@ -655,7 +659,7 @@ impl NaiaBridgeSidecarManager {
             false
         };
         if needs_restart {
-            // Requested launch flags changed; stop the running sidecar so a fresh one spawns [R15-M2].
+            // Requested launch flags changed or force_restart requested; stop the running sidecar so a fresh one spawns [R15-M2, R13-B7].
             self.stop()?;
         }
 
@@ -682,9 +686,17 @@ impl NaiaBridgeSidecarManager {
         mutex: &Mutex<NaiaBridgeSidecarManager>,
         cfg: SidecarLaunchConfig,
     ) -> Result<SidecarStateSnapshot, String> {
+        Self::start_locked_with_force_restart(mutex, cfg, false)
+    }
+
+    pub fn start_locked_with_force_restart(
+        mutex: &Mutex<NaiaBridgeSidecarManager>,
+        cfg: SidecarLaunchConfig,
+        force_restart: bool,
+    ) -> Result<SidecarStateSnapshot, String> {
         let generation = {
             let mut mgr = lock_mutex(mutex);
-            if let Some(existing) = mgr.prepare_start(&cfg)? {
+            if let Some(existing) = mgr.prepare_start(&cfg, force_restart)? {
                 return Ok(existing);
             }
             mgr.starting = true;
@@ -738,7 +750,16 @@ impl NaiaBridgeSidecarManager {
 
     #[cfg(test)]
     pub fn start(&mut self, cfg: SidecarLaunchConfig) -> Result<SidecarStateSnapshot, String> {
-        if let Some(existing) = self.prepare_start(&cfg)? {
+        self.start_with_force_restart(cfg, false)
+    }
+
+    #[cfg(test)]
+    pub fn start_with_force_restart(
+        &mut self,
+        cfg: SidecarLaunchConfig,
+        force_restart: bool,
+    ) -> Result<SidecarStateSnapshot, String> {
+        if let Some(existing) = self.prepare_start(&cfg, force_restart)? {
             return Ok(existing);
         }
 
@@ -999,6 +1020,7 @@ pub fn naia_bridge_sidecar_start(
     allow_exec: Option<bool>,
     allow_browser: Option<bool>,
     relay_url: Option<String>,
+    force_restart: Option<bool>,
 ) -> Result<SidecarStateSnapshot, String> {
     let channel = distribution::detect_current_channel();
     let resource_dir = app.path().resource_dir().ok();
@@ -1027,7 +1049,11 @@ pub fn naia_bridge_sidecar_start(
         local_voice_url,
         local_voice_token,
     };
-    NaiaBridgeSidecarManager::start_locked(global_sidecar(), cfg)
+    NaiaBridgeSidecarManager::start_locked_with_force_restart(
+        global_sidecar(),
+        cfg,
+        force_restart.unwrap_or(false),
+    )
 }
 
 /// Auto-starts the embedded `naia-bridge` sidecar during Desktop WebCore boot
@@ -2049,6 +2075,89 @@ process.exit(1);
             err.len()
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn start_restarts_running_sidecar_when_force_restart_is_true() {
+        let dir = make_temp_dir("force-restart");
+        let counter_path = dir.join("counter.txt");
+        let mock_script = dir.join("mock-force-restart-bridge.mjs");
+        std::fs::write(
+            &mock_script,
+            format!(
+                r#"
+import net from "node:net";
+import fs from "node:fs";
+
+const counterFile = {};
+let n = 0;
+try {{
+  n = Number(fs.readFileSync(counterFile, "utf8").trim()) || 0;
+}} catch {{}}
+n += 1;
+fs.writeFileSync(counterFile, String(n));
+const pairingCode = String(100000 + n).padStart(6, "0");
+
+const server = net.createServer();
+server.listen(0, "127.0.0.1", () => {{
+  const addr = server.address();
+  const actualPort = typeof addr === "object" && addr ? addr.port : 0;
+  process.stdout.write(JSON.stringify({{
+    type: "ready",
+    host: "127.0.0.1",
+    port: actualPort,
+    pairingCode,
+  }}) + "\n");
+}});
+
+const shutdown = () => {{
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 100);
+}};
+process.stdin.resume();
+process.stdin.on("end", shutdown);
+process.stdin.on("close", shutdown);
+"#,
+                serde_json::to_string(&counter_path.to_string_lossy().to_string()).unwrap()
+            ),
+        )
+        .unwrap();
+
+        let cfg = SidecarLaunchConfig {
+            channel: Channel::Standard,
+            node_bin: "node".to_string(),
+            entry_script: mock_script.to_string_lossy().to_string(),
+            state_dir: dir.join("state").to_string_lossy().to_string(),
+            ready_timeout: Duration::from_secs(5),
+            workspace_allow: None,
+            allow_exec: None,
+            allow_browser: None,
+            relay_url: None,
+            dev_mode: false,
+            local_voice_url: None,
+            local_voice_token: None,
+        };
+
+        let mut mgr = NaiaBridgeSidecarManager::new();
+        let first = mgr.start(cfg.clone()).expect("first start should succeed");
+        let first_pid = mgr.active_pid().expect("first pid should exist");
+        assert_eq!(first.pairing_code.as_deref(), Some("100001"));
+
+        // Without force_restart, identical flags return the existing sidecar snapshot.
+        let reused = mgr.start(cfg.clone()).expect("idempotent start should reuse");
+        assert_eq!(mgr.active_pid(), Some(first_pid));
+        assert_eq!(reused.pairing_code.as_deref(), Some("100001"));
+
+        // With force_restart = true, identical flags restart the sidecar and mint a fresh code.
+        let restarted = mgr
+            .start_with_force_restart(cfg, true)
+            .expect("force_restart should respawn sidecar");
+        let restarted_pid = mgr.active_pid().expect("restarted pid should exist");
+        assert_ne!(restarted_pid, first_pid);
+        assert_eq!(restarted.pairing_code.as_deref(), Some("100002"));
+
+        mgr.stop().expect("stop should clean up restarted sidecar");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

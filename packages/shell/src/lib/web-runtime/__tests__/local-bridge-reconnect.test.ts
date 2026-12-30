@@ -5,10 +5,13 @@ import {
 	createLocalBridgeAgent,
 	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
+	LOCAL_BRIDGE_TOKEN_KEY,
+	LOCAL_BRIDGE_TOKEN_TARGET_KEY,
 	loadLocalBridgeConfig,
 	saveLocalBridgeConfig,
 	setLocalBridgeToken,
 } from "../local-bridge-client";
+import { syncWebChatEngineWithAuth } from "../web-chat-engine-choice";
 import { resetLocalBridgeReconnectForTests } from "../local-bridge-reconnect";
 import { setLocalBridgeWebFs } from "../web-fs";
 import { setLocalBridgeAgent } from "../web-engine-select";
@@ -351,5 +354,87 @@ describe("reconnectPersistedLocalBridgeOnBoot", () => {
 		expect(loadLocalBridgeConfig().baseUrl).toBe(cfgC.baseUrl);
 		expect(loadLocalBridgeConfig().adapter).toBe("agy");
 		expect(loadLocalBridgeConfig().model).toBe("model-c");
+	});
+
+	it("R13 B1 / Neon #5: fails closed on target transition when sessionStorage is full and rolls back unscoped token on target key write error", () => {
+		const cfgA = {
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy" as const,
+			persistToken: false,
+			transportMode: "http" as const,
+		};
+		const cfgB = {
+			baseUrl: "http://127.0.0.1:4999",
+			adapter: "agy" as const,
+			persistToken: false,
+			transportMode: "http" as const,
+		};
+
+		saveLocalBridgeConfig(cfgA);
+		// Simulate legacy untargeted token in sessionStorage
+		sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok_legacy_unscoped");
+		sessionStorage.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
+
+		const origSetItem = Storage.prototype.setItem;
+		const setItemSpy = vi
+			.spyOn(Storage.prototype, "setItem")
+			.mockImplementation(function (this: Storage, key: string, value: string) {
+				if (
+					this === sessionStorage &&
+					key === LOCAL_BRIDGE_TOKEN_TARGET_KEY
+				) {
+					throw new DOMException("QuotaExceededError", "QuotaExceededError");
+				}
+				return origSetItem.call(this, key, value);
+			});
+
+		try {
+			// Transitioning A -> B while sessionStorage refuses target-key write must fail closed
+			saveLocalBridgeConfig(cfgB);
+			expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+			expect(getLocalBridgeToken(getLocalBridgeTargetKey(cfgB))).toBeNull();
+			expect(loadLocalBridgeConfig().baseUrl).toBe(cfgB.baseUrl);
+
+			// Direct setLocalBridgeToken with targetKey must not leave an unscoped token when target-key write throws
+			setLocalBridgeToken(
+				"tok_partial_fail",
+				false,
+				getLocalBridgeTargetKey(cfgB),
+			);
+			expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+			expect(getLocalBridgeToken(getLocalBridgeTargetKey(cfgB))).toBeNull();
+		} finally {
+			setItemSpy.mockRestore();
+		}
+	});
+
+	it("R13 Neon #4: readLocalBridgeTokenFast rejects cross-target stored token during engine auth sync", async () => {
+		const cfgA = {
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+		const cfgB = {
+			baseUrl: "http://127.0.0.1:4999",
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+		saveLocalBridgeConfig(cfgA);
+		setLocalBridgeToken("tok_target_a", true, getLocalBridgeTargetKey(cfgA));
+		saveLocalBridgeConfig(cfgB);
+
+		const restoreMock = vi.fn(async () => true);
+		const stored: string[] = ["local-bridge"];
+		const status = await syncWebChatEngineWithAuth({
+			readStored: () => stored[stored.length - 1] as "local-bridge" | "direct",
+			store: (next) => stored.push(next),
+			resolveEngine: () => "direct",
+			canAutoStartDesktopBridge: () => false,
+			restoreLocalBridge: restoreMock,
+		});
+		expect(status).toBe("direct");
+		expect(restoreMock).not.toHaveBeenCalled();
 	});
 });

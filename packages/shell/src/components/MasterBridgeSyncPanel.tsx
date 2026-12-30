@@ -1091,7 +1091,9 @@ export function MasterBridgeSyncPanel({
 			mode: isRemoteWssMode ? "remote_wss" : "local_http",
 		});
 		try {
-			const snapshot = await client.pullSnapshot();
+			const snapshot = await client.pullSnapshot(undefined, {
+				shouldCommit: () => !isStale(),
+			});
 			if (isStale()) return;
 			setSyncStatus(snapshot.status);
 			setStateRev(snapshot.stateRev);

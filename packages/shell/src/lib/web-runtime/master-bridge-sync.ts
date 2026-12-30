@@ -22,6 +22,7 @@ import {
 	extractMasterPersonaSettings,
 	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
+	getLocalBridgeTokenGeneration,
 	loadLocalBridgeConfig,
 	type LocalBridgeConfig,
 	type MasterBrainRouting,
@@ -164,7 +165,7 @@ export interface MasterStateCacheRecord {
 }
 
 export interface MasterStateSnapshotResult {
-	status: "synced" | "offline_cached";
+	status: "synced" | "offline_cached" | "idle";
 	unchanged: boolean;
 	fromCache: boolean;
 	bridgeId: string;
@@ -499,6 +500,13 @@ export interface MasterBridgeSyncClientOptions {
 	cache?: MasterStateLocalCache;
 	storage?: KeyValueStorage | null;
 	now?: () => Date;
+	shouldCommitCache?: () => boolean;
+}
+
+export interface PullSnapshotOptions {
+	signal?: AbortSignal;
+	forceFull?: boolean;
+	shouldCommit?: () => boolean;
 }
 
 export class MasterBridgeSyncClient {
@@ -507,6 +515,7 @@ export class MasterBridgeSyncClient {
 	private readonly transport: MasterBridgeRpcTransport;
 	private readonly cache: MasterStateLocalCache;
 	private readonly now: () => Date;
+	private readonly shouldCommitCache?: () => boolean;
 
 	private status: MasterSyncStatus = "idle";
 	private lastCompatibility: MasterStateCompatibilityResult | null = null;
@@ -519,6 +528,7 @@ export class MasterBridgeSyncClient {
 		this.cache =
 			options.cache ?? new MasterStateLocalCache(options.storage);
 		this.now = options.now ?? (() => new Date());
+		this.shouldCommitCache = options.shouldCommitCache;
 	}
 
 	getStatus(): MasterSyncStatus {
@@ -630,8 +640,12 @@ export class MasterBridgeSyncClient {
 	 */
 	async pullSnapshot(
 		domains?: readonly MasterStateDomain[],
-		opts?: { signal?: AbortSignal; forceFull?: boolean },
+		opts?: PullSnapshotOptions,
 	): Promise<MasterStateSnapshotResult> {
+		const canCommit = (): boolean =>
+			!opts?.signal?.aborted &&
+			(!opts?.shouldCommit || opts.shouldCommit()) &&
+			(!this.shouldCommitCache || this.shouldCommitCache());
 		const cached = this.cache.read(this.bridgeId);
 		const requestedDomains =
 			domains && domains.length > 0 ? domains : MASTER_STATE_DOMAINS;
@@ -652,6 +666,18 @@ export class MasterBridgeSyncClient {
 			if (err instanceof MobileLoopbackBlockedError) {
 				throw err;
 			}
+			if (!canCommit()) {
+				return {
+					status: "idle",
+					unchanged: true,
+					fromCache: false,
+					bridgeId: cached?.bridgeId ?? this.bridgeId,
+					masterEpoch: cached?.masterEpoch ?? 0,
+					stateRev: cached?.stateRev ?? 0,
+					domains: {},
+					updatedAt: cached?.updatedAt ?? "",
+				};
+			}
 			if (cached) {
 				this.status = "offline_cached";
 				return {
@@ -667,6 +693,19 @@ export class MasterBridgeSyncClient {
 				};
 			}
 			throw err;
+		}
+
+		if (!canCommit()) {
+			return {
+				status: "idle",
+				unchanged: true,
+				fromCache: false,
+				bridgeId: cached?.bridgeId ?? this.bridgeId,
+				masterEpoch: cached?.masterEpoch ?? 0,
+				stateRev: cached?.stateRev ?? 0,
+				domains: {},
+				updatedAt: cached?.updatedAt ?? "",
+			};
 		}
 
 		this.throwOnCommonAuthOrLeaseErrors(res);
@@ -703,6 +742,18 @@ export class MasterBridgeSyncClient {
 		const unchanged = raw.unchanged === true;
 
 		if (unchanged && cached) {
+			if (!canCommit()) {
+				return {
+					status: "idle",
+					unchanged: true,
+					fromCache: false,
+					bridgeId,
+					masterEpoch,
+					stateRev,
+					domains: {},
+					updatedAt,
+				};
+			}
 			const refreshed: MasterStateCacheRecord = {
 				bridgeId,
 				masterEpoch,
@@ -735,6 +786,19 @@ export class MasterBridgeSyncClient {
 					mergedDomains[d] = raw.data[d];
 				}
 			}
+		}
+
+		if (!canCommit()) {
+			return {
+				status: "idle",
+				unchanged: false,
+				fromCache: false,
+				bridgeId,
+				masterEpoch,
+				stateRev,
+				domains: {},
+				updatedAt,
+			};
 		}
 
 		const nextRecord: MasterStateCacheRecord = {
@@ -1320,11 +1384,18 @@ export async function pullAndApplyMasterBrainRouting(opts?: {
 	}
 	const cfg = opts?.config ?? loadLocalBridgeConfig();
 	const startTargetKey = getLocalBridgeTargetKey(cfg);
+	const startTokenGen = getLocalBridgeTokenGeneration();
+	const startStoredToken = getLocalBridgeToken(startTargetKey);
 	const token =
-		opts?.token !== undefined
-			? opts.token
-			: getLocalBridgeToken(startTargetKey);
+		opts?.token !== undefined ? opts.token : startStoredToken;
 	if (!token) return null;
+	const isStillCurrent = (): boolean =>
+		!opts?.signal?.aborted &&
+		(!opts?.shouldCommit || opts.shouldCommit()) &&
+		getLocalBridgeTargetKey(loadLocalBridgeConfig()) === startTargetKey &&
+		getLocalBridgeTokenGeneration() === startTokenGen &&
+		(startStoredToken === null ||
+			getLocalBridgeToken(startTargetKey) === startStoredToken);
 	const bridgeId = cfg.bridgeId?.trim() || "default";
 	const transport = createLocalBridgeMasterSyncTransport({
 		config: cfg,
@@ -1337,17 +1408,22 @@ export async function pullAndApplyMasterBrainRouting(opts?: {
 		transport,
 		bridgeId,
 		deviceId: opts?.deviceId ?? resolveSyncDeviceId(),
+		shouldCommitCache: isStillCurrent,
 	});
 	try {
-		const snap = await client.pullSnapshot(["settings"], { forceFull: true });
-		if (opts?.signal?.aborted || (opts?.shouldCommit && !opts.shouldCommit())) {
+		const snap = await client.pullSnapshot(["settings"], {
+			forceFull: true,
+			signal: opts?.signal,
+			shouldCommit: isStillCurrent,
+		});
+		if (!isStillCurrent()) {
 			return null;
 		}
 		if (snap.status !== "synced") return null;
 		const routing = extractMasterBrainRouting(snap.domains.settings);
 		if (!routing?.bridgeAdapter) return null;
 		const freshCfg = loadLocalBridgeConfig();
-		if (getLocalBridgeTargetKey(freshCfg) !== startTargetKey) {
+		if (!isStillCurrent() || getLocalBridgeTargetKey(freshCfg) !== startTargetKey) {
 			return null;
 		}
 		const nextModel =
@@ -1361,6 +1437,9 @@ export async function pullAndApplyMasterBrainRouting(opts?: {
 			reasoningEffort: routing.bridgeReasoningEffort,
 			...(routing.bridgeEndpoint ? { endpoint: routing.bridgeEndpoint } : {}),
 		};
+		if (!isStillCurrent()) {
+			return null;
+		}
 		saveLocalBridgeConfig(nextCfg);
 		return nextCfg;
 	} catch {
@@ -1523,13 +1602,26 @@ export async function pullAndApplyMasterPersonaSettings(opts?: {
 	deviceId?: string;
 	webSocketFactory?: (url: string) => WebSocket;
 	force?: boolean;
+	signal?: AbortSignal;
+	shouldCommit?: () => boolean;
 }): Promise<{ applied: boolean; config: AppConfig | null }> {
+	if (opts?.signal?.aborted || (opts?.shouldCommit && !opts.shouldCommit())) {
+		return { applied: false, config: null };
+	}
 	const bridgeCfg = opts?.config ?? loadLocalBridgeConfig();
+	const startTargetKey = getLocalBridgeTargetKey(bridgeCfg);
+	const startTokenGen = getLocalBridgeTokenGeneration();
+	const startStoredToken = getLocalBridgeToken(startTargetKey);
 	const token =
-		opts?.token !== undefined
-			? opts.token
-			: getLocalBridgeToken(getLocalBridgeTargetKey(bridgeCfg));
+		opts?.token !== undefined ? opts.token : startStoredToken;
 	if (!token) return { applied: false, config: null };
+	const isStillCurrent = (): boolean =>
+		!opts?.signal?.aborted &&
+		(!opts?.shouldCommit || opts.shouldCommit()) &&
+		getLocalBridgeTargetKey(loadLocalBridgeConfig()) === startTargetKey &&
+		getLocalBridgeTokenGeneration() === startTokenGen &&
+		(startStoredToken === null ||
+			getLocalBridgeToken(startTargetKey) === startStoredToken);
 	const bridgeId = bridgeCfg.bridgeId?.trim() || "default";
 	const transport = createLocalBridgeMasterSyncTransport({
 		config: bridgeCfg,
@@ -1542,9 +1634,15 @@ export async function pullAndApplyMasterPersonaSettings(opts?: {
 		transport,
 		bridgeId,
 		deviceId: opts?.deviceId ?? resolveSyncDeviceId(),
+		shouldCommitCache: isStillCurrent,
 	});
 	try {
-		const snap = await client.pullSnapshot(["settings"], { forceFull: true });
+		const snap = await client.pullSnapshot(["settings"], {
+			forceFull: true,
+			signal: opts?.signal,
+			shouldCommit: isStillCurrent,
+		});
+		if (!isStillCurrent()) return { applied: false, config: null };
 		if (snap.status !== "synced") return { applied: false, config: null };
 		const synced = extractMasterPersonaSettings(snap.domains.settings);
 		if (!synced) return { applied: false, config: null };
@@ -1554,8 +1652,9 @@ export async function pullAndApplyMasterPersonaSettings(opts?: {
 			force: opts?.force,
 		});
 		if (!changed) return { applied: false, config: current };
+		if (!isStillCurrent()) return { applied: false, config: null };
 		saveConfig(next);
-		if (isWebMode()) {
+		if (isWebMode() && isStillCurrent()) {
 			void writeNaiaConfigPreservingUiPreferences(
 				() => next as unknown as Record<string, unknown>,
 			).catch(() => {});

@@ -22,6 +22,9 @@ import {
 	onLocalBridgeTokenSet,
 	saveLocalBridgeConfig,
 } from "../lib/web-runtime/local-bridge-client";
+
+const getScopedLocalBridgeToken = (): string | null =>
+	getLocalBridgeToken(getLocalBridgeTargetKey(loadLocalBridgeConfig()));
 import {
 	pullAndApplyMasterPersonaSettings,
 	pushMasterPersonaSettings,
@@ -1700,11 +1703,15 @@ export function SettingsTab() {
 	// Pull authoritative Master Bridge persona on Settings mount / Persona tab open
 	// when paired, refreshing React form state if Master has a newer update.
 	useEffect(() => {
-		if (!getLocalBridgeToken()) return;
+		if (!getScopedLocalBridgeToken()) return;
 		let cancelled = false;
-		void pullAndApplyMasterPersonaSettings()
+		const controller = new AbortController();
+		void pullAndApplyMasterPersonaSettings({
+			signal: controller.signal,
+			shouldCommit: () => !cancelled && !controller.signal.aborted,
+		})
 			.then(({ applied, config }) => {
-				if (cancelled || !applied || !config) return;
+				if (cancelled || controller.signal.aborted || !applied || !config) return;
 				const syncedFields = readPersonaFields(config);
 				setAgentName(config.agentName ?? "");
 				setUserName(config.userName ?? "");
@@ -1724,6 +1731,7 @@ export function SettingsTab() {
 			.catch(() => {});
 		return () => {
 			cancelled = true;
+			controller.abort();
 		};
 	}, [activeSettingsTab, bridgePaired]);
 	// SP-K: 설정에는 현재 역할 상태와 카드 앱 바로가기를 둔다. 카드 편집
@@ -2033,7 +2041,7 @@ export function SettingsTab() {
 		const syncBridgeSelection = () => {
 			if (
 				bridgeBrainSelectedRef.current &&
-				!getLocalBridgeToken() &&
+				!getScopedLocalBridgeToken() &&
 				getWebChatEngine() !== "local-bridge"
 			) {
 				return;
@@ -6126,7 +6134,7 @@ export function SettingsTab() {
 					updated.uiPreferences,
 				),
 			} as unknown as Record<string, unknown>).catch(failAsync);
-			if (getLocalBridgeToken()) {
+			if (getScopedLocalBridgeToken()) {
 				void pushMasterPersonaSettings(updated);
 			}
 			// 화면 값도 비운다. 저장 버튼이 낡은 값으로 되살리지 않게 한다.
@@ -6177,7 +6185,7 @@ export function SettingsTab() {
 				["b2cPersonaBackup"],
 			),
 		} as unknown as Record<string, unknown>).catch(failAsync);
-		if (getLocalBridgeToken()) {
+		if (getScopedLocalBridgeToken()) {
 			void pushMasterPersonaSettings(updated);
 		}
 		// 백업에서 돌아온 값이면 화면에도 반영한다.
@@ -6460,7 +6468,7 @@ export function SettingsTab() {
 				newConfig as unknown as Record<string, unknown>,
 				applyAdkPath,
 			);
-			if (personaChanged && getLocalBridgeToken()) {
+			if (personaChanged && getScopedLocalBridgeToken()) {
 				void pushMasterPersonaSettings(newConfig);
 			}
 		} catch (saveError) {
@@ -8032,11 +8040,11 @@ export function SettingsTab() {
 					viewMode="full"
 					onBridgeActivated={() => {
 						setBridgeBrainSelected(true);
-						setBridgePaired(Boolean(getLocalBridgeToken()));
+						setBridgePaired(Boolean(getScopedLocalBridgeToken()));
 					}}
 					onBridgeDeactivated={() => {
 						setBridgeBrainSelected(false);
-						setBridgePaired(Boolean(getLocalBridgeToken()));
+						setBridgePaired(Boolean(getScopedLocalBridgeToken()));
 					}}
 				/>
 			)}

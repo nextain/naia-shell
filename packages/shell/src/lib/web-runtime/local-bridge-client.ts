@@ -863,6 +863,7 @@ export function saveLocalBridgeConfig(config: LocalBridgeConfig): void {
 				if (prevTargetKey !== nextTargetKey) {
 					const entry = readStoredLocalBridgeTokenEntry();
 					if (entry !== null && entry.targetKey === null) {
+						let associated = false;
 						try {
 							if (
 								entry.storage === "session" &&
@@ -872,14 +873,25 @@ export function saveLocalBridgeConfig(config: LocalBridgeConfig): void {
 									LOCAL_BRIDGE_TOKEN_TARGET_KEY,
 									prevTargetKey,
 								);
+								associated =
+									sessionStorage
+										.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)
+										?.trim() === prevTargetKey;
 							} else if (entry.storage === "local") {
 								localStorage.setItem(
 									LOCAL_BRIDGE_TOKEN_TARGET_KEY,
 									prevTargetKey,
 								);
+								associated =
+									localStorage
+										.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)
+										?.trim() === prevTargetKey;
 							}
 						} catch {
-							// ignore storage errors while scoping legacy token
+							associated = false;
+						}
+						if (!associated) {
+							clearLocalBridgeToken();
 						}
 					}
 				}
@@ -1028,13 +1040,35 @@ export function setLocalBridgeToken(
 			if (typeof localStorage !== "undefined") {
 				localStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, token);
 				if (normalizedTarget) {
-					localStorage.setItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY, normalizedTarget);
+					try {
+						localStorage.setItem(
+							LOCAL_BRIDGE_TOKEN_TARGET_KEY,
+							normalizedTarget,
+						);
+					} catch {
+						try {
+							localStorage.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
+						} catch {
+							// ignore
+						}
+					}
 				}
 			}
 		} else if (typeof sessionStorage !== "undefined") {
 			sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, token);
 			if (normalizedTarget) {
-				sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY, normalizedTarget);
+				try {
+					sessionStorage.setItem(
+						LOCAL_BRIDGE_TOKEN_TARGET_KEY,
+						normalizedTarget,
+					);
+				} catch {
+					try {
+						sessionStorage.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
+					} catch {
+						// ignore
+					}
+				}
 			}
 		}
 	} catch {
@@ -1487,6 +1521,7 @@ export async function pairLocalBridge(
 	code: string,
 	options?: {
 		persistToken?: boolean;
+		getPersistToken?: () => boolean;
 		fetchImpl?: typeof fetch;
 		transportMode?: "http" | "relay";
 		relayUrl?: string;
@@ -1502,7 +1537,10 @@ export async function pairLocalBridge(
 	const root = normalizeBaseUrl(baseUrl);
 	const fetchImpl = options?.fetchImpl ?? fetch;
 	const cfg = loadLocalBridgeConfig();
-	const persistToken = options?.persistToken ?? cfg.persistToken;
+	const resolvePersistToken = (): boolean =>
+		options?.getPersistToken
+			? options.getPersistToken()
+			: (options?.persistToken ?? loadLocalBridgeConfig().persistToken);
 	const effectiveCfg: LocalBridgeConfig = {
 		...cfg,
 		transportMode: options?.transportMode ?? cfg.transportMode,
@@ -1542,7 +1580,12 @@ export async function pairLocalBridge(
 			) {
 				return { ok: false, error: "aborted" };
 			}
-			setLocalBridgeToken(pairRes.token, persistToken, pairedTargetKey);
+			const effectivePersistToken = resolvePersistToken();
+			setLocalBridgeToken(
+				pairRes.token,
+				effectivePersistToken,
+				pairedTargetKey,
+			);
 			setLastLocalBridgeHealth({ ok: true }, pairedTargetKey);
 			transport.setBearerToken(pairRes.token);
 			return {
@@ -1603,7 +1646,8 @@ export async function pairLocalBridge(
 		) {
 			return { ok: false, error: "aborted" };
 		}
-		setLocalBridgeToken(data.token, persistToken, pairedTargetKey);
+		const effectivePersistToken = resolvePersistToken();
+		setLocalBridgeToken(data.token, effectivePersistToken, pairedTargetKey);
 		setLastLocalBridgeHealth({ ok: true }, pairedTargetKey);
 		return {
 			ok: true,
@@ -1749,6 +1793,7 @@ export async function connectToAccountBridge(options: {
 	deviceName?: string;
 	platform?: "pc" | "mobile" | "web";
 	persistToken?: boolean;
+	getPersistToken?: () => boolean;
 	signal?: AbortSignal;
 	shouldCommit?: () => boolean;
 	fetchImpl?: typeof fetch;
@@ -1763,14 +1808,6 @@ export async function connectToAccountBridge(options: {
 	if (!relayUrl || !bridgeId || !accountToken) {
 		return { ok: false, error: "invalid_account_bridge_params" };
 	}
-	const cfg = loadLocalBridgeConfig();
-	const persistToken = options.persistToken ?? cfg.persistToken;
-	const nextCfg: LocalBridgeConfig = {
-		...cfg,
-		transportMode: "relay",
-		relayUrl,
-		bridgeId,
-	};
 	try {
 		const transport = await getConnectedRelayTransport(relayUrl, bridgeId, {
 			webSocketFactory: options.webSocketFactory,
@@ -1800,9 +1837,24 @@ export async function connectToAccountBridge(options: {
 		) {
 			return { ok: false, error: "aborted" };
 		}
+		const latestCfg = loadLocalBridgeConfig();
+		const effectivePersistToken = options.getPersistToken
+			? options.getPersistToken()
+			: (options.persistToken ?? latestCfg.persistToken);
+		const nextCfg: LocalBridgeConfig = {
+			...latestCfg,
+			transportMode: "relay",
+			relayUrl,
+			bridgeId,
+			persistToken: effectivePersistToken,
+		};
 		saveLocalBridgeConfig(nextCfg);
 		const pairedTargetKey = getLocalBridgeTargetKey(nextCfg);
-		setLocalBridgeToken(pairRes.token, persistToken, pairedTargetKey);
+		setLocalBridgeToken(
+			pairRes.token,
+			effectivePersistToken,
+			pairedTargetKey,
+		);
 		transport.setBearerToken(pairRes.token);
 		setLastLocalBridgeHealth({ ok: true }, pairedTargetKey);
 		return {
@@ -1830,11 +1882,12 @@ export async function revokeLocalBridge(
 		relayUrl?: string;
 		bridgeId?: string;
 	},
-): Promise<void> {
+): Promise<boolean> {
 	const root = normalizeBaseUrl(baseUrl);
+	const savedCfg = loadLocalBridgeConfig();
 	const effectiveCfg: LocalBridgeConfig = relayOpts
 		? {
-				...loadLocalBridgeConfig(),
+				...savedCfg,
 				baseUrl: root,
 				...(relayOpts.transportMode
 					? { transportMode: relayOpts.transportMode }
@@ -1846,12 +1899,15 @@ export async function revokeLocalBridge(
 					? { bridgeId: relayOpts.bridgeId }
 					: {}),
 			}
-		: { ...loadLocalBridgeConfig(), baseUrl: root };
-	const startConfigTargetKey = getLocalBridgeTargetKey(loadLocalBridgeConfig());
+		: { ...savedCfg, baseUrl: root };
+	const requestedTargetKey = getLocalBridgeTargetKey(effectiveCfg);
+	const authoritativeTargetKey = getLocalBridgeTargetKey(savedCfg);
+	if (requestedTargetKey !== authoritativeTargetKey) {
+		return false;
+	}
 	const startTokenGen = getLocalBridgeTokenGeneration();
 	const startStoredToken = readStoredLocalBridgeTokenEntry()?.token ?? null;
-	const activeToken =
-		token ?? getLocalBridgeToken(getLocalBridgeTargetKey(effectiveCfg));
+	const activeToken = token ?? getLocalBridgeToken(requestedTargetKey);
 	const effectiveFetch = resolveBridgeFetch(fetchImpl, {
 		token: activeToken,
 		config: relayOpts ? effectiveCfg : undefined,
@@ -1866,14 +1922,20 @@ export async function revokeLocalBridge(
 			});
 		}
 	} catch {
-		// Always clear local token even if bridge is unreachable
-	} finally {
-		clearLocalBridgeTokenIfCurrent({
-			targetKey: startConfigTargetKey,
+		// Always clear local token if still current even if bridge is unreachable
+	}
+	if (startStoredToken !== null) {
+		return clearLocalBridgeTokenIfCurrent({
+			targetKey: requestedTargetKey,
 			generation: startTokenGen,
 			token: startStoredToken,
 		});
 	}
+	return (
+		getLocalBridgeTargetKey(loadLocalBridgeConfig()) === requestedTargetKey &&
+		getLocalBridgeTokenGeneration() === startTokenGen &&
+		readStoredLocalBridgeTokenEntry() === null
+	);
 }
 
 export interface LocalBridgeModelOption {

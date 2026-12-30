@@ -756,17 +756,23 @@ export function App() {
 	useEffect(() => {
 		if (!configHydrated) return;
 		let cancelled = false;
+		const controller = new AbortController();
+		const syncOpts = {
+			signal: controller.signal,
+			shouldCommit: () => !cancelled && !controller.signal.aborted,
+		};
 		void import("./lib/web-runtime/master-bridge-sync")
 			.then(async (sync) => {
-				if (cancelled) return;
+				if (cancelled || controller.signal.aborted) return;
 				await Promise.allSettled([
-					sync.pullAndApplyMasterBrainRouting(),
-					sync.pullAndApplyMasterPersonaSettings(),
+					sync.pullAndApplyMasterBrainRouting(syncOpts),
+					sync.pullAndApplyMasterPersonaSettings(syncOpts),
 				]);
 			})
 			.catch(() => {});
 		return () => {
 			cancelled = true;
+			controller.abort();
 		};
 	}, [configHydrated, fsGeneration]);
 	const startupUpdateCheckRef = useRef<ReturnType<

@@ -5,6 +5,11 @@ import {
 	resetDesktopBridgeBootStateForTests,
 	startDesktopBridgeAutoMasterLifecycle,
 } from "../desktop-bridge-boot";
+import {
+	LOCAL_BRIDGE_CONFIG_KEY,
+	saveLocalBridgeConfig,
+} from "../local-bridge-client";
+import { autoStartAndPairDesktopBridge } from "../local-bridge-desktop-ipc";
 
 describe("desktop-bridge-boot (#11 zero-setup auto-master boot)", () => {
 	beforeEach(() => {
@@ -175,5 +180,107 @@ describe("desktop-bridge-boot (#11 zero-setup auto-master boot)", () => {
 		);
 
 		stop();
+	});
+
+	it("R13 B2: desktop auto-start preserves persistToken: false from saved config", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy",
+			persistToken: false,
+			transportMode: "http",
+		});
+		const autoStartAndPair = vi.fn().mockResolvedValue({
+			ok: true,
+			baseUrl: "http://127.0.0.1:43435",
+			token: "bridge-session-only-token",
+			snapshot: {
+				running: true,
+				mode: "embedded",
+				host: "127.0.0.1",
+				port: 43435,
+				pairingCode: "123456",
+				bridgeId: "br_pc_session_only",
+				error: null,
+			},
+		});
+		const res = await ensureDesktopBridgeAutoMasterBoot({
+			isDesktopWebCore: () => true,
+			isMasWebCore: () => false,
+			isDesktopBridgeIpcAvailable: () => true,
+			autoStartAndPair,
+			activateEngine: vi.fn(),
+			bindAccount: vi.fn(),
+			getAccountToken: () => null,
+		});
+		expect(res.status).toBe("started_unbound");
+		expect(autoStartAndPair).toHaveBeenCalledWith({ persistToken: false });
+		localStorage.removeItem(LOCAL_BRIDGE_CONFIG_KEY);
+	});
+
+	it("R13 N1: autoStartAndPairDesktopBridge persists HTTP mode via naia_bridge_set_config when adkPath is set", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		const invokeFn = vi.fn(async (cmd: string) => {
+			if (cmd === "naia_bridge_get_config") {
+				return {
+					base_url: "http://127.0.0.1:3940",
+					transport_mode: "relay",
+					relay_url: "wss://api.naia.land/v1/bridge/relay",
+					bridge_id: "br_prev",
+					workspace_allow: ["/tmp/ws-1"],
+					allow_exec: true,
+					allow_browser: false,
+				};
+			}
+			if (cmd === "naia_bridge_sidecar_start") {
+				return {
+					running: true,
+					mode: "embedded",
+					host: "127.0.0.1",
+					port: 44556,
+					pairing_code: "654321",
+					bridge_id: "br_pc_n1",
+					error: null,
+				};
+			}
+			if (cmd === "naia_bridge_set_config") {
+				return true;
+			}
+			throw new Error(`unexpected cmd: ${cmd}`);
+		});
+		const fetchImpl = vi.fn(async () => {
+			return new Response(
+				JSON.stringify({
+					token: "tok_n1_http",
+					tokenId: "tid-n1",
+					expiresAt: Date.now() + 60_000,
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		});
+
+		const result = await autoStartAndPairDesktopBridge({
+			adkPath: "/tmp/adk-r13-n1",
+			persistToken: false,
+			invokeFn,
+			fetchImpl: fetchImpl as unknown as typeof fetch,
+		});
+		expect(result.ok).toBe(true);
+		expect(invokeFn).toHaveBeenCalledWith(
+			"naia_bridge_set_config",
+			expect.objectContaining({
+				adkPath: "/tmp/adk-r13-n1",
+				config: expect.objectContaining({
+					base_url: "http://127.0.0.1:44556",
+					transport_mode: "http",
+					bridge_id: "br_pc_n1",
+					workspace_allow: ["/tmp/ws-1"],
+					allow_exec: true,
+					allow_browser: false,
+				}),
+			}),
+		);
 	});
 });

@@ -1295,7 +1295,8 @@ export function LocalBridgeSettingsSection({
 				accountToken: effectiveAccountToken,
 				deviceName: deviceLabel,
 				platform: desktopAvailable ? "pc" : "web",
-				persistToken: config.persistToken,
+				persistToken: configRef.current.persistToken,
+				getPersistToken: () => configRef.current.persistToken,
 				signal: controller.signal,
 				shouldCommit: isQuickConnectTargetStillValid,
 				fetchImpl,
@@ -1307,6 +1308,7 @@ export function LocalBridgeSettingsSection({
 				const nextCfg = res.config;
 				const nextTargetKey = getLocalBridgeTargetKey(nextCfg);
 				const nextPairingGen = ++pairingGenRef.current;
+				invalidatePendingManagedOps();
 				justPairedTargetRef.current = nextTargetKey;
 				pendingPairSuccessRef.current = {
 					targetKey: nextTargetKey,
@@ -1676,12 +1678,22 @@ export function LocalBridgeSettingsSection({
 			return;
 		}
 		let cancelled = false;
+		const effectTokenGen = getLocalBridgeTokenGeneration();
+		const effectToken = getLocalBridgeToken(targetKey);
+		const isModelsFetchStillCurrent = (): boolean =>
+			!cancelled &&
+			!isUnmountedRef.current &&
+			pairedRef.current &&
+			getLocalBridgeTargetKey(configRef.current) === targetKey &&
+			getLocalBridgeTokenGeneration() === effectTokenGen &&
+			Boolean(effectToken) &&
+			getLocalBridgeToken(targetKey) === effectToken;
 		setLiveModelsSource("loading");
 		void fetchLocalBridgeModels(config.baseUrl, config.adapter, {
 			endpoint: config.endpoint,
 			fetchImpl,
 		}).then((res) => {
-			if (cancelled) return;
+			if (!isModelsFetchStillCurrent()) return;
 			if (res.ok && res.models.length > 0) {
 				setLiveModels(res.models);
 				setLiveModelsSource("live");
@@ -1696,6 +1708,8 @@ export function LocalBridgeSettingsSection({
 	}, [
 		showBrainEngineSteps,
 		paired,
+		targetKey,
+		pairAuthCheckTick,
 		config.baseUrl,
 		config.adapter,
 		config.endpoint,
@@ -1808,6 +1822,8 @@ export function LocalBridgeSettingsSection({
 		};
 	}, [
 		paired,
+		pairAuthCheckTick,
+		targetKey,
 		showBrainEngineSteps,
 		managedSupported,
 		managedStatus?.phase,
@@ -1965,6 +1981,7 @@ export function LocalBridgeSettingsSection({
 				...patch,
 			};
 			saveLocalBridgeConfig(next);
+			configRef.current = next;
 			setConfig((prev) => ({ ...prev, ...patch }));
 			return next;
 		},
@@ -2152,6 +2169,7 @@ export function LocalBridgeSettingsSection({
 					deviceName: deviceLabel,
 					platform: desktopAvailable ? "pc" : "web",
 					persistToken: configRef.current.persistToken,
+					getPersistToken: () => configRef.current.persistToken,
 					signal: controller.signal,
 					shouldCommit: isTargetStillValid,
 					fetchImpl,
@@ -2159,6 +2177,7 @@ export function LocalBridgeSettingsSection({
 				if (!isTargetStillValid()) return;
 				if (res.ok && res.config) {
 					const nextCfg = res.config;
+					invalidatePendingManagedOps();
 					justPairedTargetRef.current = getLocalBridgeTargetKey(nextCfg);
 					pairingGenRef.current += 1;
 					setLastLocalBridgeHealth(null);
@@ -2193,7 +2212,12 @@ export function LocalBridgeSettingsSection({
 				}
 			}
 		},
-		[desktopAvailable, fetchImpl, onBridgeActivated],
+		[
+			desktopAvailable,
+			fetchImpl,
+			invalidatePendingManagedOps,
+			onBridgeActivated,
+		],
 	);
 
 	const handleAccountMasterResolved = useCallback(
@@ -2359,7 +2383,8 @@ export function LocalBridgeSettingsSection({
 			const res = await autoStartAndPairDesktopBridge({
 				...desktopIpc,
 				fetchImpl,
-				persistToken: config.persistToken,
+				persistToken: configRef.current.persistToken,
+				getPersistToken: () => configRef.current.persistToken,
 				workspaceAllow: parseWorkspaceAllowList(desktopWorkspaceAllow),
 				allowExec: desktopAllowExec,
 				allowBrowser: desktopAllowBrowser,
@@ -2384,10 +2409,12 @@ export function LocalBridgeSettingsSection({
 				...configRef.current,
 				transportMode: "http",
 				baseUrl: res.baseUrl,
+				persistToken: configRef.current.persistToken,
 				...(res.snapshot.bridgeId ? { bridgeId: res.snapshot.bridgeId } : {}),
 			};
 			const nextTargetKey = getLocalBridgeTargetKey(nextConfig);
 			const nextPairingGen = ++pairingGenRef.current;
+			invalidatePendingManagedOps();
 			justPairedTargetRef.current = nextTargetKey;
 			pendingPairSuccessRef.current = {
 				targetKey: nextTargetKey,
@@ -2477,22 +2504,31 @@ export function LocalBridgeSettingsSection({
 		const startPairingGen = pairingGenRef.current;
 		const revokeCfg = configRef.current;
 		const startTargetKey = getLocalBridgeTargetKey(revokeCfg);
+		if (getLocalBridgeTargetKey(loadLocalBridgeConfig()) !== startTargetKey) {
+			return;
+		}
 		const isRevokeStillCurrent = (): boolean =>
 			!isUnmountedRef.current &&
 			accountEpochRef.current === startEpoch &&
 			targetChangeSeqRef.current === startTargetChangeSeq &&
 			pairingGenRef.current === startPairingGen &&
 			getLocalBridgeTargetKey(configRef.current) === startTargetKey &&
+			getLocalBridgeTargetKey(loadLocalBridgeConfig()) === startTargetKey &&
 			!getLocalBridgeToken(startTargetKey);
 		setBusy(true);
 		setStatusMessage(null);
 		try {
-			await revokeLocalBridge(revokeCfg.baseUrl, undefined, fetchImpl, {
-				transportMode: revokeCfg.transportMode,
-				relayUrl: revokeCfg.relayUrl,
-				bridgeId: revokeCfg.bridgeId,
-			});
-			if (!isRevokeStillCurrent()) return;
+			const revokedOrigin = await revokeLocalBridge(
+				revokeCfg.baseUrl,
+				undefined,
+				fetchImpl,
+				{
+					transportMode: revokeCfg.transportMode,
+					relayUrl: revokeCfg.relayUrl,
+					bridgeId: revokeCfg.bridgeId,
+				},
+			);
+			if (!revokedOrigin || !isRevokeStillCurrent()) return;
 			await stopDesktopSidecar(desktopIpc);
 			if (!isRevokeStillCurrent()) return;
 			pairingGenRef.current += 1;
@@ -2685,12 +2721,31 @@ export function LocalBridgeSettingsSection({
 	};
 
 	const handleRefreshManagedCatalog = async () => {
+		if (!pairedRef.current) return;
+		const startOpSeq = managedOpSeqRef.current;
+		const startEpoch = accountEpochRef.current;
+		const startPairingGen = pairingGenRef.current;
+		const startTokenGen = getLocalBridgeTokenGeneration();
+		const startCfg = configRef.current;
+		const startTargetKey = getLocalBridgeTargetKey(startCfg);
+		const startToken = getLocalBridgeToken(startTargetKey);
+		if (!startToken) return;
+		const isManagedOpStillValid = (): boolean =>
+			!isUnmountedRef.current &&
+			pairedRef.current &&
+			managedOpSeqRef.current === startOpSeq &&
+			accountEpochRef.current === startEpoch &&
+			pairingGenRef.current === startPairingGen &&
+			getLocalBridgeTokenGeneration() === startTokenGen &&
+			getLocalBridgeTargetKey(configRef.current) === startTargetKey &&
+			getLocalBridgeToken(startTargetKey) === startToken;
 		setManagedBusy(true);
 		try {
-			const res = await fetchManagedLocalLlmCatalog(config.baseUrl, {
+			const res = await fetchManagedLocalLlmCatalog(startCfg.baseUrl, {
 				refresh: true,
 				fetchImpl,
 			});
+			if (!isManagedOpStillValid()) return;
 			if (res.ok) {
 				setManagedSupported(true);
 				setManagedCatalog(res.data);
@@ -2700,7 +2755,9 @@ export function LocalBridgeSettingsSection({
 				setStatusMessage(localizeBridgeError(res.error, t));
 			}
 		} finally {
-			setManagedBusy(false);
+			if (isManagedOpStillValid()) {
+				setManagedBusy(false);
+			}
 		}
 	};
 
@@ -2959,7 +3016,8 @@ export function LocalBridgeSettingsSection({
 		setStatusMessage(null);
 		try {
 			const res = await pairLocalBridge(pairCfg.baseUrl, trimmed, {
-				persistToken: pairCfg.persistToken,
+				persistToken: configRef.current.persistToken,
+				getPersistToken: () => configRef.current.persistToken,
 				fetchImpl,
 				transportMode: pairCfg.transportMode,
 				relayUrl: pairCfg.relayUrl,
@@ -2971,7 +3029,12 @@ export function LocalBridgeSettingsSection({
 				return;
 			}
 			if (res.ok) {
+				const commitCfg: LocalBridgeConfig = {
+					...pairCfg,
+					persistToken: configRef.current.persistToken,
+				};
 				const nextPairingGen = ++pairingGenRef.current;
+				invalidatePendingManagedOps();
 				justPairedTargetRef.current = pairTargetKey;
 				pendingPairSuccessRef.current = {
 					targetKey: pairTargetKey,
@@ -2985,9 +3048,9 @@ export function LocalBridgeSettingsSection({
 				setPairAuthCheckTick((n) => n + 1);
 				setPairCode("");
 				setEnabled(true);
-				saveLocalBridgeConfig(pairCfg);
+				saveLocalBridgeConfig(commitCfg);
 				activateLocalBridgeEngine({
-					baseUrl: pairCfg.baseUrl,
+					baseUrl: commitCfg.baseUrl,
 					fetchImpl,
 					onStatus: setStatusMessage,
 				});
@@ -3064,22 +3127,31 @@ export function LocalBridgeSettingsSection({
 		const startPairingGen = pairingGenRef.current;
 		const revokeCfg = configRef.current;
 		const startTargetKey = getLocalBridgeTargetKey(revokeCfg);
+		if (getLocalBridgeTargetKey(loadLocalBridgeConfig()) !== startTargetKey) {
+			return;
+		}
 		const isRevokeStillCurrent = (): boolean =>
 			!isUnmountedRef.current &&
 			accountEpochRef.current === startEpoch &&
 			targetChangeSeqRef.current === startTargetChangeSeq &&
 			pairingGenRef.current === startPairingGen &&
 			getLocalBridgeTargetKey(configRef.current) === startTargetKey &&
+			getLocalBridgeTargetKey(loadLocalBridgeConfig()) === startTargetKey &&
 			!getLocalBridgeToken(startTargetKey);
 		setBusy(true);
 		setStatusMessage(null);
 		try {
-			await revokeLocalBridge(revokeCfg.baseUrl, undefined, fetchImpl, {
-				transportMode: revokeCfg.transportMode,
-				relayUrl: revokeCfg.relayUrl,
-				bridgeId: revokeCfg.bridgeId,
-			});
-			if (!isRevokeStillCurrent()) return;
+			const revokedOrigin = await revokeLocalBridge(
+				revokeCfg.baseUrl,
+				undefined,
+				fetchImpl,
+				{
+					transportMode: revokeCfg.transportMode,
+					relayUrl: revokeCfg.relayUrl,
+					bridgeId: revokeCfg.bridgeId,
+				},
+			);
+			if (!revokedOrigin || !isRevokeStillCurrent()) return;
 			pairingGenRef.current += 1;
 			pendingPairSuccessRef.current = null;
 			setAuthReadyTargetKey(null);

@@ -11,13 +11,61 @@ import {
 	setWebChatEngine,
 } from "./web-engine-select";
 
+const LOCAL_BRIDGE_CONFIG_KEY = "naia-local-bridge-config";
 const LOCAL_BRIDGE_TOKEN_KEY = "naia-local-bridge-token";
+const LOCAL_BRIDGE_TOKEN_TARGET_KEY = "naia-local-bridge-token-target";
+const DEFAULT_LOCAL_BRIDGE_BASE_URL = "http://127.0.0.1:3940";
+
+function readExpectedLocalBridgeTargetKeyFast(): string {
+	try {
+		if (typeof localStorage !== "undefined") {
+			const raw = localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY);
+			if (raw) {
+				const parsed = JSON.parse(raw) as {
+					transportMode?: unknown;
+					baseUrl?: unknown;
+					relayUrl?: unknown;
+					bridgeId?: unknown;
+				} | null;
+				if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+					if (parsed.transportMode === "relay") {
+						const relayUrl =
+							typeof parsed.relayUrl === "string"
+								? parsed.relayUrl.trim()
+								: "";
+						const bridgeId =
+							typeof parsed.bridgeId === "string"
+								? parsed.bridgeId.trim()
+								: "";
+						return `relay|${relayUrl}|${bridgeId}`;
+					}
+					const baseUrl =
+						typeof parsed.baseUrl === "string" && parsed.baseUrl.trim()
+							? parsed.baseUrl.trim().replace(/\/+$/, "")
+							: DEFAULT_LOCAL_BRIDGE_BASE_URL;
+					return `http|${baseUrl}`;
+				}
+			}
+		}
+	} catch {
+		// ignore
+	}
+	return `http|${DEFAULT_LOCAL_BRIDGE_BASE_URL}`;
+}
 
 function readLocalBridgeTokenFast(): string | null {
+	const expectedTargetKey = readExpectedLocalBridgeTargetKeyFast();
 	try {
 		if (typeof sessionStorage !== "undefined") {
 			const s = sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY);
-			if (s && s.trim().length > 0) return s.trim();
+			if (s && s.trim().length > 0) {
+				const storedTarget =
+					sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)?.trim() || null;
+				if (storedTarget !== null && storedTarget !== expectedTargetKey) {
+					return null;
+				}
+				return s.trim();
+			}
 		}
 	} catch {
 		// ignore
@@ -25,7 +73,14 @@ function readLocalBridgeTokenFast(): string | null {
 	try {
 		if (typeof localStorage !== "undefined") {
 			const l = localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY);
-			if (l && l.trim().length > 0) return l.trim();
+			if (l && l.trim().length > 0) {
+				const storedTarget =
+					localStorage.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)?.trim() || null;
+				if (storedTarget !== null && storedTarget !== expectedTargetKey) {
+					return null;
+				}
+				return l.trim();
+			}
 		}
 	} catch {
 		// ignore

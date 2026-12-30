@@ -948,4 +948,72 @@ describe("LocalBridgeDesktopIpc & LocalBridgeSettingsSection (Phase 2d)", () => 
 			vi.unstubAllGlobals();
 		}
 	});
+
+	it("R13 B7: embedded desktop re-pair after revoke against a running sidecar with consumed code restarts sidecar, obtains a fresh code, and pairs cleanly", async () => {
+		let startCall = 0;
+		const invokeMock = vi.fn<DesktopIpcInvoke>(async (cmd: string, args?: Record<string, unknown>) => {
+			if (cmd === "naia_bridge_sidecar_start") {
+				startCall += 1;
+				if (startCall === 1) {
+					return {
+						running: true,
+						mode: "embedded",
+						host: "127.0.0.1",
+						port: 47111,
+						pairing_code: "111111", // already consumed in prior session
+						bridge_id: "br_desktop_b7",
+						error: null,
+					};
+				}
+				expect(args?.forceRestart).toBe(true);
+				return {
+					running: true,
+					mode: "embedded",
+					host: "127.0.0.1",
+					port: 47112,
+					pairing_code: "222222", // fresh single-use code after restart
+					bridge_id: "br_desktop_b7",
+					error: null,
+				};
+			}
+			if (cmd === "naia_bridge_sidecar_stop") {
+				return undefined;
+			}
+			throw new Error(`unexpected cmd: ${cmd}`);
+		});
+
+		const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+			const body = JSON.parse(String(init?.body ?? "{}")) as { code?: string };
+			if (body.code === "111111") {
+				return jsonResponse({ error: "No active pairing code" }, 400);
+			}
+			if (body.code === "222222") {
+				return jsonResponse({
+					token: "tok_desktop_b7_fresh",
+					tokenId: "tid-b7",
+					expiresAt: Date.now() + 86_400_000,
+				});
+			}
+			return jsonResponse({ error: "unexpected_code" }, 400);
+		});
+
+		const result = await autoStartAndPairDesktopBridge({
+			invokeFn: invokeMock,
+			fetchImpl: fetchMock as unknown as typeof fetch,
+		});
+
+		expect(result.ok).toBe(true);
+		if (result.ok) {
+			expect(result.baseUrl).toBe("http://127.0.0.1:47112");
+			expect(result.token).toBe("tok_desktop_b7_fresh");
+		}
+		expect(invokeMock).toHaveBeenCalledWith("naia_bridge_sidecar_stop", undefined);
+		expect(invokeMock).toHaveBeenCalledWith(
+			"naia_bridge_sidecar_start",
+			expect.objectContaining({ forceRestart: true }),
+		);
+		expect(getLocalBridgeToken("http|http://127.0.0.1:47112")).toBe(
+			"tok_desktop_b7_fresh",
+		);
+	});
 });
