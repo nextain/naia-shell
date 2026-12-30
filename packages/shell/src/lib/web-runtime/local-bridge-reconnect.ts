@@ -3,6 +3,7 @@ import { emitWebEvent } from "./event-bus";
 import {
 	clearLocalBridgeToken,
 	ensureAvailableLocalBridgeAdapter,
+	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
 	loadLocalBridgeConfig,
 	probeLocalBridge,
@@ -51,11 +52,11 @@ async function reconnectPersistedLocalBridgeOnce(
 ): Promise<boolean> {
 	if (isKioskDemo()) return false;
 	if (isLocalBridgeExplicitlyDeactivated()) return false;
-	const token = getLocalBridgeToken();
+	const cfg = loadLocalBridgeConfig();
+	const token = getLocalBridgeToken(getLocalBridgeTargetKey(cfg));
 	if (!token) return false;
 	if (isLocalBridgeWebFsActive() && getLocalBridgeAgent()) return true;
 
-	const cfg = loadLocalBridgeConfig();
 	if (cfg.transportMode === "relay") {
 		hydrateLocalBridgeRuntime(emitWebEvent);
 		return true;

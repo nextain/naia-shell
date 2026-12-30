@@ -1417,9 +1417,10 @@ export async function pairLocalBridge(
 		bridgeId?: string;
 		webSocketFactory?: (url: string) => WebSocket;
 		signal?: AbortSignal;
+		shouldCommit?: () => boolean;
 	},
 ): Promise<PairResult> {
-	if (options?.signal?.aborted) {
+	if (options?.signal?.aborted || (options?.shouldCommit && !options.shouldCommit())) {
 		return { ok: false, error: "aborted" };
 	}
 	const root = normalizeBaseUrl(baseUrl);
@@ -1459,6 +1460,12 @@ export async function pairLocalBridge(
 				...effectiveCfg,
 				baseUrl: root,
 			});
+			if (
+				options?.signal?.aborted ||
+				(options?.shouldCommit && !options.shouldCommit())
+			) {
+				return { ok: false, error: "aborted" };
+			}
 			setLocalBridgeToken(pairRes.token, persistToken, pairedTargetKey);
 			setLastLocalBridgeHealth({ ok: true }, pairedTargetKey);
 			transport.setBearerToken(pairRes.token);
@@ -1514,6 +1521,12 @@ export async function pairLocalBridge(
 			...effectiveCfg,
 			baseUrl: root,
 		});
+		if (
+			options?.signal?.aborted ||
+			(options?.shouldCommit && !options.shouldCommit())
+		) {
+			return { ok: false, error: "aborted" };
+		}
 		setLocalBridgeToken(data.token, persistToken, pairedTargetKey);
 		setLastLocalBridgeHealth({ ok: true }, pairedTargetKey);
 		return {
@@ -2479,7 +2492,10 @@ export function createLocalBridgeAgent(
 	deps: CreateLocalBridgeAgentDeps,
 ): AgentBridge {
 	const getConfig = deps.getConfig ?? loadLocalBridgeConfig;
-	const getToken = deps.getToken ?? getLocalBridgeToken;
+	const getToken = (cfg?: LocalBridgeConfig) =>
+		deps.getToken
+			? deps.getToken()
+			: getLocalBridgeToken(getLocalBridgeTargetKey(cfg ?? getConfig()));
 	const fetchImpl = deps.fetchImpl ?? fetch;
 	const resolveConversationFs = () =>
 		deps.getFs ? deps.getFs() : getWebFs();
@@ -2506,7 +2522,7 @@ export function createLocalBridgeAgent(
 		retryAdapter?: string,
 	): Promise<void> {
 		let cfg = getConfig();
-		const token = getToken();
+		const token = getToken(cfg);
 		const startedAt = Date.now();
 		if (!token) {
 			sessionIdsByAdapter.clear();
@@ -3639,9 +3655,10 @@ export function createLocalBridgeAgent(
 		let resolved: LocalBridgeAdapterResolution | null = null;
 		const preSwitch = loadLocalBridgeConfig();
 		try {
+			const probeCfg = getConfig();
 			resolved = await ensureAvailableLocalBridgeAdapter({
-				baseUrl: getConfig().baseUrl,
-				token: getToken(),
+				baseUrl: probeCfg.baseUrl,
+				token: getToken(probeCfg),
 				fetchImpl,
 				signal: probeController.signal,
 				webSocketFactory: deps.webSocketFactory,
@@ -3706,7 +3723,7 @@ export function createLocalBridgeAgent(
 			activeControllers.delete(requestId);
 		}
 		const cfg = getConfig();
-		const token = getToken();
+		const token = getToken(cfg);
 		if (!token) return;
 		const root = normalizeBaseUrl(cfg.baseUrl);
 		const abortFetch = resolveBridgeFetch(fetchImpl, {

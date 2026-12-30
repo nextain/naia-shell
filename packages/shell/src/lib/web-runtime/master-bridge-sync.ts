@@ -1312,12 +1312,18 @@ export async function pullAndApplyMasterBrainRouting(opts?: {
 	token?: string | null;
 	deviceId?: string;
 	webSocketFactory?: (url: string) => WebSocket;
+	signal?: AbortSignal;
+	shouldCommit?: () => boolean;
 }): Promise<LocalBridgeConfig | null> {
+	if (opts?.signal?.aborted || (opts?.shouldCommit && !opts.shouldCommit())) {
+		return null;
+	}
 	const cfg = opts?.config ?? loadLocalBridgeConfig();
+	const startTargetKey = getLocalBridgeTargetKey(cfg);
 	const token =
 		opts?.token !== undefined
 			? opts.token
-			: getLocalBridgeToken(getLocalBridgeTargetKey(cfg));
+			: getLocalBridgeToken(startTargetKey);
 	if (!token) return null;
 	const bridgeId = cfg.bridgeId?.trim() || "default";
 	const transport = createLocalBridgeMasterSyncTransport({
@@ -1334,15 +1340,22 @@ export async function pullAndApplyMasterBrainRouting(opts?: {
 	});
 	try {
 		const snap = await client.pullSnapshot(["settings"], { forceFull: true });
+		if (opts?.signal?.aborted || (opts?.shouldCommit && !opts.shouldCommit())) {
+			return null;
+		}
 		if (snap.status !== "synced") return null;
 		const routing = extractMasterBrainRouting(snap.domains.settings);
 		if (!routing?.bridgeAdapter) return null;
+		const freshCfg = loadLocalBridgeConfig();
+		if (getLocalBridgeTargetKey(freshCfg) !== startTargetKey) {
+			return null;
+		}
 		const nextModel =
 			routing.bridgeAdapter === "local-openai"
 				? routing.bridgeLocalOpenAiModel ?? routing.bridgeModel
 				: routing.bridgeModel;
 		const nextCfg: LocalBridgeConfig = {
-			...cfg,
+			...freshCfg,
 			adapter: routing.bridgeAdapter,
 			model: nextModel,
 			reasoningEffort: routing.bridgeReasoningEffort,

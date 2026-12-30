@@ -44,6 +44,7 @@ import {
 	createDefaultBridgeApprovalHandler,
 	createLocalBridgeAgent,
 	decideLocalBridgeApproval,
+	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
 	loadLocalBridgeConfig,
 	onLocalBridgeTokenCleared,
@@ -483,9 +484,9 @@ function pushLocalBridgeConfigToWorker(
 
 function readStoredLocalBridgeWorkerConfig(): WorkerLocalBridgeConfig | null {
 	if (isKioskDemo()) return null;
-	const token = getLocalBridgeToken();
-	if (!token) return null;
 	const cfg = loadLocalBridgeConfig();
+	const token = getLocalBridgeToken(getLocalBridgeTargetKey(cfg));
+	if (!token) return null;
 	const baseUrl = cfg.baseUrl?.trim();
 	if (!baseUrl) return null;
 	const llmGpuIndex =
@@ -1868,7 +1869,8 @@ export function restartAgentBridgeSession(
 export function hydrateLocalBridgeRuntime(
 	emit: (event: string, payload: string) => void = emitWebEvent,
 ): boolean {
-	const token = getLocalBridgeToken();
+	const cfg = loadLocalBridgeConfig();
+	const token = getLocalBridgeToken(getLocalBridgeTargetKey(cfg));
 	if (!token) {
 		syncAgentWorkerBridgeConfig(null);
 		return false;
@@ -1877,7 +1879,6 @@ export function hydrateLocalBridgeRuntime(
 		setLocalBridgeAgent(
 			createLocalBridgeAgent({
 				getConfig: loadLocalBridgeConfig,
-				getToken: getLocalBridgeToken,
 				emit,
 				onApprovalRequired: createDefaultBridgeApprovalHandler(),
 			}),
@@ -1885,12 +1886,10 @@ export function hydrateLocalBridgeRuntime(
 		setLocalBridgeWebFs(
 			createLocalBridgeWebFs({
 				baseUrl: () => loadLocalBridgeConfig().baseUrl,
-				getToken: getLocalBridgeToken,
 			}),
 		);
 		void refreshAdkSpaceOnFsSwitch("bridge").catch(() => {});
 	}
-	const cfg = loadLocalBridgeConfig();
 	const llmGpuIndex =
 		typeof cfg.llmGpuIndex === "number" &&
 		Number.isInteger(cfg.llmGpuIndex) &&

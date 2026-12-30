@@ -2,6 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as agentBridge from "../agent-bridge";
 import {
+	createLocalBridgeAgent,
+	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
 	loadLocalBridgeConfig,
 	saveLocalBridgeConfig,
@@ -204,5 +206,60 @@ describe("reconnectPersistedLocalBridgeOnBoot", () => {
 		const fetchMock = vi.fn(async () => jsonResponse({ ok: true }));
 		expect(await reconnect({ fetchImpl: fetchMock as typeof fetch })).toBe(true);
 		expect(loadLocalBridgeConfig().transportMode).toBe("relay");
+	});
+
+	it("R11 B3/Neon #2: target-scoped token for Bridge A is never sent to Bridge B across worker sync, hydrate, agent, and boot reconnect", async () => {
+		const cfgA = {
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+		const cfgB = {
+			baseUrl: "http://127.0.0.1:4999",
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+
+		// Store token scoped strictly to Bridge A, then point saved config at Bridge B
+		saveLocalBridgeConfig(cfgA);
+		setLocalBridgeToken("tok_only_for_A", true, getLocalBridgeTargetKey(cfgA));
+		saveLocalBridgeConfig(cfgB);
+
+		// 1. syncAgentWorkerBridgeConfig() must clear pending worker bridge config (not emit Bridge B URL + Bridge A token)
+		agentBridge.syncAgentWorkerBridgeConfig();
+		expect(agentBridge.getPendingWorkerBridgeConfigForTests()).toBeNull();
+
+		// 2. hydrateLocalBridgeRuntime() must return false and keep worker config null
+		expect(agentBridge.hydrateLocalBridgeRuntime(() => {})).toBe(false);
+		expect(agentBridge.getPendingWorkerBridgeConfigForTests()).toBeNull();
+
+		// 3. reconnectPersistedLocalBridgeOnBoot() must return false with zero network calls
+		const fetchMock = vi.fn(async () => jsonResponse({ ok: true }));
+		expect(await reconnect({ fetchImpl: fetchMock as typeof fetch })).toBe(false);
+		expect(fetchMock).not.toHaveBeenCalled();
+
+		// 4. createLocalBridgeAgent() must emit local_bridge_unpaired and never send Bridge A's token to Bridge B
+		const emitted: Array<{ event: string; payload: Record<string, unknown> }> =
+			[];
+		const agent = createLocalBridgeAgent({
+			emit: (event, payload) => {
+				emitted.push({ event, payload: JSON.parse(payload) });
+			},
+			fetchImpl: fetchMock as typeof fetch,
+		});
+		agent.sendLine(
+			JSON.stringify({
+				type: "chat_request",
+				requestId: "req-b3-1",
+				message: "hello",
+			}),
+		);
+		await vi.waitFor(() => {
+			expect(emitted.length).toBeGreaterThan(0);
+		});
+		expect(emitted[0]?.payload.code).toBe("local_bridge_unpaired");
+		expect(fetchMock).not.toHaveBeenCalled();
 	});
 });

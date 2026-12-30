@@ -7,6 +7,8 @@ import {
 	LOCAL_BRIDGE_CONFIG_KEY,
 	LOCAL_BRIDGE_TOKEN_KEY,
 	clearLocalBridgeToken,
+	getLocalBridgeTokenTargetKey,
+	loadLocalBridgeConfig,
 } from "../../lib/web-runtime/local-bridge-client";
 import {
 	type DesktopIpcInvoke,
@@ -506,5 +508,81 @@ describe("LocalBridgeDesktopIpc & LocalBridgeSettingsSection (Phase 2d)", () => 
 		expect(invokeMock).toHaveBeenCalledWith("naia_bridge_sidecar_start", {
 			relayUrl: "wss://api.naia.land/relay",
 		});
+	});
+
+	it("R11 B6: desktop embedded start-and-pair explicitly commits transportMode='http', verifies /v1/adapters 200, and renders connected pill after prior relay mode", async () => {
+		await setLocale("en");
+		localStorage.setItem(
+			LOCAL_BRIDGE_CONFIG_KEY,
+			JSON.stringify({
+				baseUrl: "http://127.0.0.1:3940",
+				adapter: "agy",
+				persistToken: true,
+				transportMode: "relay",
+				relayUrl: "wss://api.naia.land/relay",
+				bridgeId: "br_relay_prev",
+			}),
+		);
+
+		const invokeMock = vi.fn<DesktopIpcInvoke>(async (cmd: string) => {
+			if (cmd === "naia_bridge_sidecar_status") {
+				return {
+					running: false,
+					mode: "stopped",
+					host: null,
+					port: null,
+					pairing_code: null,
+					error: null,
+				};
+			}
+			if (cmd === "naia_bridge_sidecar_start") {
+				return {
+					running: true,
+					mode: "embedded",
+					host: "127.0.0.1",
+					port: 46123,
+					pairing_code: "778899",
+					bridge_id: "br_embedded_b6",
+					error: null,
+				};
+			}
+			throw new Error(`unexpected command: ${cmd}`);
+		});
+
+		const requestedUrls: string[] = [];
+		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			requestedUrls.push(url);
+			if (url.endsWith("/v1/pair/exchange")) {
+				return jsonResponse({
+					token: "tok_embedded_b6",
+					tokenId: "tid_b6",
+					expiresAt: Date.now() + 86_400_000,
+				});
+			}
+			if (url.endsWith("/v1/adapters")) {
+				return jsonResponse({
+					adapters: [{ id: "agy", available: true }],
+				});
+			}
+			return jsonResponse({ ok: true });
+		});
+
+		render(
+			<LocalBridgeSettingsSection
+				desktopIpc={{ invokeFn: invokeMock }}
+				fetchImpl={fetchMock as unknown as typeof fetch}
+			/>,
+		);
+
+		fireEvent.click(screen.getByTestId("local-bridge-desktop-start-btn"));
+
+		await waitFor(() => {
+			expect(screen.getByTestId("local-bridge-connected-pill")).toBeTruthy();
+		});
+		expect(loadLocalBridgeConfig().transportMode).toBe("http");
+		expect(loadLocalBridgeConfig().baseUrl).toBe("http://127.0.0.1:46123");
+		expect(getLocalBridgeTokenTargetKey()).toBe("http|http://127.0.0.1:46123");
+		expect(requestedUrls).toContain("http://127.0.0.1:46123/v1/adapters");
 	});
 });

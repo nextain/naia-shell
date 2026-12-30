@@ -1,4 +1,6 @@
 import {
+	type LocalBridgeConfig,
+	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
 	loadLocalBridgeConfig,
 	pairLocalBridge,
@@ -53,6 +55,7 @@ export interface DesktopBridgeIpcDeps {
 	allowBrowser?: boolean;
 	relayUrl?: string;
 	signal?: AbortSignal;
+	shouldCommit?: () => boolean;
 }
 
 export type AutoStartAndPairResult =
@@ -351,7 +354,7 @@ function resolveDesktopAdkPath(
 export async function autoStartAndPairDesktopBridge(
 	deps?: DesktopBridgeIpcDeps,
 ): Promise<AutoStartAndPairResult> {
-	if (deps?.signal?.aborted) {
+	if (deps?.signal?.aborted || (deps?.shouldCommit && !deps.shouldCommit())) {
 		return {
 			ok: false,
 			externalLoopbackRequired: false,
@@ -422,7 +425,7 @@ export async function autoStartAndPairDesktopBridge(
 		};
 	}
 
-	if (deps?.signal?.aborted) {
+	if (deps?.signal?.aborted || (deps?.shouldCommit && !deps.shouldCommit())) {
 		return {
 			ok: false,
 			externalLoopbackRequired: false,
@@ -452,15 +455,27 @@ export async function autoStartAndPairDesktopBridge(
 	}
 
 	const baseUrl = formatLoopbackBaseUrl(snapshot.host, snapshot.port);
+	const httpCfg: LocalBridgeConfig = {
+		...loadLocalBridgeConfig(),
+		transportMode: "http",
+		baseUrl,
+		...(snapshot.bridgeId ? { bridgeId: snapshot.bridgeId } : {}),
+	};
+	const httpTargetKey = getLocalBridgeTargetKey(httpCfg);
 
 	if (snapshot.pairingCode) {
 		const pairRes = await pairLocalBridge(baseUrl, snapshot.pairingCode, {
 			persistToken: deps?.persistToken ?? loadLocalBridgeConfig().persistToken,
 			fetchImpl: deps?.fetchImpl,
 			transportMode: "http",
+			bridgeId: snapshot.bridgeId ?? undefined,
 			signal: deps?.signal,
+			shouldCommit: deps?.shouldCommit,
 		});
-		if (deps?.signal?.aborted) {
+		if (
+			deps?.signal?.aborted ||
+			(deps?.shouldCommit && !deps.shouldCommit())
+		) {
 			return {
 				ok: false,
 				externalLoopbackRequired: false,
@@ -474,12 +489,25 @@ export async function autoStartAndPairDesktopBridge(
 				message: pairRes.error ?? "Failed to pair with embedded bridge",
 			};
 		}
-		const token = getLocalBridgeToken() ?? "";
-		saveLocalBridgeConfig({
+		const commitCfg: LocalBridgeConfig = {
 			...loadLocalBridgeConfig(),
+			transportMode: "http",
 			baseUrl,
 			...(snapshot.bridgeId ? { bridgeId: snapshot.bridgeId } : {}),
-		});
+		};
+		const token =
+			getLocalBridgeToken(getLocalBridgeTargetKey(commitCfg)) ?? "";
+		if (
+			deps?.signal?.aborted ||
+			(deps?.shouldCommit && !deps.shouldCommit())
+		) {
+			return {
+				ok: false,
+				externalLoopbackRequired: false,
+				message: "aborted",
+			};
+		}
+		saveLocalBridgeConfig(commitCfg);
 		return {
 			ok: true,
 			baseUrl,
@@ -488,20 +516,22 @@ export async function autoStartAndPairDesktopBridge(
 		};
 	}
 
-	if (deps?.signal?.aborted) {
+	if (deps?.signal?.aborted || (deps?.shouldCommit && !deps.shouldCommit())) {
 		return {
 			ok: false,
 			externalLoopbackRequired: false,
 			message: "aborted",
 		};
 	}
-	const existingToken = getLocalBridgeToken();
+	const existingToken = getLocalBridgeToken(httpTargetKey);
 	if (existingToken) {
-		saveLocalBridgeConfig({
+		const commitCfg: LocalBridgeConfig = {
 			...loadLocalBridgeConfig(),
+			transportMode: "http",
 			baseUrl,
 			...(snapshot.bridgeId ? { bridgeId: snapshot.bridgeId } : {}),
-		});
+		};
+		saveLocalBridgeConfig(commitCfg);
 		return {
 			ok: true,
 			baseUrl,
