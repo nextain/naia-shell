@@ -7,6 +7,7 @@ import {
 	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
 	getLocalBridgeTokenGeneration,
+	isRemoteWssRelayTargetKey,
 	loadLocalBridgeConfig,
 	probeLocalBridge,
 } from "./local-bridge-client";
@@ -58,7 +59,7 @@ async function reconnectPersistedLocalBridgeOnce(
 	const startTargetKey = getLocalBridgeTargetKey(cfg);
 	if (
 		getMobileBridgeTransportPolicy().requireRemoteRelay &&
-		!startTargetKey.startsWith("relay|")
+		!isRemoteWssRelayTargetKey(startTargetKey)
 	) {
 		return false;
 	}

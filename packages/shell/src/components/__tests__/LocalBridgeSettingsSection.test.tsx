@@ -10452,7 +10452,7 @@ describe("LocalBridgeSettingsSection", () => {
 				await waitFor(() => {
 					expect(
 						screen.getByTestId("local-bridge-pair-status").textContent ?? "",
-					).toContain("Remote WSS relay URL and bridge ID");
+					).toContain("Remote wss:// relay URL and bridge ID");
 				});
 
 				// Incomplete relay pair fails closed without calling fetch
@@ -10464,13 +10464,90 @@ describe("LocalBridgeSettingsSection", () => {
 				await waitFor(() => {
 					expect(
 						screen.getByTestId("local-bridge-pair-status").textContent ?? "",
-					).toContain("Remote WSS relay URL and bridge ID");
+					).toContain("Remote wss:// relay URL and bridge ID");
 				});
 
 				expect(fetchImpl).not.toHaveBeenCalled();
 				expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
 				expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
 			} finally {
+				if (prevCapacitor === undefined) {
+					delete win.Capacitor;
+				} else {
+					win.Capacitor = prevCapacitor;
+				}
+			}
+		});
+
+		it("R21 fix2: mobile Capacitor runtime rejects insecure or loopback relay URLs on Pair and Probe with zero transport calls", async () => {
+			localStorage.clear();
+			sessionStorage.clear();
+			resetLocalBridgeRelayTransport();
+			const win = window as unknown as {
+				Capacitor?: { isNativePlatform?: () => boolean };
+			};
+			const prevCapacitor = win.Capacitor;
+			win.Capacitor = { isNativePlatform: () => true };
+
+			const origWebSocket = globalThis.WebSocket;
+			const wsCtorSpy = vi.fn(() => {
+				throw new Error("WebSocket must not be constructed");
+			});
+			(globalThis as unknown as { WebSocket: unknown }).WebSocket = wsCtorSpy;
+
+			const fetchImpl = vi.fn(async () =>
+				jsonResponse({ ok: true, token: "should_not_be_called" }),
+			);
+
+			try {
+				render(
+					<LocalBridgeSettingsSection
+						viewMode="full"
+						fetchImpl={fetchImpl as unknown as typeof fetch}
+					/>,
+				);
+
+				const relayUrlInput = (await screen.findByTestId(
+					"local-bridge-relay-url",
+				)) as HTMLInputElement;
+				const bridgeIdInput = screen.getByTestId(
+					"local-bridge-bridge-id",
+				) as HTMLInputElement;
+				const codeInput = screen.getByTestId(
+					"local-bridge-pair-code",
+				) as HTMLInputElement;
+
+				fireEvent.change(bridgeIdInput, { target: { value: "br_valid_1" } });
+				fireEvent.change(codeInput, { target: { value: "123456" } });
+
+				for (const badUrl of [
+					"ws://localhost:3940",
+					"ws://relay.example.test",
+				]) {
+					fireEvent.change(relayUrlInput, { target: { value: badUrl } });
+
+					fireEvent.click(screen.getByTestId("local-bridge-probe-btn"));
+					await waitFor(() => {
+						expect(
+							screen.getByTestId("local-bridge-pair-status").textContent ?? "",
+						).toContain("Remote wss:// relay URL and bridge ID");
+					});
+
+					fireEvent.click(screen.getByTestId("local-bridge-pair-btn"));
+					await waitFor(() => {
+						expect(
+							screen.getByTestId("local-bridge-pair-status").textContent ?? "",
+						).toContain("Remote wss:// relay URL and bridge ID");
+					});
+				}
+
+				expect(fetchImpl).not.toHaveBeenCalled();
+				expect(wsCtorSpy).not.toHaveBeenCalled();
+				expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+				expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+			} finally {
+				resetLocalBridgeRelayTransport();
+				globalThis.WebSocket = origWebSocket;
 				if (prevCapacitor === undefined) {
 					delete win.Capacitor;
 				} else {

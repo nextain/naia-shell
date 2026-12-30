@@ -3,13 +3,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
+	isRemoteWssRelayTargetKey,
+	isRemoteWssRelayUrl,
 	LOCAL_BRIDGE_TOKEN_KEY,
 	LOCAL_BRIDGE_TOKEN_TARGET_KEY,
 	loadLocalBridgeConfig,
 	migrateLocalBridgeTokenStorage,
+	MobileLoopbackBlockedError,
 	pairLocalBridge,
 	probeLocalBridge,
 	resetLocalBridgeRelayTransport,
+	resolveBridgeFetch,
 	saveLocalBridgeConfig,
 	setLocalBridgeToken,
 } from "../local-bridge-client";
@@ -851,7 +855,7 @@ describe("runPendingLocalBridgeAutoPair adapter fallback", () => {
 				},
 			);
 			expect(pairRes.ok).toBe(false);
-			expect(pairRes.error).toContain("Remote WSS relay URL and bridge ID");
+			expect(pairRes.error).toContain("Remote wss:// relay URL and bridge ID");
 
 			const probeRes = await probeLocalBridge(
 				"https://bridge.example.test",
@@ -859,12 +863,220 @@ describe("runPendingLocalBridgeAutoPair adapter fallback", () => {
 				{ transportMode: "http" },
 			);
 			expect(probeRes.ok).toBe(false);
-			expect(probeRes.error).toContain("Remote WSS relay URL and bridge ID");
+			expect(probeRes.error).toContain("Remote wss:// relay URL and bridge ID");
 
 			expect(fetchImpl).not.toHaveBeenCalled();
 			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
 			expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
 		} finally {
+			if (prevCapacitor === undefined) {
+				delete win.Capacitor;
+			} else {
+				win.Capacitor = prevCapacitor;
+			}
+		}
+	});
+
+	it("R21 fix2: mobile requireRemoteRelay rejects insecure/loopback relay URLs with zero transport calls while allowing remote wss://", async () => {
+		const win = window as unknown as {
+			Capacitor?: { isNativePlatform?: () => boolean };
+		};
+		const prevCapacitor = win.Capacitor;
+		win.Capacitor = { isNativePlatform: () => true };
+
+		try {
+			localStorage.clear();
+			sessionStorage.clear();
+			resetLocalBridgeRelayTransport();
+
+			// Direct helper checks
+			expect(isRemoteWssRelayUrl("wss://api.naia.land/relay")).toBe(true);
+			expect(isRemoteWssRelayUrl("ws://localhost:3940")).toBe(false);
+			expect(isRemoteWssRelayUrl("wss://127.0.0.1:3940")).toBe(false);
+			expect(isRemoteWssRelayUrl("ws://relay.example.test")).toBe(false);
+			expect(isRemoteWssRelayUrl("wss://sub.localhost/relay")).toBe(false);
+			expect(isRemoteWssRelayUrl("wss://[::1]:3940")).toBe(false);
+			expect(isRemoteWssRelayUrl("wss://0.0.0.0:3940")).toBe(false);
+			expect(isRemoteWssRelayUrl("wss://[::]:3940")).toBe(false);
+			expect(isRemoteWssRelayUrl("wss://[::ffff:127.0.0.1]:3940")).toBe(false);
+			expect(isRemoteWssRelayUrl("wss://user:pass@api.naia.land/relay")).toBe(
+				false,
+			);
+			expect(
+				isRemoteWssRelayTargetKey("relay|wss://api.naia.land/relay|br_1"),
+			).toBe(true);
+			expect(isRemoteWssRelayTargetKey("relay|ws://localhost:3940|br_1")).toBe(
+				false,
+			);
+			expect(isRemoteWssRelayTargetKey("relay|wss://127.0.0.1:3940|br_1")).toBe(
+				false,
+			);
+			expect(
+				isRemoteWssRelayTargetKey("relay|ws://relay.example.test|br_1"),
+			).toBe(false);
+
+			const fetchImpl = vi.fn(async () =>
+				jsonResponse({ ok: true, token: "should_not_be_fetched" }),
+			);
+			const wsFactory = vi.fn(() => {
+				throw new Error("webSocketFactory must not be called");
+			});
+
+			for (const badRelayUrl of [
+				"ws://localhost:3940",
+				"wss://127.0.0.1:3940",
+				"ws://relay.example.test",
+			]) {
+				const pairRes = await pairLocalBridge(
+					"http://127.0.0.1:3940",
+					"123456",
+					{
+						transportMode: "relay",
+						relayUrl: badRelayUrl,
+						bridgeId: "br_1",
+						fetchImpl: fetchImpl as unknown as typeof fetch,
+						webSocketFactory: wsFactory as unknown as (url: string) => WebSocket,
+					},
+				);
+				expect(pairRes.ok).toBe(false);
+				expect(pairRes.error).toBe(
+					"Remote wss:// relay URL and bridge ID are required on mobile",
+				);
+
+				const probeRes = await probeLocalBridge(
+					"http://127.0.0.1:3940",
+					fetchImpl as unknown as typeof fetch,
+					{
+						transportMode: "relay",
+						relayUrl: badRelayUrl,
+						bridgeId: "br_1",
+						webSocketFactory: wsFactory as unknown as (url: string) => WebSocket,
+					},
+				);
+				expect(probeRes.ok).toBe(false);
+				expect(probeRes.error).toBe(
+					"Remote wss:// relay URL and bridge ID are required on mobile",
+				);
+
+				expect(() =>
+					resolveBridgeFetch(fetchImpl as unknown as typeof fetch, {
+						config: {
+							baseUrl: "http://127.0.0.1:3940",
+							adapter: "agy",
+							persistToken: true,
+							transportMode: "relay",
+							relayUrl: badRelayUrl,
+							bridgeId: "br_1",
+						},
+						webSocketFactory: wsFactory as unknown as (url: string) => WebSocket,
+					}),
+				).toThrow(MobileLoopbackBlockedError);
+			}
+
+			expect(wsFactory).not.toHaveBeenCalled();
+			expect(fetchImpl).not.toHaveBeenCalled();
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+			expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+
+			// getLocalBridgeToken rejects loopback/insecure relay target keys on mobile
+			expect(
+				setLocalBridgeToken("tok_bad_relay", true, "relay|ws://localhost:3940|br_1"),
+			).toBe(true);
+			expect(getLocalBridgeToken("relay|ws://localhost:3940|br_1")).toBeNull();
+			expect(getLocalBridgeToken()).toBeNull();
+
+			// Valid remote wss:// relay succeeds
+			localStorage.clear();
+			sessionStorage.clear();
+			resetLocalBridgeRelayTransport();
+			class FakeRemoteRelayWs {
+				static readonly CONNECTING = 0;
+				static readonly OPEN = 1;
+				static readonly CLOSING = 2;
+				static readonly CLOSED = 3;
+				readyState = FakeRemoteRelayWs.CONNECTING;
+				private readonly listeners = new Map<string, Set<(ev: unknown) => void>>();
+				constructor(public readonly url: string) {
+					queueMicrotask(() => {
+						this.readyState = FakeRemoteRelayWs.OPEN;
+						this.dispatch("open", {});
+					});
+				}
+				addEventListener(type: string, fn: (ev: unknown) => void) {
+					const set = this.listeners.get(type) ?? new Set();
+					set.add(fn);
+					this.listeners.set(type, set);
+				}
+				removeEventListener(type: string, fn: (ev: unknown) => void) {
+					this.listeners.get(type)?.delete(fn);
+				}
+				send(raw: string) {
+					const frame = JSON.parse(raw) as {
+						type?: string;
+						requestId?: string;
+					};
+					if (frame.type === "client_pair") {
+						queueMicrotask(() => {
+							this.dispatch("message", {
+								data: JSON.stringify({
+									type: "client_pair_result",
+									ok: true,
+									token: "tok_remote_wss_ok",
+									expiresAt: Date.now() + 60_000,
+								}),
+							});
+						});
+					} else if (frame.type === "rpc_request" && frame.requestId) {
+						queueMicrotask(() => {
+							this.dispatch("message", {
+								data: JSON.stringify({
+									type: "rpc_response",
+									requestId: frame.requestId,
+									status: 200,
+									headers: { "content-type": "application/json" },
+									body: { ok: true, version: "1.0.0" },
+								}),
+							});
+						});
+					}
+				}
+				close() {
+					this.readyState = FakeRemoteRelayWs.CLOSED;
+					this.dispatch("close", { code: 1000, reason: "closed" });
+				}
+				private dispatch(type: string, ev: unknown) {
+					for (const fn of this.listeners.get(type) ?? []) fn(ev);
+				}
+			}
+
+			const okWsFactory = vi.fn(
+				(url: string) => new FakeRemoteRelayWs(url) as unknown as WebSocket,
+			);
+			const okPair = await pairLocalBridge("http://127.0.0.1:3940", "654321", {
+				transportMode: "relay",
+				relayUrl: "wss://api.naia.land/relay",
+				bridgeId: "br_remote_1",
+				webSocketFactory: okWsFactory,
+			});
+			expect(okPair.ok).toBe(true);
+			expect(
+				getLocalBridgeToken("relay|wss://api.naia.land/relay|br_remote_1"),
+			).toBe("tok_remote_wss_ok");
+
+			const okProbe = await probeLocalBridge(
+				"http://127.0.0.1:3940",
+				fetchImpl as unknown as typeof fetch,
+				{
+					transportMode: "relay",
+					relayUrl: "wss://api.naia.land/relay",
+					bridgeId: "br_remote_1",
+					webSocketFactory: okWsFactory,
+				},
+			);
+			expect(okProbe.ok).toBe(true);
+			expect(okWsFactory).toHaveBeenCalledTimes(1);
+		} finally {
+			resetLocalBridgeRelayTransport();
 			if (prevCapacitor === undefined) {
 				delete win.Capacitor;
 			} else {

@@ -76,11 +76,46 @@ function isLocalBridgeTokenPersistenceAllowedFast(): boolean {
 	return true;
 }
 
+function isRemoteWssRelayTargetKeyFast(
+	targetKey: string | null | undefined,
+): boolean {
+	if (typeof targetKey !== "string" || !targetKey.startsWith("relay|")) {
+		return false;
+	}
+	const parts = targetKey.split("|");
+	if (parts.length !== 3) return false;
+	const relayUrl = parts[1]?.trim() ?? "";
+	const bridgeId = parts[2]?.trim() ?? "";
+	if (!relayUrl || !bridgeId) return false;
+	try {
+		const parsed = new URL(relayUrl);
+		if (parsed.protocol !== "wss:") return false;
+		if (parsed.username || parsed.password) return false;
+		const normalized = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+		if (!normalized) return false;
+		if (
+			normalized === "localhost" ||
+			normalized.endsWith(".localhost") ||
+			normalized === "::1" ||
+			normalized === "0.0.0.0" ||
+			normalized === "::" ||
+			normalized.startsWith("127.") ||
+			normalized.startsWith("::ffff:127.") ||
+			normalized.startsWith("::ffff:7f")
+		) {
+			return false;
+		}
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 function readLocalBridgeTokenFast(): string | null {
 	const expectedTargetKey = readExpectedLocalBridgeTargetKeyFast();
 	if (
 		getMobileBridgeTransportPolicy().requireRemoteRelay &&
-		!expectedTargetKey.startsWith("relay|")
+		!isRemoteWssRelayTargetKeyFast(expectedTargetKey)
 	) {
 		return null;
 	}

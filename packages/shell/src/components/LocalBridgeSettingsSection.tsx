@@ -58,6 +58,7 @@ import {
 	getLocalBridgeTokenGeneration,
 	getLocalBridgeTokenTargetKey,
 	hasSavedLocalBridgeConfig,
+	isRemoteWssRelayUrl,
 	loadLocalBridgeConfig,
 	migrateLocalBridgeTokenStorage,
 	normalizeLocalBridgeReasoningEffort,
@@ -2570,13 +2571,14 @@ export function LocalBridgeSettingsSection({
 	};
 
 	const handleProbe = async () => {
+		const targetCfg = configRef.current;
 		if (
 			requireRemoteRelay &&
-			(!configRef.current.relayUrl?.trim() ||
-				!configRef.current.bridgeId?.trim())
+			(!isRemoteWssRelayUrl(targetCfg.relayUrl) ||
+				!targetCfg.bridgeId?.trim())
 		) {
 			setStatusMessage(
-				"Remote WSS relay URL and bridge ID are required on mobile",
+				"Remote wss:// relay URL and bridge ID are required on mobile",
 			);
 			return;
 		}
@@ -3012,13 +3014,14 @@ export function LocalBridgeSettingsSection({
 	const handlePair = async () => {
 		const trimmed = pairCode.trim();
 		if (!trimmed) return;
+		const targetCfg = configRef.current;
 		if (
 			requireRemoteRelay &&
-			(!configRef.current.relayUrl?.trim() ||
-				!configRef.current.bridgeId?.trim())
+			(!isRemoteWssRelayUrl(targetCfg.relayUrl) ||
+				!targetCfg.bridgeId?.trim())
 		) {
 			setStatusMessage(
-				"Remote WSS relay URL and bridge ID are required on mobile",
+				"Remote wss:// relay URL and bridge ID are required on mobile",
 			);
 			return;
 		}
