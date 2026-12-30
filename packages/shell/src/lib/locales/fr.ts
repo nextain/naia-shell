@@ -2579,6 +2579,7 @@ export default {
 	"localBridge.statusDesktopStopped": "Pont intégré arrêté",
 	"localBridge.statusProbeFailedFallback": "Connexion échouée",
 	"localBridge.statusPairComplete": "Appairé · cerveau du pont local activé",
+	"localBridge.mobileRemoteWssRequired": "Une URL de relais wss:// distante et un identifiant de pont sont requis sur mobile",
 	"localBridge.statusAdapterAutoSwitched": "Adaptateur changé automatiquement : {from} -> {to}",
 	"localBridge.statusPairFailedFallback": "Appairage échoué",
 	"localBridge.statusUnpaired": "Déconnecté",

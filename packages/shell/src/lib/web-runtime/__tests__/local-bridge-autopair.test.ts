@@ -1,20 +1,25 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	connectToAccountBridge,
+	createLocalBridgeAgent,
 	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
 	isLoopbackTargetUrl,
 	isRemoteWssRelayTargetKey,
 	isRemoteWssRelayUrl,
+	LOCAL_BRIDGE_CONFIG_KEY,
 	LOCAL_BRIDGE_TOKEN_KEY,
 	LOCAL_BRIDGE_TOKEN_TARGET_KEY,
 	loadLocalBridgeConfig,
 	migrateLocalBridgeTokenStorage,
+	MOBILE_LOOPBACK_BLOCKED_CODE,
 	MobileLoopbackBlockedError,
 	pairLocalBridge,
 	probeLocalBridge,
 	resetLocalBridgeRelayTransport,
 	resolveBridgeFetch,
+	revokeLocalBridge,
 	saveLocalBridgeConfig,
 	setLocalBridgeToken,
 } from "../local-bridge-client";
@@ -1175,5 +1180,224 @@ describe("runPendingLocalBridgeAutoPair adapter fallback", () => {
 				win.Capacitor = prevCapacitor;
 			}
 		}
+	});
+
+	it("R22 Fix1: mobile requireRemoteRelay fails closed in connectToAccountBridge, createLocalBridgeAgent, and allows revokeLocalBridge token cleanup", async () => {
+		const win = window as unknown as {
+			Capacitor?: { isNativePlatform?: () => boolean };
+		};
+		const prevCapacitor = win.Capacitor;
+		win.Capacitor = { isNativePlatform: () => true };
+
+		try {
+			localStorage.clear();
+			sessionStorage.clear();
+			resetLocalBridgeRelayTransport();
+
+			expect(isRemoteWssRelayUrl("wss://[::ffff:0.1.2.3]:3940")).toBe(false);
+			expect(isRemoteWssRelayUrl("wss://[::ffff:0.255.255.255]:3940")).toBe(
+				false,
+			);
+
+			const badUrls = [
+				"ws://localhost:3940",
+				"wss://127.0.0.1:3940",
+				"wss://localhost.:3940",
+				"wss://[::ffff:0.1.2.3]:3940",
+			];
+			const wsFactory = vi.fn(() => {
+				throw new Error("WebSocket must not be constructed");
+			});
+			const fetchImpl = vi.fn(async () => jsonResponse({ ok: true }));
+
+			// 1. connectToAccountBridge rejects all blocked URLs with 0 WS calls and 0 storage writes
+			for (const badUrl of badUrls) {
+				const res = await connectToAccountBridge({
+					relayUrl: badUrl,
+					bridgeId: "br_mobile_1",
+					accountToken: "acc_tok_secret",
+					webSocketFactory: wsFactory as unknown as (url: string) => WebSocket,
+					fetchImpl: fetchImpl as unknown as typeof fetch,
+				});
+				expect(res.ok).toBe(false);
+				expect(res.error).toBe(
+					"Remote wss:// relay URL and bridge ID are required on mobile",
+				);
+			}
+			expect(wsFactory).not.toHaveBeenCalled();
+			expect(fetchImpl).not.toHaveBeenCalled();
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+			expect(localStorage.getItem(LOCAL_BRIDGE_CONFIG_KEY)).toBeNull();
+
+			// 2. Valid remote wss:// relay connects via connectToAccountBridge
+			class FakeAccountWs {
+				static readonly CONNECTING = 0;
+				static readonly OPEN = 1;
+				static readonly CLOSING = 2;
+				static readonly CLOSED = 3;
+				readyState = FakeAccountWs.CONNECTING;
+				private readonly listeners = new Map<string, Set<(ev: unknown) => void>>();
+				constructor(public readonly url: string) {
+					queueMicrotask(() => {
+						this.readyState = FakeAccountWs.OPEN;
+						this.dispatch("open", {});
+					});
+				}
+				addEventListener(type: string, fn: (ev: unknown) => void) {
+					const set = this.listeners.get(type) ?? new Set();
+					set.add(fn);
+					this.listeners.set(type, set);
+				}
+				removeEventListener(type: string, fn: (ev: unknown) => void) {
+					this.listeners.get(type)?.delete(fn);
+				}
+				send(raw: string) {
+					const frame = JSON.parse(raw) as { type?: string };
+					if (frame.type === "client_pair") {
+						queueMicrotask(() => {
+							this.dispatch("message", {
+								data: JSON.stringify({
+									type: "client_pair_result",
+									ok: true,
+									token: "tok_account_remote_ok",
+									expiresAt: Date.now() + 60_000,
+								}),
+							});
+						});
+					}
+				}
+				close() {
+					this.readyState = FakeAccountWs.CLOSED;
+					this.dispatch("close", { code: 1000, reason: "closed" });
+				}
+				private dispatch(type: string, ev: unknown) {
+					for (const fn of this.listeners.get(type) ?? []) fn(ev);
+				}
+			}
+
+			const okWsFactory = vi.fn(
+				(url: string) => new FakeAccountWs(url) as unknown as WebSocket,
+			);
+			const okRes = await connectToAccountBridge({
+				relayUrl: "wss://relay.example.test/relay/client",
+				bridgeId: "br_remote_ok",
+				accountToken: "acc_tok_secret",
+				webSocketFactory: okWsFactory,
+			});
+			expect(okRes.ok).toBe(true);
+			expect(okWsFactory).toHaveBeenCalledTimes(1);
+
+			// 3. createLocalBridgeAgent with explicit getToken + parsed.adapter fails closed
+			for (const badUrl of ["ws://localhost:3940", "wss://127.0.0.1:3940"]) {
+				const emitted: Array<{ type?: string; code?: string }> = [];
+				const agent = createLocalBridgeAgent({
+					emit: (_event, payload) => {
+						emitted.push(JSON.parse(payload) as { type?: string; code?: string });
+					},
+					getConfig: () => ({
+						baseUrl: "http://127.0.0.1:3940",
+						adapter: "agy",
+						persistToken: true,
+						transportMode: "relay",
+						relayUrl: badUrl,
+						bridgeId: "br_1",
+					}),
+					getToken: () => "explicit_override_token",
+					fetchImpl: fetchImpl as unknown as typeof fetch,
+					webSocketFactory: wsFactory as unknown as (url: string) => WebSocket,
+				});
+				agent.sendLine(
+					JSON.stringify({
+						type: "chat_request",
+						requestId: "req_blocked_1",
+						prompt: "hello",
+						adapter: "agy",
+					}),
+				);
+				await vi.waitFor(() => {
+					expect(emitted.some((e) => e.type === "error")).toBe(true);
+				});
+				const errEv = emitted.find((e) => e.type === "error");
+				expect(errEv?.code).toBe(MOBILE_LOOPBACK_BLOCKED_CODE);
+			}
+			expect(wsFactory).not.toHaveBeenCalled();
+			expect(fetchImpl).not.toHaveBeenCalled();
+
+			// 4. revokeLocalBridge still clears stored token even when stored mobile relay URL is blocked
+			localStorage.clear();
+			sessionStorage.clear();
+			const blockedCfg = {
+				baseUrl: "http://127.0.0.1:3940",
+				adapter: "agy" as const,
+				persistToken: true,
+				transportMode: "relay" as const,
+				relayUrl: "ws://localhost:3940",
+				bridgeId: "br_blocked",
+			};
+			saveLocalBridgeConfig(blockedCfg);
+			const blockedTargetKey = getLocalBridgeTargetKey(blockedCfg);
+			setLocalBridgeToken("tok_stale_blocked", true, blockedTargetKey);
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBe(
+				"tok_stale_blocked",
+			);
+			const revoked = await revokeLocalBridge(
+				blockedCfg.baseUrl,
+				"tok_stale_blocked",
+				fetchImpl as unknown as typeof fetch,
+				{
+					transportMode: "relay",
+					relayUrl: blockedCfg.relayUrl,
+					bridgeId: blockedCfg.bridgeId,
+				},
+			);
+			expect(revoked).toBe(true);
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+			expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+		} finally {
+			resetLocalBridgeRelayTransport();
+			if (prevCapacitor === undefined) {
+				delete win.Capacitor;
+			} else {
+				win.Capacitor = prevCapacitor;
+			}
+		}
+	});
+
+	it("R22 Fix3: HTTP deep-link auto-pair clears prior embeddedSidecar:true and stale bridgeId", async () => {
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:45001",
+			adapter: "agy",
+			persistToken: true,
+			transportMode: "http",
+			embeddedSidecar: true,
+			bridgeId: "br_A",
+		});
+
+		const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url.endsWith("/v1/pair/exchange")) {
+				return jsonResponse({ ok: true, token: "tok_http_deeplink" });
+			}
+			if (url.endsWith("/v1/adapters")) {
+				return jsonResponse({
+					adapters: [{ id: "agy", available: true, version: "1.0.0" }],
+				});
+			}
+			return jsonResponse({ ok: true });
+		});
+
+		bootstrapLocalBridgeHashDiscovery(
+			fakeWindow("#naia-bridge?url=http%3A%2F%2F127.0.0.1%3A47009&code=123456"),
+		);
+		const ok = await runPendingLocalBridgeAutoPair({
+			fetchImpl: fetchImpl as unknown as typeof fetch,
+			accountTokenOverride: null,
+		});
+		expect(ok).toBe(true);
+		const saved = loadLocalBridgeConfig();
+		expect(saved.transportMode).toBe("http");
+		expect(saved.baseUrl).toBe("http://127.0.0.1:47009");
+		expect(saved.embeddedSidecar).toBe(false);
+		expect(saved.bridgeId).toBeUndefined();
 	});
 });

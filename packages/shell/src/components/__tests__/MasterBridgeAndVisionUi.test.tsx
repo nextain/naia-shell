@@ -1538,6 +1538,7 @@ describe("Wave 2 B3 UI Components", () => {
 			"multimodalAttachment.attachButton",
 			"multimodalAttachment.errorTooLarge",
 			"multimodalAttachment.errorBlockedExt",
+			"localBridge.mobileRemoteWssRequired",
 		] as const;
 
 		it("every new B3 key exists and is non-empty across all 14 locales", async () => {
@@ -1560,6 +1561,87 @@ describe("Wave 2 B3 UI Components", () => {
 					expect(table[key], `${locale} missing ${key}`).toBeTruthy();
 				}
 			}
+		});
+	});
+
+	it("R22 Fix3 (Astra NB3): clears stale cached revision and last-sync metadata on sync error after canonical bridge identity switch", async () => {
+		setLocale("en");
+		const storage = createMemoryStorage();
+		const cache = new MasterStateLocalCache(storage);
+		cache.write({
+			bridgeId: "br_old",
+			masterEpoch: 1,
+			stateRev: 42,
+			domains: { settings: { theme: "old-theme" } },
+			updatedAt: "2026-12-30T08:00:00Z",
+			cachedAt: "2026-12-30T08:00:00Z",
+		});
+		cache.writeCanonicalBridgeId("target:http|http://127.0.0.1:47111", "br_old");
+
+		let snapshotCall = 0;
+		const transport: MasterBridgeRpcTransport = {
+			targetKey: "http|http://127.0.0.1:47111",
+			async request(req: MasterBridgeRpcRequest): Promise<MasterBridgeRpcResponse> {
+				if (req.path.startsWith("/v1/master-state/meta")) {
+					return {
+						status: 200,
+						body: {
+							protocolVersion: 1,
+							schemaVersion: 1,
+							bridgeId: "br_new",
+							role: "master",
+							masterEpoch: 2,
+							stateRev: 42,
+							domains: {},
+							updatedAt: "2026-12-30T09:00:00Z",
+						},
+					};
+				}
+				if (req.path.startsWith("/v1/master-state/snapshot")) {
+					snapshotCall += 1;
+					if (snapshotCall === 1) {
+						return {
+							status: 200,
+							body: {
+								protocolVersion: 1,
+								schemaVersion: 1,
+								bridgeId: "br_new",
+								masterEpoch: 2,
+								stateRev: 42,
+								unchanged: true,
+								updatedAt: "2026-12-30T09:00:00Z",
+							},
+						};
+					}
+					throw new Error("ECONNRESET forceFull retry failed");
+				}
+				return { status: 200, body: { devices: [] } };
+			},
+		};
+
+		const client = new MasterBridgeSyncClient({
+			transport,
+			bridgeId: "local-master-bridge",
+			deviceId: "dev-nb3",
+			storage,
+		});
+
+		render(
+			<MasterBridgeSyncPanel
+				paired={true}
+				syncClient={client}
+				autoLoadDevices={false}
+			/>,
+		);
+
+		// Initially displays br_old's cached revision v42
+		expect(screen.getByText(/v42/)).toBeDefined();
+
+		fireEvent.click(screen.getByTestId("master-sync-now-btn"));
+
+		await waitFor(() => {
+			expect(screen.queryByText(/v42/)).toBeNull();
+			expect(screen.getByTestId("master-sync-error")).toBeDefined();
 		});
 	});
 });

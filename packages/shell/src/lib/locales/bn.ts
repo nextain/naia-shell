@@ -2579,6 +2579,7 @@ export default {
 	"localBridge.statusDesktopStopped": "বিল্ট-ইন ব্রিজ বন্ধ হয়েছে",
 	"localBridge.statusProbeFailedFallback": "সংযোগ ব্যর্থ",
 	"localBridge.statusPairComplete": "পেয়ার সম্পন্ন · স্থানীয় ব্রিজ ব্রেন সক্রিয়",
+	"localBridge.mobileRemoteWssRequired": "মোবাইলে রিমোট wss:// রিলে URL এবং ব্রিজ ID প্রয়োজন",
 	"localBridge.statusAdapterAutoSwitched": "অ্যাডাপ্টার স্বয়ংক্রিয়ভাবে বদলানো হয়েছে: {from} -> {to}",
 	"localBridge.statusPairFailedFallback": "পেয়ারিং ব্যর্থ",
 	"localBridge.statusUnpaired": "সংযোগ বিচ্ছিন্ন",

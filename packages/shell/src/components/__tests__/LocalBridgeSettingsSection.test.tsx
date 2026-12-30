@@ -10452,7 +10452,7 @@ describe("LocalBridgeSettingsSection", () => {
 				await waitFor(() => {
 					expect(
 						screen.getByTestId("local-bridge-pair-status").textContent ?? "",
-					).toContain("Remote wss:// relay URL and bridge ID");
+					).toContain(t("localBridge.mobileRemoteWssRequired"));
 				});
 
 				// Incomplete relay pair fails closed without calling fetch
@@ -10464,7 +10464,7 @@ describe("LocalBridgeSettingsSection", () => {
 				await waitFor(() => {
 					expect(
 						screen.getByTestId("local-bridge-pair-status").textContent ?? "",
-					).toContain("Remote wss:// relay URL and bridge ID");
+					).toContain(t("localBridge.mobileRemoteWssRequired"));
 				});
 
 				expect(fetchImpl).not.toHaveBeenCalled();
@@ -10530,14 +10530,14 @@ describe("LocalBridgeSettingsSection", () => {
 					await waitFor(() => {
 						expect(
 							screen.getByTestId("local-bridge-pair-status").textContent ?? "",
-						).toContain("Remote wss:// relay URL and bridge ID");
+						).toContain(t("localBridge.mobileRemoteWssRequired"));
 					});
 
 					fireEvent.click(screen.getByTestId("local-bridge-pair-btn"));
 					await waitFor(() => {
 						expect(
 							screen.getByTestId("local-bridge-pair-status").textContent ?? "",
-						).toContain("Remote wss:// relay URL and bridge ID");
+						).toContain(t("localBridge.mobileRemoteWssRequired"));
 					});
 				}
 
@@ -10554,6 +10554,278 @@ describe("LocalBridgeSettingsSection", () => {
 					win.Capacitor = prevCapacitor;
 				}
 			}
+		});
+
+		it("R22 Fix1: mobile Account Quick Connect rejects loopback/insecure relay URLs with localized message, 0 WS calls, and no invalid relay persistence", async () => {
+			localStorage.clear();
+			sessionStorage.clear();
+			resetLocalBridgeRelayTransport();
+			const win = window as unknown as {
+				Capacitor?: { isNativePlatform?: () => boolean };
+			};
+			const prevCapacitor = win.Capacitor;
+			win.Capacitor = { isNativePlatform: () => true };
+
+			const origWebSocket = globalThis.WebSocket;
+			const wsCtorSpy = vi.fn(() => {
+				throw new Error("WebSocket must not be constructed");
+			});
+			(globalThis as unknown as { WebSocket: unknown }).WebSocket = wsCtorSpy;
+
+			const badSnapshot: AccountMasterSnapshot = {
+				accountId: "acct_mobile_1",
+				masterBridgeId: "br_bad_relay",
+				masterEpoch: 3,
+				leaseUntil: Date.now() + 60_000,
+				relayUrl: "ws://localhost:3940",
+				bridges: [
+					{
+						bridgeId: "br_bad_relay",
+						deviceName: "Dev PC",
+						platform: "pc",
+						role: "master",
+						online: true,
+					},
+				],
+			};
+
+			const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.includes("/v1/account/master-bridge")) {
+					return jsonResponse(badSnapshot);
+				}
+				return jsonResponse({ ok: true });
+			});
+
+			try {
+				render(
+					<LocalBridgeSettingsSection
+						viewMode="full"
+						accountTokenOverride="acc_mobile_tok"
+						accountApiBaseUrlOverride="https://api.naia.land"
+						fetchImpl={fetchImpl as unknown as typeof fetch}
+					/>,
+				);
+
+				const quickConnectBtn = await screen.findByTestId(
+					"account-bridge-connect-btn",
+				);
+				fireEvent.click(quickConnectBtn);
+
+				await waitFor(() => {
+					expect(
+						screen.getByTestId("local-bridge-pair-status").textContent ?? "",
+					).toContain(t("localBridge.mobileRemoteWssRequired"));
+				});
+
+				expect(wsCtorSpy).not.toHaveBeenCalled();
+				expect(loadLocalBridgeConfig().relayUrl).not.toBe("ws://localhost:3940");
+				expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+			} finally {
+				resetLocalBridgeRelayTransport();
+				globalThis.WebSocket = origWebSocket;
+				if (prevCapacitor === undefined) {
+					delete win.Capacitor;
+				} else {
+					win.Capacitor = prevCapacitor;
+				}
+			}
+		});
+
+		it("R22 Fix2: handleDesktopStart preserves embeddedSidecar:true and bridgeId after manual HTTP edit and from Relay mode", async () => {
+			localStorage.clear();
+			sessionStorage.clear();
+
+			// Start with manual HTTP config (embeddedSidecar: false)
+			saveLocalBridgeConfig({
+				baseUrl: "http://127.0.0.1:46000",
+				adapter: "agy",
+				persistToken: true,
+				transportMode: "http",
+				embeddedSidecar: false,
+			});
+
+			const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.endsWith("/health")) {
+					return jsonResponse({ ok: true, version: "1.0.0" });
+				}
+				if (url.endsWith("/v1/pair/exchange")) {
+					return jsonResponse({ ok: true, token: "tok_embedded_br_a" });
+				}
+				if (url.endsWith("/v1/adapters")) {
+					return jsonResponse({
+						adapters: [{ id: "agy", available: true, version: "1.0.0" }],
+					});
+				}
+				return jsonResponse({ ok: true });
+			});
+
+			const makeDesktopInvokeFn = (port: number, bridgeId?: string) =>
+				vi.fn(async (cmd: string) => {
+					if (cmd === "naia_bridge_sidecar_status") {
+						return { running: false };
+					}
+					if (cmd === "naia_bridge_sidecar_start") {
+						return {
+							running: true,
+							host: "127.0.0.1",
+							port,
+							baseUrl: `http://127.0.0.1:${port}`,
+							pairingCode: "123456",
+							...(bridgeId ? { bridgeId } : {}),
+						};
+					}
+					if (cmd === "naia_bridge_sidecar_stop") {
+						return { running: false };
+					}
+					return { running: false };
+				});
+
+			render(
+				<LocalBridgeSettingsSection
+					viewMode="full"
+					desktopIpc={{ invokeFn: makeDesktopInvokeFn(45001, "br_A") }}
+					fetchImpl={fetchImpl as unknown as typeof fetch}
+				/>,
+			);
+
+			const startBtn = await screen.findByTestId(
+				"local-bridge-desktop-start-btn",
+			);
+			fireEvent.click(startBtn);
+
+			await waitFor(() => {
+				const saved = loadLocalBridgeConfig();
+				expect(saved.baseUrl).toBe("http://127.0.0.1:45001");
+				expect(saved.embeddedSidecar).toBe(true);
+				expect(saved.bridgeId).toBe("br_A");
+			});
+
+			// Cold restart on new ephemeral port 45002 with same br_A succeeds (does NOT abort with external_session_active)
+			const { autoStartAndPairDesktopBridge } = await import(
+				"../../lib/web-runtime/local-bridge-desktop-ipc"
+			);
+			const restartRes = await autoStartAndPairDesktopBridge({
+				invokeFn: makeDesktopInvokeFn(45002, "br_A"),
+				fetchImpl: fetchImpl as unknown as typeof fetch,
+			});
+			expect(restartRes.ok).toBe(true);
+			if (restartRes.ok) {
+				expect(restartRes.baseUrl).toBe("http://127.0.0.1:45002");
+			}
+
+			// Starting embedded bridge from Relay mode without snapshot.bridgeId sets embeddedSidecar:true and clears stale br_remote
+			cleanup();
+			localStorage.clear();
+			sessionStorage.clear();
+			saveLocalBridgeConfig({
+				baseUrl: "http://127.0.0.1:3940",
+				adapter: "agy",
+				persistToken: true,
+				transportMode: "relay",
+				relayUrl: "wss://api.naia.land",
+				bridgeId: "br_remote",
+				embeddedSidecar: undefined,
+			});
+
+			render(
+				<LocalBridgeSettingsSection
+					viewMode="full"
+					desktopIpc={{ invokeFn: makeDesktopInvokeFn(45003) }}
+					fetchImpl={fetchImpl as unknown as typeof fetch}
+				/>,
+			);
+
+			fireEvent.click(
+				await screen.findByTestId("local-bridge-desktop-start-btn"),
+			);
+			await waitFor(() => {
+				const saved = loadLocalBridgeConfig();
+				expect(saved.transportMode).toBe("http");
+				expect(saved.baseUrl).toBe("http://127.0.0.1:45003");
+				expect(saved.embeddedSidecar).toBe(true);
+				expect(saved.bridgeId).toBeUndefined();
+			});
+		});
+
+		it("R22 Fix3 (Astra B2): switching manual HTTP URL and pairing clears stale bridgeId so offline Sync Now never shows old bridge cached rev", async () => {
+			localStorage.clear();
+			sessionStorage.clear();
+
+			saveLocalBridgeConfig({
+				baseUrl: "http://127.0.0.1:47001",
+				adapter: "agy",
+				persistToken: true,
+				transportMode: "http",
+				embeddedSidecar: true,
+				bridgeId: "br_A",
+			});
+			const cache = new MasterStateLocalCache();
+			cache.write({
+				bridgeId: "br_A",
+				masterEpoch: 4,
+				stateRev: 87,
+				domains: { settings: { theme: "bridge-a" } },
+				updatedAt: "2026-12-30T10:00:00Z",
+				cachedAt: "2026-12-30T10:00:00Z",
+			});
+
+			let offline = false;
+			const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.endsWith("/v1/pair/exchange")) {
+					return jsonResponse({ ok: true, token: "tok_http_b" });
+				}
+				if (url.endsWith("/v1/adapters")) {
+					return jsonResponse({
+						adapters: [{ id: "agy", available: true, version: "1.0.0" }],
+					});
+				}
+				if (url.endsWith("/health")) {
+					return jsonResponse({ ok: true, version: "1.0.0" });
+				}
+				if (offline && url.includes("/v1/master-state/")) {
+					throw new Error("ECONNREFUSED bridge B offline");
+				}
+				return jsonResponse({ ok: true });
+			});
+
+			render(
+				<LocalBridgeSettingsSection
+					viewMode="full"
+					fetchImpl={fetchImpl as unknown as typeof fetch}
+				/>,
+			);
+
+			const urlInput = (await screen.findByTestId(
+				"local-bridge-url",
+			)) as HTMLInputElement;
+			fireEvent.change(urlInput, {
+				target: { value: "http://127.0.0.1:47002" },
+			});
+
+			const codeInput = screen.getByTestId(
+				"local-bridge-pair-code",
+			) as HTMLInputElement;
+			fireEvent.change(codeInput, { target: { value: "123456" } });
+			fireEvent.click(screen.getByTestId("local-bridge-pair-btn"));
+
+			await waitFor(() => {
+				const saved = loadLocalBridgeConfig();
+				expect(saved.baseUrl).toBe("http://127.0.0.1:47002");
+				expect(saved.embeddedSidecar).toBe(false);
+				expect(saved.bridgeId).toBeUndefined();
+			});
+
+			// Now go offline and click Sync Now in MasterBridgeSyncPanel: must NOT show br_A's v87
+			offline = true;
+			const syncBtn = await screen.findByTestId("master-sync-now-btn");
+			fireEvent.click(syncBtn);
+
+			await waitFor(() => {
+				expect(screen.queryByText(/v87/)).toBeNull();
+			});
 		});
 	});
 });

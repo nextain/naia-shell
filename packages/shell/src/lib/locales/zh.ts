@@ -2579,6 +2579,7 @@ export default {
 	"localBridge.statusDesktopStopped": "内置桥接已停止",
 	"localBridge.statusProbeFailedFallback": "连接失败",
 	"localBridge.statusPairComplete": "配对完成・本地桥接大脑已激活",
+	"localBridge.mobileRemoteWssRequired": "移动端需要远程 wss:// 中继 URL 和桥接 ID",
 	"localBridge.statusAdapterAutoSwitched": "已自动切换适配器：{from} -> {to}",
 	"localBridge.statusPairFailedFallback": "配对失败",
 	"localBridge.statusUnpaired": "已断开连接",

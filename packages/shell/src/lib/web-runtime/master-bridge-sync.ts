@@ -1630,6 +1630,19 @@ export function pushMasterBrainRouting(
 	return next;
 }
 
+export function resolveActiveMasterBridgeId(
+	cfg: Pick<LocalBridgeConfig, "transportMode" | "bridgeId" | "embeddedSidecar">,
+	fallback = "default",
+): string {
+	if (cfg.transportMode === "relay") {
+		return cfg.bridgeId?.trim() || fallback;
+	}
+	if (cfg.embeddedSidecar === false) {
+		return fallback;
+	}
+	return cfg.bridgeId?.trim() || fallback;
+}
+
 async function pushMasterBrainRoutingOnce(
 	cfg: LocalBridgeConfig,
 	token: string,
@@ -1642,7 +1655,7 @@ async function pushMasterBrainRoutingOnce(
 	},
 ): Promise<boolean> {
 	if (!isOriginStillCurrent()) return false;
-	const bridgeId = cfg.bridgeId?.trim() || "default";
+	const bridgeId = resolveActiveMasterBridgeId(cfg);
 	const transport = createLocalBridgeMasterSyncTransport({
 		config: cfg,
 		token,
@@ -1741,7 +1754,7 @@ export async function pullAndApplyMasterBrainRouting(opts?: {
 		getLocalBridgeTokenGeneration() === startTokenGen &&
 		(startStoredToken === null ||
 			getLocalBridgeToken(startTargetKey) === startStoredToken);
-	const bridgeId = cfg.bridgeId?.trim() || "default";
+	const bridgeId = resolveActiveMasterBridgeId(cfg);
 	const transport = createLocalBridgeMasterSyncTransport({
 		config: cfg,
 		token,
@@ -1901,7 +1914,7 @@ async function pushMasterPersonaSettingsOnce(
 	},
 ): Promise<boolean> {
 	if (!isOriginStillCurrent()) return false;
-	const bridgeId = bridgeCfg.bridgeId?.trim() || "default";
+	const bridgeId = resolveActiveMasterBridgeId(bridgeCfg);
 	const transport = createLocalBridgeMasterSyncTransport({
 		config: bridgeCfg,
 		token,
@@ -1998,7 +2011,7 @@ export async function pullAndApplyMasterPersonaSettings(opts?: {
 		getLocalBridgeTokenGeneration() === startTokenGen &&
 		(startStoredToken === null ||
 			getLocalBridgeToken(startTargetKey) === startStoredToken);
-	const bridgeId = bridgeCfg.bridgeId?.trim() || "default";
+	const bridgeId = resolveActiveMasterBridgeId(bridgeCfg);
 	const transport = createLocalBridgeMasterSyncTransport({
 		config: bridgeCfg,
 		token,

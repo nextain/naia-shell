@@ -34,6 +34,20 @@ export function resolveLaunchMode(i: CliLaunchModeInput): CliLaunchMode {
 export function shouldLoadAmbientConfig(mode: CliLaunchMode, explicitConfigPath?: string): boolean {
  return mode !== "non_interactive" || Boolean(explicitConfigPath);
 }
+export interface ResolveConsoleLeaseModeInput {
+ bridgeId: string;
+ relayClient?: Pick<RelayBridgeClientHandle, "getMasterLeaseStatus"> | null;
+ leaseManager: { getLeaseStatus: (opts: { selfOwnerId: string; remoteAuthority: boolean }) => { mode: string } };
+}
+export function resolveConsoleLeaseMode(input: ResolveConsoleLeaseModeInput): string {
+ const snap = input.relayClient?.getMasterLeaseStatus?.();
+ if (snap) {
+  if (snap.state === "active_master") return "active";
+  if (snap.state === "lease_expired_fenced") return "fenced";
+  return snap.state ?? "standby";
+ }
+ return input.leaseManager.getLeaseStatus({ selfOwnerId: input.bridgeId, remoteAuthority: Boolean(input.relayClient) }).mode;
+}
 export type WorkspacePathResult = { ok: true; resolved: string } | { ok: false; resolved: string; error: string; missing?: boolean };
 export function validateInteractiveWorkspacePath(rawPath: string, options: { homeDir?: string; allowCreate?: boolean } = {}): WorkspacePathResult {
  rawPath = rawPath.trim();

@@ -1128,7 +1128,8 @@ export function isRemoteWssRelayUrl(rawUrl: string | undefined): boolean {
 			normalized.startsWith("::ffff:127.") ||
 			normalized.startsWith("::ffff:7f") ||
 			normalized.startsWith("::ffff:0.") ||
-			normalized.startsWith("::ffff:0:")
+			normalized.startsWith("::ffff:0:") ||
+			/^::ffff:(?:0|[0-9a-f]{1,2}):[0-9a-f]{1,4}$/.test(normalized)
 		) {
 			return false;
 		}
@@ -1302,6 +1303,12 @@ async function getConnectedRelayTransport(
 	},
 ): Promise<WssRelayTransport> {
 	const trimmedUrl = relayUrl.trim();
+	if (
+		getMobileBridgeTransportPolicy().requireRemoteRelay &&
+		!isRemoteWssRelayUrl(trimmedUrl)
+	) {
+		throw new MobileLoopbackBlockedError(trimmedUrl);
+	}
 	const trimmedId = bridgeId.trim();
 	const key = `${trimmedUrl}|${trimmedId}|${opts?.webSocketFactory ? "custom" : "default"}`;
 	if (!cachedRelayTransport || cachedRelayKey !== key || cachedRelayTransport.getState() === "closed") {
@@ -2065,6 +2072,15 @@ export async function connectToAccountBridge(options: {
 	if (!relayUrl || !bridgeId || !accountToken) {
 		return { ok: false, error: "invalid_account_bridge_params" };
 	}
+	if (
+		getMobileBridgeTransportPolicy().requireRemoteRelay &&
+		!isRemoteWssRelayUrl(relayUrl)
+	) {
+		return {
+			ok: false,
+			error: "Remote wss:// relay URL and bridge ID are required on mobile",
+		};
+	}
 	try {
 		const transport = await getConnectedRelayTransport(relayUrl, bridgeId, {
 			webSocketFactory: options.webSocketFactory,
@@ -2172,12 +2188,12 @@ export async function revokeLocalBridge(
 	const startTokenGen = getLocalBridgeTokenGeneration();
 	const startStoredToken = readStoredLocalBridgeTokenEntry()?.token ?? null;
 	const activeToken = token ?? getLocalBridgeToken(requestedTargetKey);
-	const effectiveFetch = resolveBridgeFetch(fetchImpl, {
-		token: activeToken,
-		config: relayOpts ? effectiveCfg : undefined,
-	});
 	try {
 		if (activeToken) {
+			const effectiveFetch = resolveBridgeFetch(fetchImpl, {
+				token: activeToken,
+				config: relayOpts ? effectiveCfg : undefined,
+			});
 			await effectiveFetch(`${root}/v1/pair/revoke`, {
 				method: "POST",
 				headers: {
@@ -2974,6 +2990,29 @@ export function createLocalBridgeAgent(
 				}
 				throw err;
 			}
+		} else if (
+			getMobileBridgeTransportPolicy().requireRemoteRelay &&
+			!isRemoteWssRelayUrl(cfg.relayUrl)
+		) {
+			const err = new MobileLoopbackBlockedError(cfg.relayUrl ?? "");
+			const errMsg = formatLocalBridgeFetchError(err, cfg.relayUrl ?? "");
+			recordVivariSessionEvent({
+				kind: "error",
+				summary: t("localBridge.networkErrorSummary", { error: errMsg }),
+				detail: errMsg,
+			});
+			setVivariSessionState({
+				status: "error",
+				activeRequestId: null,
+				lastEventAt: Date.now(),
+			});
+			emitResponse({
+				type: "error",
+				requestId,
+				code: MOBILE_LOOPBACK_BLOCKED_CODE,
+				message: errMsg,
+			});
+			return;
 		}
 		const token = getToken(cfg);
 		const startedAt = Date.now();

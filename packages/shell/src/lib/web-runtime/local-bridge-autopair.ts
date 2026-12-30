@@ -105,6 +105,7 @@ async function runPendingLocalBridgeAutoPairOnce(
 			transportMode: "relay",
 			relayUrl,
 			bridgeId,
+			embeddedSidecar: undefined,
 			persistToken: resolvePersist(),
 		});
 		await bestEffortBindAuthenticatedAccount({
@@ -150,6 +151,8 @@ async function runPendingLocalBridgeAutoPairOnce(
 		...loadLocalBridgeConfig(),
 		transportMode: "http",
 		baseUrl,
+		embeddedSidecar: false,
+		bridgeId: undefined,
 		persistToken: resolvePersist(),
 	});
 	await bestEffortBindAuthenticatedAccount({

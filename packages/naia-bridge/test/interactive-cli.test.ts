@@ -7,7 +7,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { finalizeEffectiveBridgeConfig, parseArgs } from "../bin/naia-bridge.mjs";
 import { resolveEffectiveConfig, validateBridgeConfig } from "../src/config.js";
-import { resolveLaunchMode, shouldLoadAmbientConfig, validateInteractiveWorkspacePath, resolveSafeOllamaPullArgs, runSafeOllamaPull, runSetupWizard, startLiveConsole } from "../src/interactive-cli.js";
+import { resolveConsoleLeaseMode, resolveLaunchMode, shouldLoadAmbientConfig, validateInteractiveWorkspacePath, resolveSafeOllamaPullArgs, runSafeOllamaPull, runSetupWizard, startLiveConsole } from "../src/interactive-cli.js";
 import { buildBridgeConnectUrl } from "../src/open-browser.js";
 import { LOCAL_MODEL_RECOMMENDATION_CATALOG } from "../src/model-defaults.js";
 
@@ -570,5 +570,70 @@ for term in ('xterm', 'dumb'):
   } finally {
    handle.dispose();
   }
+ });
+
+ it("R22 Fix4 (Astra NB1): resolveConsoleLeaseMode reflects account Master lease status and local fallback", () => {
+  const leaseManager = {
+   getLeaseStatus: vi.fn(({ remoteAuthority }: { selfOwnerId: string; remoteAuthority: boolean }) => ({
+    mode: remoteAuthority ? "standby" : "active",
+   })),
+  };
+
+  expect(
+   resolveConsoleLeaseMode({
+    bridgeId: "br_1",
+    relayClient: {
+     getMasterLeaseStatus: () => ({
+      state: "active_master",
+      masterEpoch: 2,
+      expiresAt: Date.now() + 30_000,
+      lastRenewedAt: Date.now(),
+     }),
+    },
+    leaseManager,
+   }),
+  ).toBe("active");
+
+  expect(
+   resolveConsoleLeaseMode({
+    bridgeId: "br_1",
+    relayClient: {
+     getMasterLeaseStatus: () => ({
+      state: "standby",
+      masterEpoch: 2,
+      expiresAt: null,
+      lastRenewedAt: null,
+     }),
+    },
+    leaseManager,
+   }),
+  ).toBe("standby");
+
+  expect(
+   resolveConsoleLeaseMode({
+    bridgeId: "br_1",
+    relayClient: {
+     getMasterLeaseStatus: () => ({
+      state: "lease_expired_fenced",
+      masterEpoch: 2,
+      expiresAt: Date.now() - 1000,
+      lastRenewedAt: Date.now() - 10_000,
+     }),
+    },
+    leaseManager,
+   }),
+  ).toBe("fenced");
+
+  expect(
+   resolveConsoleLeaseMode({
+    bridgeId: "br_1",
+    relayClient: null,
+    leaseManager,
+   }),
+  ).toBe("active");
+  expect(leaseManager.getLeaseStatus).toHaveBeenCalledWith({
+   selfOwnerId: "br_1",
+   remoteAuthority: false,
+  });
  });
 });

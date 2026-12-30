@@ -222,8 +222,8 @@ BGM, 설정, 기록이 같은 폴더를 읽고 쓴다). 공개 `.naia` / `.nva` 
 
 도구·BGM은 "환경" 층에 둡니다. 그래서 뇌가 죽어도 살아남고, 뇌는 의도만 보냅니다.
 뇌를 다른 런타임으로 갈아껴도 몸·환경·도메인은 그대로입니다. 전체 아키텍처
-온보딩: [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md). 개발 하네스 (V모델
-P01–P05, 에이전트 페어링, 서명/공증, 루트 구조 게이트):
+온보딩: [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md). 기여 워크플로 및
+자동화된 개발 검증(에이전트 페어링, 서명/공증, 저장소 검증):
 [`docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md).
 
 ## 오픈소스 vs 호스티드 SaaS (명확한 경계)

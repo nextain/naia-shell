@@ -107,7 +107,8 @@ function isRemoteWssRelayTargetKeyFast(
 			normalized.startsWith("::ffff:127.") ||
 			normalized.startsWith("::ffff:7f") ||
 			normalized.startsWith("::ffff:0.") ||
-			normalized.startsWith("::ffff:0:")
+			normalized.startsWith("::ffff:0:") ||
+			/^::ffff:(?:0|[0-9a-f]{1,2}):[0-9a-f]{1,4}$/.test(normalized)
 		) {
 			return false;
 		}

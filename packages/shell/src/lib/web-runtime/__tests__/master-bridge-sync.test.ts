@@ -2737,4 +2737,39 @@ describe("MasterBridgeSyncClient", () => {
 			}),
 		).toThrow(MobileLoopbackBlockedError);
 	});
+
+	it("R22 Fix3: resolveActiveMasterBridgeId ignores stale bridgeId on manual HTTP targets (embeddedSidecar: false)", async () => {
+		const { resolveActiveMasterBridgeId } = await import("../master-bridge-sync");
+		expect(
+			resolveActiveMasterBridgeId({
+				transportMode: "http",
+				bridgeId: "br_stale",
+				embeddedSidecar: false,
+			}),
+		).toBe("default");
+		expect(
+			resolveActiveMasterBridgeId(
+				{
+					transportMode: "http",
+					bridgeId: "br_stale",
+					embeddedSidecar: false,
+				},
+				"local-master-bridge",
+			),
+		).toBe("local-master-bridge");
+		expect(
+			resolveActiveMasterBridgeId({
+				transportMode: "http",
+				bridgeId: "br_embedded",
+				embeddedSidecar: true,
+			}),
+		).toBe("br_embedded");
+		expect(
+			resolveActiveMasterBridgeId({
+				transportMode: "relay",
+				bridgeId: "br_relay",
+				embeddedSidecar: false,
+			}),
+		).toBe("br_relay");
+	});
 });

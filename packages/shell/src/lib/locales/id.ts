@@ -2579,6 +2579,7 @@ export default {
 	"localBridge.statusDesktopStopped": "Bridge bawaan dihentikan",
 	"localBridge.statusProbeFailedFallback": "Koneksi gagal",
 	"localBridge.statusPairComplete": "Terpasang · otak bridge lokal aktif",
+	"localBridge.mobileRemoteWssRequired": "URL relay wss:// jarak jauh dan ID bridge diperlukan di perangkat seluler",
 	"localBridge.statusAdapterAutoSwitched": "Adapter dialihkan otomatis: {from} -> {to}",
 	"localBridge.statusPairFailedFallback": "Pemasangan gagal",
 	"localBridge.statusUnpaired": "Terputus",

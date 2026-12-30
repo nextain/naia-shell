@@ -1173,6 +1173,14 @@ export function LocalBridgeSettingsSection({
 			) ??
 			accountSnapshot.bridges[0];
 		if (!targetBridge) return;
+		if (
+			requireRemoteRelay &&
+			(!isRemoteWssRelayUrl(accountSnapshot.relayUrl) ||
+				!targetBridge.bridgeId?.trim())
+		) {
+			setStatusMessage(t("localBridge.mobileRemoteWssRequired"));
+			return;
+		}
 
 		userPinnedDirectUrlRef.current = false;
 		if (manualPairAbortRef.current || desktopPairAbortRef.current) {
@@ -1247,6 +1255,14 @@ export function LocalBridgeSettingsSection({
 			}
 
 			const targetRelayUrl = activeSnapshot.relayUrl.trim();
+			if (
+				requireRemoteRelay &&
+				(!isRemoteWssRelayUrl(targetRelayUrl) ||
+					!targetBridge.bridgeId?.trim())
+			) {
+				setStatusMessage(t("localBridge.mobileRemoteWssRequired"));
+				return;
+			}
 			const startTargetChangeSeq = targetChangeSeqRef.current;
 			const targetMasterEpoch = activeSnapshot.masterEpoch;
 			quickConnectTargetRef.current = {
@@ -1371,6 +1387,8 @@ export function LocalBridgeSettingsSection({
 					...prev,
 					transportMode: "http",
 					baseUrl: discovered.baseUrl as string,
+					embeddedSidecar: false,
+					bridgeId: undefined,
 				};
 				saveLocalBridgeConfig(next);
 				return next;
@@ -1380,6 +1398,7 @@ export function LocalBridgeSettingsSection({
 				const next: LocalBridgeConfig = {
 					...prev,
 					transportMode: "relay",
+					embeddedSidecar: undefined,
 					...(discovered.relayUrl ? { relayUrl: discovered.relayUrl } : {}),
 					...(discovered.bridgeId ? { bridgeId: discovered.bridgeId } : {}),
 				};
@@ -2012,7 +2031,12 @@ export function LocalBridgeSettingsSection({
 				configRef.current.transportMode;
 			const nextCfg = updateConfig({
 				...patch,
-				embeddedSidecar: nextTransportMode === "relay" ? undefined : false,
+				...(nextTransportMode === "relay"
+					? { embeddedSidecar: undefined }
+					: {
+							embeddedSidecar: false,
+							bridgeId: patch.bridgeId?.trim() || undefined,
+						}),
 			});
 			const nextTargetKey = getLocalBridgeTargetKey(nextCfg);
 			if (nextTargetKey !== prevTargetKey) {
@@ -2081,6 +2105,14 @@ export function LocalBridgeSettingsSection({
 				currentSnap.masterBridgeId?.trim() === resolved.bridgeId &&
 				currentSnap.relayUrl?.trim() === resolved.relayUrl
 			) {
+				if (
+					requireRemoteRelay &&
+					(!isRemoteWssRelayUrl(resolved.relayUrl) ||
+						!resolved.bridgeId?.trim())
+				) {
+					setStatusMessage(t("localBridge.mobileRemoteWssRequired"));
+					return;
+				}
 				const nextCfg = applyManualTargetConfigPatch({
 					transportMode: "relay",
 					relayUrl: resolved.relayUrl,
@@ -2101,7 +2133,12 @@ export function LocalBridgeSettingsSection({
 				}
 			}
 		},
-		[abortPendingQuickConnect, applyManualTargetConfigPatch, fetchImpl],
+		[
+			abortPendingQuickConnect,
+			applyManualTargetConfigPatch,
+			fetchImpl,
+			requireRemoteRelay,
+		],
 	);
 
 	const autoPairAccountMaster = useCallback(
@@ -2113,6 +2150,14 @@ export function LocalBridgeSettingsSection({
 		}) => {
 			const accountToken = effectiveAccountTokenRef.current;
 			if (!accountToken || isUnmountedRef.current) return;
+			if (
+				requireRemoteRelay &&
+				(!isRemoteWssRelayUrl(resolved.relayUrl) ||
+					!resolved.bridgeId?.trim())
+			) {
+				setStatusMessage(t("localBridge.mobileRemoteWssRequired"));
+				return;
+			}
 			if (manualPairAbortRef.current || desktopPairAbortRef.current) {
 				manualPairAbortRef.current?.abort();
 				manualPairAbortRef.current = null;
@@ -2229,6 +2274,7 @@ export function LocalBridgeSettingsSection({
 			fetchImpl,
 			invalidatePendingManagedOps,
 			onBridgeActivated,
+			requireRemoteRelay,
 		],
 	);
 
@@ -2240,6 +2286,14 @@ export function LocalBridgeSettingsSection({
 			deviceName?: string;
 		}) => {
 			if (resolved.masterEpoch < highestAcceptedMasterEpochRef.current) {
+				return;
+			}
+			if (
+				requireRemoteRelay &&
+				(!isRemoteWssRelayUrl(resolved.relayUrl) ||
+					!resolved.bridgeId?.trim())
+			) {
+				setStatusMessage(t("localBridge.mobileRemoteWssRequired"));
 				return;
 			}
 			resolvedAccountMasterRef.current = resolved;
@@ -2310,6 +2364,7 @@ export function LocalBridgeSettingsSection({
 			fetchImpl,
 			invalidateLocalBridgeSession,
 			invalidatePendingManagedOps,
+			requireRemoteRelay,
 			updateConfig,
 		],
 	);
@@ -2421,8 +2476,9 @@ export function LocalBridgeSettingsSection({
 				...configRef.current,
 				transportMode: "http",
 				baseUrl: res.baseUrl,
+				embeddedSidecar: true,
+				bridgeId: res.snapshot.bridgeId?.trim() || undefined,
 				persistToken: configRef.current.persistToken,
-				...(res.snapshot.bridgeId ? { bridgeId: res.snapshot.bridgeId } : {}),
 			};
 			const nextTargetKey = getLocalBridgeTargetKey(nextConfig);
 			const nextPairingGen = ++pairingGenRef.current;
@@ -2436,6 +2492,7 @@ export function LocalBridgeSettingsSection({
 			setLastLocalBridgeHealth(null);
 			setHealth(null);
 			setAuthReadyTargetKey(null);
+			configRef.current = nextConfig;
 			setConfig(nextConfig);
 			saveLocalBridgeConfig(nextConfig);
 			persistDesktopPermissions(
@@ -2581,9 +2638,7 @@ export function LocalBridgeSettingsSection({
 			(!isRemoteWssRelayUrl(targetCfg.relayUrl) ||
 				!targetCfg.bridgeId?.trim())
 		) {
-			setStatusMessage(
-				"Remote wss:// relay URL and bridge ID are required on mobile",
-			);
+			setStatusMessage(t("localBridge.mobileRemoteWssRequired"));
 			return;
 		}
 		const probeSeq = ++probeSeqRef.current;
@@ -3024,9 +3079,7 @@ export function LocalBridgeSettingsSection({
 			(!isRemoteWssRelayUrl(targetCfg.relayUrl) ||
 				!targetCfg.bridgeId?.trim())
 		) {
-			setStatusMessage(
-				"Remote wss:// relay URL and bridge ID are required on mobile",
-			);
+			setStatusMessage(t("localBridge.mobileRemoteWssRequired"));
 			return;
 		}
 		abortPendingQuickConnect();
@@ -3065,8 +3118,9 @@ export function LocalBridgeSettingsSection({
 			if (res.ok) {
 				const commitCfg: LocalBridgeConfig = {
 					...pairCfg,
-					embeddedSidecar:
-						pairCfg.transportMode === "relay" ? undefined : false,
+					...(pairCfg.transportMode === "relay"
+						? { embeddedSidecar: undefined }
+						: { embeddedSidecar: false, bridgeId: undefined }),
 					persistToken: configRef.current.persistToken,
 				};
 				const nextPairingGen = ++pairingGenRef.current;
@@ -3080,6 +3134,8 @@ export function LocalBridgeSettingsSection({
 				setLastLocalBridgeHealth(null);
 				setHealth(null);
 				setAuthReadyTargetKey(null);
+				configRef.current = commitCfg;
+				setConfig(commitCfg);
 				setPaired(true);
 				setPairAuthCheckTick((n) => n + 1);
 				setPairCode("");
@@ -4109,7 +4165,8 @@ export function LocalBridgeSettingsSection({
 						desktopSnapshot?.bridgeId ||
 						(config.bridgeId &&
 						resolvedAccountMasterRef.current?.bridgeId !== config.bridgeId &&
-						config.transportMode !== "relay"
+						config.transportMode !== "relay" &&
+						config.embeddedSidecar !== false
 							? config.bridgeId
 							: null)
 					}

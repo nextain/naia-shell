@@ -2579,6 +2579,7 @@ export default {
 	"localBridge.statusDesktopStopped": "Встроенный мост остановлен",
 	"localBridge.statusProbeFailedFallback": "Не удалось подключиться",
 	"localBridge.statusPairComplete": "Связано · локальный мозг моста активирован",
+	"localBridge.mobileRemoteWssRequired": "На мобильных устройствах требуются удалённый wss:// URL ретранслятора и ID моста",
 	"localBridge.statusAdapterAutoSwitched": "Адаптер переключён автоматически: {from} -> {to}",
 	"localBridge.statusPairFailedFallback": "Не удалось связать",
 	"localBridge.statusUnpaired": "Отключено",

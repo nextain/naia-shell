@@ -368,23 +368,33 @@ export function MasterBridgeSyncPanel({
 			const explicit = localBridgeId?.trim();
 			return explicit || null;
 		}
-		if (effectiveBridgeConfig.transportMode === "relay") {
+		if (
+			effectiveBridgeConfig.transportMode === "relay" ||
+			effectiveBridgeConfig.embeddedSidecar === false
+		) {
 			return null;
 		}
 		const fromConfig = effectiveBridgeConfig.bridgeId?.trim();
 		return fromConfig || null;
-	}, [localBridgeId, effectiveBridgeConfig.transportMode, effectiveBridgeConfig.bridgeId]);
+	}, [
+		localBridgeId,
+		effectiveBridgeConfig.transportMode,
+		effectiveBridgeConfig.embeddedSidecar,
+		effectiveBridgeConfig.bridgeId,
+	]);
 
 	const client = useMemo(() => {
 		if (syncClient) return syncClient;
 		const activeTargetBridgeId =
 			effectiveBridgeConfig.transportMode === "relay"
 				? effectiveBridgeConfig.bridgeId?.trim() || "local-master-bridge"
-				: effectiveBridgeConfig.bridgeId?.trim() ||
-					(effectiveBridgeConfig.embeddedSidecar === true
-						? effectiveLocalBridgeId
-						: null) ||
-					"local-master-bridge";
+				: effectiveBridgeConfig.embeddedSidecar === false
+					? "local-master-bridge"
+					: effectiveBridgeConfig.bridgeId?.trim() ||
+						(effectiveBridgeConfig.embeddedSidecar === true
+							? effectiveLocalBridgeId
+							: null) ||
+						"local-master-bridge";
 		const transport = createLocalBridgeMasterSyncTransport({
 			config: effectiveBridgeConfig,
 			fetchImpl,
@@ -1033,7 +1043,13 @@ export function MasterBridgeSyncPanel({
 	const handleSyncError = useCallback(
 		(err: unknown) => {
 			if (!mountedRef.current) return;
+			const latestCached = client.getCachedState();
+			setStateRev(latestCached?.stateRev ?? null);
+			setLastSyncedAt(latestCached?.updatedAt || latestCached?.cachedAt || "");
 			if (isMasterSyncDeviceRevokedError(err)) {
+				if (latestCached === null) {
+					setSyncStatus("idle");
+				}
 				Logger.warn("MasterBridgeSyncPanel", "device revoked by master bridge");
 				setErrorMessage(t("masterBridgeSync.deviceRevokedError"));
 				onDeviceRevoked?.();
@@ -1049,6 +1065,8 @@ export function MasterBridgeSyncPanel({
 					err.code === "stale_master_epoch"
 				) {
 					setSyncStatus("conflict");
+				} else if (latestCached === null) {
+					setSyncStatus("idle");
 				}
 				Logger.warn("MasterBridgeSyncPanel", "master sync error", {
 					code: err.code,
@@ -1056,10 +1074,13 @@ export function MasterBridgeSyncPanel({
 				setErrorMessage(t("masterBridgeSync.syncFailed"));
 				return;
 			}
+			if (latestCached === null) {
+				setSyncStatus("idle");
+			}
 			Logger.warn("MasterBridgeSyncPanel", "unexpected sync error");
 			setErrorMessage(t("masterBridgeSync.syncFailed"));
 		},
-		[onDeviceRevoked],
+		[client, onDeviceRevoked],
 	);
 
 	const loadDevices = useCallback(async () => {

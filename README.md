@@ -227,9 +227,9 @@ Brain (naia-agent) ──gRPC──▶ Body (shell: avatar · voice I/O) + Envir
 Tools and BGM are "environment", not "body": they survive even if the brain
 dies, and the brain only sends intent. Swap the brain for another runtime and
 the body, environment, and domain stay unchanged. Full architecture onboarding:
-[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Developer harness (V-model
-P01–P05, agent pairing, signing/notarization, root-structure gate):
-[`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Contribution workflow and
+automated development checks (agent pairing, signing/notarization, and
+repository verification): [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 
 ## Open source vs hosted SaaS (explicit boundary)
 
