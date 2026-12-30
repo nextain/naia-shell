@@ -367,7 +367,7 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 		await expect(getCameraActions().playAction("wave")).resolves.toBe(true);
 	});
 
-	it("fetches /nva/<bundle>/manifest.json without invoke or getAdkPath in web mode and prefers .stacked.mp4 over .webm on Chrome UA", async () => {
+	it("fetches /nva/<bundle>/manifest.json without invoke or getAdkPath in web mode and prefers .webm over .stacked.mp4 on Chrome UA", async () => {
 		setWebAssetsModeForTests(true);
 		mockGetAdkPath.mockReturnValue(null as unknown as string);
 		vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(
@@ -384,9 +384,7 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 		);
 		await vi.waitFor(() => {
 			const video = container.querySelector("video");
-			expect(video?.dataset.naiaClipUrl).toBe(
-				"/nva/naia/clips/idle.stacked.mp4",
-			);
+			expect(video?.dataset.naiaClipUrl).toBe("/nva/naia/clips/idle.webm");
 		});
 		expect(fetchSpy).toHaveBeenCalledWith("/nva/naia/manifest.json", {
 			signal: expect.any(AbortSignal),
@@ -461,6 +459,9 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 				window.innerHeight,
 			];
 			[window.innerWidth, window.innerHeight] = [width, height];
+			vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(
+				"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15",
+			);
 			setWebAssetsModeForTests(true);
 			mockGetAdkPath.mockReturnValue(null as unknown as string);
 			const fetchSpy = vi

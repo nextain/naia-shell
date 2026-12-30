@@ -1989,12 +1989,15 @@ describe("web-nva-archive (R17 uploaded NVA bundles)", () => {
 			);
 		};
 
-		// 1. Corrupt non-ISOBMFF stacked alternate fails integrity validation immediately
+		// 1. Corrupt non-ISOBMFF stacked alternate fails integrity validation when stacked alpha is enabled
 		const badMagicArchive = makeStackedArchive({ stackedBytes: strToU8("not-mp4") });
-		await expect(validateWebNvaArchiveIntegrity(badMagicArchive)).rejects.toThrow(
-			"nva_clip_unplayable:clips/idle.stacked.mp4",
-		);
-		// Respecting ?nva_alpha=webm (useStackedAlpha=false) skips unused alternate
+		await expect(
+			validateWebNvaArchiveIntegrity(badMagicArchive, { useStackedAlpha: true }),
+		).rejects.toThrow("nva_clip_unplayable:clips/idle.stacked.mp4");
+		// Default WebM-first mode (non-Apple UA) and explicit useStackedAlpha=false skip unused stacked alternate
+		await expect(
+			validateWebNvaArchiveIntegrity(badMagicArchive),
+		).resolves.toBeUndefined();
 		await expect(
 			validateWebNvaArchiveIntegrity(badMagicArchive, { useStackedAlpha: false }),
 		).resolves.toBeUndefined();
@@ -2070,38 +2073,46 @@ describe("web-nva-archive (R17 uploaded NVA bundles)", () => {
 			});
 
 		try {
-			// 2. Valid stacked MP4 is probed FIRST with 720x2560 dims and passes even with base sha256/frames
+			// 2a. Default WebM-first preflight on non-Apple UA probes WebM first and skips .stacked.mp4
 			const goodArchive = makeStackedArchive();
 			probeOrder.length = 0;
 			await expect(preflightWebNvaArchive(goodArchive)).resolves.toBeUndefined();
+			expect(probeOrder[0]).toBe("video/webm");
+			expect(probeOrder).not.toContain("video/mp4");
+
+			// 2b. With useStackedAlpha: true (Apple WebKit / ?nva_alpha=stacked), stacked MP4 is probed FIRST with 720x2560 dims and passes even with base sha256/frames
+			probeOrder.length = 0;
+			await expect(
+				preflightWebNvaArchive(goodArchive, { useStackedAlpha: true }),
+			).resolves.toBeUndefined();
 			expect(probeOrder[0]).toBe("video/mp4");
 
 			// 3. Mid-stream decode error in stacked MP4 rejects even though base WebM is healthy
 			stackedOutcome = "error";
-			await expect(preflightWebNvaArchive(goodArchive)).rejects.toThrow(
-				"nva_clip_unplayable:clips/idle.stacked.mp4",
-			);
+			await expect(
+				preflightWebNvaArchive(goodArchive, { useStackedAlpha: true }),
+			).rejects.toThrow("nva_clip_unplayable:clips/idle.stacked.mp4");
 
 			// 4. Corrupt speech_clips stacked alternate is also rejected
 			const speechArchive = makeStackedArchive({ includeSpeechClip: true });
-			await expect(preflightWebNvaArchive(speechArchive)).rejects.toThrow(
-				"nva_clip_unplayable:clips/idle.stacked.mp4",
-			);
+			await expect(
+				preflightWebNvaArchive(speechArchive, { useStackedAlpha: true }),
+			).rejects.toThrow("nva_clip_unplayable:clips/idle.stacked.mp4");
 
 			// 5. Wrong (non-stacked) height on stacked MP4 is rejected
 			stackedOutcome = "ended";
 			stackedHeight = 1280;
-			await expect(preflightWebNvaArchive(goodArchive)).rejects.toThrow(
-				"nva_clip_dimensions_mismatch:clips/idle.stacked.mp4",
-			);
+			await expect(
+				preflightWebNvaArchive(goodArchive, { useStackedAlpha: true }),
+			).rejects.toThrow("nva_clip_dimensions_mismatch:clips/idle.stacked.mp4");
 
 			// 6. Premature ended on stacked MP4 is rejected
 			stackedHeight = 2560;
 			stackedDuration = 4.0;
 			stackedCurrentTime = 1.5;
-			await expect(preflightWebNvaArchive(goodArchive)).rejects.toThrow(
-				"nva_clip_unplayable:clips/idle.stacked.mp4",
-			);
+			await expect(
+				preflightWebNvaArchive(goodArchive, { useStackedAlpha: true }),
+			).rejects.toThrow("nva_clip_unplayable:clips/idle.stacked.mp4");
 
 			// 7. Short duration relative to base manifest duration_s is rejected
 			const fourSecWebm = buildSyntheticWebm({
@@ -2142,9 +2153,9 @@ describe("web-nva-archive (R17 uploaded NVA bundles)", () => {
 			);
 			stackedCurrentTime = 2.0;
 			stackedDuration = 2.0;
-			await expect(preflightWebNvaArchive(durArchive)).rejects.toThrow(
-				"nva_clip_duration_mismatch:clips/idle.stacked.mp4",
-			);
+			await expect(
+				preflightWebNvaArchive(durArchive, { useStackedAlpha: true }),
+			).rejects.toThrow("nva_clip_duration_mismatch:clips/idle.stacked.mp4");
 
 			// 8. WebM-only browser skips stacked MP4 in BOTH asset selection and preflight
 			canPlayMp4 = "";
@@ -2155,7 +2166,9 @@ describe("web-nva-archive (R17 uploaded NVA bundles)", () => {
 			).resolves.toBe(
 				"opfs://naia-adk/naia-settings/nva-files/stacked.nva/clips/idle.webm",
 			);
-			await expect(preflightWebNvaArchive(badMagicArchive)).resolves.toBeUndefined();
+			await expect(
+				preflightWebNvaArchive(badMagicArchive, { useStackedAlpha: true }),
+			).resolves.toBeUndefined();
 			expect(probeOrder).not.toContain("video/mp4");
 		} finally {
 			srcSpy.mockRestore();
@@ -2304,9 +2317,9 @@ describe("web-nva-archive (R17 uploaded NVA bundles)", () => {
 		try {
 			// 1. Shared .stacked.mp4 alternate that is only 144x192 MUST be rejected
 			const badShared = makeSharedArchive({});
-			await expect(preflightWebNvaArchive(badShared)).rejects.toThrow(
-				"nva_clip_dimensions_mismatch:clips/idle.stacked.mp4",
-			);
+			await expect(
+				preflightWebNvaArchive(badShared, { useStackedAlpha: true }),
+			).rejects.toThrow("nva_clip_dimensions_mismatch:clips/idle.stacked.mp4");
 
 			// 2. Shared .stacked.mp4 that IS genuinely 144x384 passes (and checks wave sha256)
 			heightByContent = new Map([
@@ -2315,31 +2328,36 @@ describe("web-nva-archive (R17 uploaded NVA bundles)", () => {
 			]);
 			const goodShared = makeSharedArchive({ waveSha256: sha256(validMp4) });
 			probeLog.length = 0;
-			await expect(preflightWebNvaArchive(goodShared)).resolves.toBeUndefined();
+			await expect(
+				preflightWebNvaArchive(goodShared, { useStackedAlpha: true }),
+			).resolves.toBeUndefined();
 			expect(probeLog[0]).toEqual({ height: 384 });
 			const badWaveHash = makeSharedArchive({ waveSha256: "0".repeat(64) });
-			await expect(preflightWebNvaArchive(badWaveHash)).rejects.toThrow(
-				"nva_clip_hash_mismatch:clips/idle.stacked.mp4",
-			);
+			await expect(
+				preflightWebNvaArchive(badWaveHash, { useStackedAlpha: true }),
+			).rejects.toThrow("nva_clip_hash_mismatch:clips/idle.stacked.mp4");
 
 			// 3. Non-.stacked.mp4 alias referenced as BOTH stacked alternate and base clip fails closed
 			const aliasShared = makeSharedArchive({ altPath: "clips/alias.mp4" });
-			await expect(preflightWebNvaArchive(aliasShared)).rejects.toThrow(
-				"nva_clip_dimensions_mismatch:clips/alias.mp4",
-			);
+			await expect(
+				preflightWebNvaArchive(aliasShared, { useStackedAlpha: true }),
+			).rejects.toThrow("nva_clip_dimensions_mismatch:clips/alias.mp4");
 
 			// 4. Self-mapped stacked_alpha entry fails closed on non-stacked height
 			const selfMapped = makeSharedArchive({ selfMap: true });
-			await expect(preflightWebNvaArchive(selfMapped)).rejects.toThrow(
-				"nva_clip_dimensions_mismatch:clips/idle.mp4",
-			);
+			await expect(
+				preflightWebNvaArchive(selfMapped, { useStackedAlpha: true }),
+			).rejects.toThrow("nva_clip_dimensions_mismatch:clips/idle.mp4");
 
-			// 5. Healthy base MP4 fallback still passes when useStackedAlpha=false
+			// 5. Healthy base MP4 fallback still passes when useStackedAlpha=false (and by default on WebM-first UA)
 			heightByContent = new Map([
 				[baseMp4, 192],
 				[validMp4, 192],
 			]);
 			const aliasHealthyBase = makeSharedArchive({ altPath: "clips/alias.mp4" });
+			await expect(
+				preflightWebNvaArchive(aliasHealthyBase),
+			).resolves.toBeUndefined();
 			await expect(
 				preflightWebNvaArchive(aliasHealthyBase, { useStackedAlpha: false }),
 			).resolves.toBeUndefined();

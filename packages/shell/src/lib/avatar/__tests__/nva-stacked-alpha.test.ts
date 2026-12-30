@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
+import type { NvaManifest } from "../../nva";
 import {
+	isAppleWebKitEngine,
+	isManifestWebmOnlyWithoutStackedAlpha,
 	isStackedAlphaClipUrl,
 	shouldUseStackedAlpha,
 } from "../nva-stacked-alpha";
@@ -8,6 +11,8 @@ import { NvaStackedAlphaGL } from "../nva-stacked-alpha-gl";
 
 const MAC_SAFARI_UA =
 	"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15";
+const MACOS_WKWEBVIEW_UA =
+	"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)";
 const IPHONE_CRIOS_UA =
 	"Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/126.0.6478.108 Mobile/15E148 Safari/604.1";
 const IPHONE_FXIOS_UA =
@@ -18,16 +23,42 @@ const LINUX_WEBKIT_UA =
 	"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 const DESKTOP_CHROME_UA =
 	"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+const MACOS_CHROME_UA =
+	"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 const DESKTOP_EDGE_UA =
 	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 Edg/126.0.0.0";
 const ANDROID_CHROME_UA =
 	"Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.6478.122 Mobile Safari/537.36";
+const JSDOM_UA = "Mozilla/5.0 (linux) AppleWebKit/537.36 (KHTML, like Gecko) jsdom/24.0.0";
+
+describe("isAppleWebKitEngine", () => {
+	it("returns true for macOS Safari/WKWebView and all iOS/iPadOS browsers", () => {
+		expect(isAppleWebKitEngine(MAC_SAFARI_UA)).toBe(true);
+		expect(isAppleWebKitEngine(MACOS_WKWEBVIEW_UA)).toBe(true);
+		expect(isAppleWebKitEngine(IPHONE_CRIOS_UA)).toBe(true);
+		expect(isAppleWebKitEngine(IPHONE_FXIOS_UA)).toBe(true);
+		expect(isAppleWebKitEngine(IPHONE_EDGIOS_UA)).toBe(true);
+	});
+
+	it("returns false for Chrome, Edge, Android Chrome, Linux WebKitGTK, jsdom, and empty UA", () => {
+		expect(isAppleWebKitEngine(DESKTOP_CHROME_UA)).toBe(false);
+		expect(isAppleWebKitEngine(MACOS_CHROME_UA)).toBe(false);
+		expect(isAppleWebKitEngine(DESKTOP_EDGE_UA)).toBe(false);
+		expect(isAppleWebKitEngine(ANDROID_CHROME_UA)).toBe(false);
+		expect(isAppleWebKitEngine(LINUX_WEBKIT_UA)).toBe(false);
+		expect(isAppleWebKitEngine(JSDOM_UA)).toBe(false);
+		expect(isAppleWebKitEngine("")).toBe(false);
+	});
+});
 
 describe("shouldUseStackedAlpha", () => {
-	it("returns true for Mac Safari, iOS browsers (CriOS/FxiOS/EdgiOS), and Linux WebKit", () => {
+	it("returns true for Mac Safari, macOS WKWebView, and iOS browsers (CriOS/FxiOS/EdgiOS)", () => {
 		expect(shouldUseStackedAlpha({ search: "", userAgent: MAC_SAFARI_UA })).toBe(
 			true,
 		);
+		expect(
+			shouldUseStackedAlpha({ search: "", userAgent: MACOS_WKWEBVIEW_UA }),
+		).toBe(true);
 		expect(
 			shouldUseStackedAlpha({ search: "", userAgent: IPHONE_CRIOS_UA }),
 		).toBe(true);
@@ -37,21 +68,28 @@ describe("shouldUseStackedAlpha", () => {
 		expect(
 			shouldUseStackedAlpha({ search: "", userAgent: IPHONE_EDGIOS_UA }),
 		).toBe(true);
-		expect(
-			shouldUseStackedAlpha({ search: "", userAgent: LINUX_WEBKIT_UA }),
-		).toBe(true);
 	});
 
-	it("prefers baked stacked clips on desktop Chrome, Edge, and Android Chrome", () => {
+	it("defaults to WebM-first (false) on Desktop Chrome, Edge, Android Chrome, Linux WebKitGTK, jsdom, and empty UA", () => {
 		expect(
 			shouldUseStackedAlpha({ search: "", userAgent: DESKTOP_CHROME_UA }),
-		).toBe(true);
+		).toBe(false);
+		expect(
+			shouldUseStackedAlpha({ search: "", userAgent: MACOS_CHROME_UA }),
+		).toBe(false);
 		expect(
 			shouldUseStackedAlpha({ search: "", userAgent: DESKTOP_EDGE_UA }),
-		).toBe(true);
+		).toBe(false);
 		expect(
 			shouldUseStackedAlpha({ search: "", userAgent: ANDROID_CHROME_UA }),
-		).toBe(true);
+		).toBe(false);
+		expect(
+			shouldUseStackedAlpha({ search: "", userAgent: LINUX_WEBKIT_UA }),
+		).toBe(false);
+		expect(shouldUseStackedAlpha({ search: "", userAgent: JSDOM_UA })).toBe(
+			false,
+		);
+		expect(shouldUseStackedAlpha({ search: "", userAgent: "" })).toBe(false);
 	});
 
 	it("allows ?nva_alpha=webm and ?nva_alpha=stacked query overrides with highest priority", () => {
@@ -67,6 +105,64 @@ describe("shouldUseStackedAlpha", () => {
 				userAgent: DESKTOP_CHROME_UA,
 			}),
 		).toBe(true);
+	});
+});
+
+describe("isManifestWebmOnlyWithoutStackedAlpha", () => {
+	const baseManifest: NvaManifest = {
+		nva_version: "0.2",
+		canvas: { width: 720, height: 1280 },
+		animations: {
+			idle: { clip: "clips/idle.webm", loop: true, can_talk: false },
+			talking: { clip: "clips/talking-ko.webm", loop: true, can_talk: true },
+		},
+	};
+
+	it("returns true when animations have .webm clips and none has a stacked_alpha mapping", () => {
+		expect(isManifestWebmOnlyWithoutStackedAlpha(baseManifest)).toBe(true);
+	});
+
+	it("returns false when manifest is null/undefined, has no .webm clips, or has stacked_alpha mappings", () => {
+		expect(isManifestWebmOnlyWithoutStackedAlpha(null)).toBe(false);
+		expect(isManifestWebmOnlyWithoutStackedAlpha(undefined)).toBe(false);
+		expect(
+			isManifestWebmOnlyWithoutStackedAlpha({
+				...baseManifest,
+				animations: {},
+			}),
+		).toBe(false);
+		expect(
+			isManifestWebmOnlyWithoutStackedAlpha({
+				...baseManifest,
+				animations: {
+					idle: { clip: "clips/idle.mp4", loop: true, can_talk: false },
+				},
+			}),
+		).toBe(false);
+		expect(
+			isManifestWebmOnlyWithoutStackedAlpha({
+				...baseManifest,
+				stacked_alpha: {
+					layout: "color-top-alpha-bottom",
+					clips: {
+						"clips/idle.webm": "clips/idle.stacked.mp4",
+					},
+				},
+			}),
+		).toBe(false);
+		expect(
+			isManifestWebmOnlyWithoutStackedAlpha({
+				...baseManifest,
+				animations: {
+					idle: {
+						clip: "clips/idle.webm",
+						loop: true,
+						can_talk: false,
+						stacked_alpha: { clip: "clips/idle.stacked.mp4" },
+					} as NvaManifest["animations"][string],
+				},
+			}),
+		).toBe(false);
 	});
 });
 

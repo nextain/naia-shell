@@ -47,7 +47,33 @@ function defaultUserAgent(): string {
 	return "";
 }
 
-/** Prefer studio-baked color/alpha on every browser and desktop webview; keep the explicit `?nva_alpha=webm` override. */
+/**
+ * True only for Apple WebKit engines that lack VP9+Alpha WebM support:
+ * - All iOS/iPadOS browsers (`iPhone`, `iPad`, `iPod` — Safari, CriOS, FxiOS, EdgiOS, WKWebView)
+ * - macOS AppleWebKit without Chromium/Gecko (Safari, macOS WKWebView)
+ *
+ * Returns `false` for Desktop Chrome, Desktop Edge, Android Chrome,
+ * Windows WebView2, Linux WebKitGTK, `jsdom`, and empty UA.
+ */
+export function isAppleWebKitEngine(userAgent?: string): boolean {
+	const ua = userAgent ?? defaultUserAgent();
+	if (!ua) return false;
+	if (/jsdom/i.test(ua)) return false;
+	if (/(iPhone|iPad|iPod)/i.test(ua)) return true;
+	const isMacOs = /(Macintosh|Mac OS X)/i.test(ua);
+	const isAppleWebKit = /AppleWebKit\//i.test(ua);
+	const isChromiumOrGecko =
+		/(Chrome\/|Chromium\/|Edg\/|OPR\/|Firefox\/)/i.test(ua);
+	return isMacOs && isAppleWebKit && !isChromiumOrGecko;
+}
+
+/**
+ * WebM-first playback engine routing:
+ * - `?nva_alpha=webm` -> `false` (highest priority)
+ * - `?nva_alpha=stacked` -> `true` (highest priority)
+ * - Otherwise `true` only on Apple WebKit engines (Safari / iOS / macOS WKWebView);
+ *   `false` on Chrome, Edge, Android Chrome, Windows WebView2, Linux WebKitGTK.
+ */
 export function shouldUseStackedAlpha(
 	input: ShouldUseStackedAlphaInput = {},
 ): boolean {
@@ -59,7 +85,37 @@ export function shouldUseStackedAlpha(
 	const alphaParam = params.get("nva_alpha")?.trim().toLowerCase();
 	if (alphaParam === "webm") return false;
 	if (alphaParam === "stacked") return true;
-	return true;
+	return isAppleWebKitEngine(input.userAgent);
+}
+
+/**
+ * True iff `manifest?.animations` has at least one `.webm` animation clip and
+ * none of those `.webm` clips has a `stacked_alpha` mapping (either via
+ * `manifest.stacked_alpha.clips` or an inline `animation.stacked_alpha?.clip`).
+ */
+export function isManifestWebmOnlyWithoutStackedAlpha(
+	manifest: NvaManifest | null | undefined,
+): boolean {
+	const animations = manifest?.animations;
+	if (!animations || typeof animations !== "object") return false;
+	let hasWebmClip = false;
+	for (const animation of Object.values(animations)) {
+		const clip = animation?.clip;
+		if (typeof clip !== "string" || !/\.webm(?:[?#].*)?$/i.test(clip)) {
+			continue;
+		}
+		hasWebmClip = true;
+		const inlineStacked = (
+			animation as { stacked_alpha?: { clip?: unknown } }
+		).stacked_alpha?.clip;
+		if (
+			(typeof inlineStacked === "string" && inlineStacked.trim().length > 0) ||
+			Boolean(resolveNvaStackedClip(manifest, clip))
+		) {
+			return false;
+		}
+	}
+	return hasWebmClip;
 }
 
 /**

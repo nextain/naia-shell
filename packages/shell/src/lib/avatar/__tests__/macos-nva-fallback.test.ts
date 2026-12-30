@@ -123,29 +123,74 @@ describe("macOS WKWebView NVA detection and stacked-alpha routing", () => {
 		]);
 
 		const mapped = sampleManifest(true);
-		const desktopMapped = resolveNvaClipCandidates(mapped, "clips/idle.webm", {
-			preferStackedAlpha: shouldUseStackedAlpha({ search: "" }),
-			webmUnsupported: false,
+		const safariMapped = resolveNvaClipCandidates(mapped, "clips/idle.webm", {
+			preferStackedAlpha: shouldUseStackedAlpha({
+				search: "",
+				userAgent: MACOS_SAFARI_UA,
+			}),
+			webmUnsupported: true,
 		});
-		expect(desktopMapped[0]).toEqual({
+		expect(safariMapped[0]).toEqual({
 			path: "clips/idle.stacked.mp4",
 			stackedAlpha: true,
 			inferredFallback: false,
 		});
-		expect(desktopMapped[1]).toEqual({
+		expect(safariMapped[1]).toEqual({
+			path: "clips/idle.mp4",
+			stackedAlpha: false,
+			inferredFallback: true,
+		});
+		expect(safariMapped[2]).toEqual({
+			path: "clips/idle.webm",
+			stackedAlpha: false,
+			inferredFallback: false,
+		});
+
+		const chromeMapped = resolveNvaClipCandidates(mapped, "clips/idle.webm", {
+			preferStackedAlpha: shouldUseStackedAlpha({
+				search: "",
+				userAgent: MACOS_CHROME_UA,
+			}),
+			webmUnsupported: false,
+		});
+		expect(chromeMapped[0]).toEqual({
+			path: "clips/idle.webm",
+			stackedAlpha: false,
+			inferredFallback: false,
+		});
+
+		const forcedStacked = resolveNvaClipCandidates(mapped, "clips/idle.webm", {
+			preferStackedAlpha: shouldUseStackedAlpha({
+				search: "?nva_alpha=stacked",
+				userAgent: MACOS_CHROME_UA,
+			}),
+			webmUnsupported: false,
+		});
+		expect(forcedStacked[0]).toEqual({
+			path: "clips/idle.stacked.mp4",
+			stackedAlpha: true,
+			inferredFallback: false,
+		});
+		expect(forcedStacked[1]).toEqual({
 			path: "clips/idle.webm",
 			stackedAlpha: false,
 			inferredFallback: false,
 		});
 
 		const forcedWebm = resolveNvaClipCandidates(mapped, "clips/idle.webm", {
-			preferStackedAlpha: shouldUseStackedAlpha({ search: "?nva_alpha=webm" }),
+			preferStackedAlpha: shouldUseStackedAlpha({
+				search: "?nva_alpha=webm",
+				userAgent: MACOS_SAFARI_UA,
+			}),
 			webmUnsupported: false,
 		});
 		expect(forcedWebm[0]?.path).toBe("clips/idle.webm");
 	});
 
 	it("composites blob: stacked_alpha clips at half height via StackedAlphaCompositor", async () => {
+		vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+			MACOS_INTEL_WKWEBVIEW_UA,
+		);
 		const manifest = sampleManifest(true);
 		const compositeCanvas = document.createElement("canvas");
 		compositeCanvas.width = 720;
