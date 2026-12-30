@@ -1355,4 +1355,103 @@ describe("LocalBridgeSettingsSection Managed Local LLM & Zero-Friction UX", () =
 			confirmSpy.mockRestore();
 		}
 	});
+
+	it("R12 B7: delayed startManagedLocalLlm ready response after unpair does not reactivate bridge or overwrite model", async () => {
+		let resolveStart!: (res: Response) => void;
+		const startGate = new Promise<Response>((resolve) => {
+			resolveStart = resolve;
+		});
+		const onBridgeActivated = vi.fn();
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url.endsWith("/v1/hardware")) {
+				return jsonRes({
+					gpus: [],
+					gpuCount: 0,
+					voiceEngine: { reachable: false, ttsReady: false, url: "" },
+				});
+			}
+			if (url.endsWith("/v1/capabilities")) {
+				return jsonRes({ capabilities: ["local_llm"] });
+			}
+			if (url.endsWith("/v1/adapters")) {
+				return jsonRes({ adapters: [{ id: "local-openai", available: true }] });
+			}
+			if (url.includes("/v1/models")) {
+				return jsonRes({ models: [] });
+			}
+			if (url.endsWith("/v1/local-llm/managed/catalog")) {
+				return jsonRes(MOCK_CATALOG);
+			}
+			if (url.endsWith("/v1/local-llm/managed/status")) {
+				return jsonRes({ phase: "idle" });
+			}
+			if (url.endsWith("/v1/local-llm/managed/start") && init?.method === "POST") {
+				return startGate;
+			}
+			if (url.endsWith("/v1/pair/revoke") && init?.method === "POST") {
+				return jsonRes({ ok: true });
+			}
+			return jsonRes({});
+		});
+
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:41999",
+			adapter: "local-openai",
+			model: "initial-model",
+			persistToken: true,
+		});
+		setLocalBridgeToken("tok_managed_b7", true, "http|http://127.0.0.1:41999");
+
+		render(
+			<LocalBridgeSettingsSection
+				viewMode="full"
+				onBridgeActivated={onBridgeActivated}
+				fetchImpl={fetchMock as unknown as typeof fetch}
+			/>,
+		);
+
+		await waitFor(() => {
+			expect(screen.getByTestId("local-bridge-managed-tier-8gb_fallback")).toBeTruthy();
+		});
+		fireEvent.click(screen.getByTestId("local-bridge-managed-tier-8gb_fallback"));
+		await waitFor(() => {
+			expect(screen.getByTestId("local-bridge-managed-start-qwen3-8b-q4")).toBeTruthy();
+		});
+
+		// Start managed model (held in-flight)
+		fireEvent.click(screen.getByTestId("local-bridge-managed-start-qwen3-8b-q4"));
+		await waitFor(() => {
+			expect(
+				fetchMock.mock.calls.some(([u]) =>
+					String(u).endsWith("/v1/local-llm/managed/start"),
+				),
+			).toBe(true);
+		});
+
+		// Unpair / revoke before start resolves
+		fireEvent.click(screen.getByTestId("local-bridge-revoke-btn"));
+		await waitFor(() => {
+			expect(screen.getByTestId("local-bridge-disconnected-pill")).toBeTruthy();
+		});
+
+		// Now resolve the stale managed start with phase="ready"
+		resolveStart(
+			jsonRes({
+				ok: true,
+				status: {
+					phase: "ready",
+					activeModelId: "qwen3-8b-q4",
+					activeAlias: "qwen3:8b",
+					endpoint: "http://127.0.0.1:41999/v1/local-llm/v1",
+				},
+			}),
+		);
+		await new Promise((r) => setTimeout(r, 40));
+
+		// Must NOT reactivate bridge or overwrite model with stale qwen3:8b
+		expect(onBridgeActivated).not.toHaveBeenCalled();
+		expect(loadLocalBridgeConfig().model).toBe("initial-model");
+		expect(screen.getByTestId("local-bridge-disconnected-pill")).toBeTruthy();
+	});
 });

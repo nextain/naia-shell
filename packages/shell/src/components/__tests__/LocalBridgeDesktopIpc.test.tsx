@@ -585,4 +585,152 @@ describe("LocalBridgeDesktopIpc & LocalBridgeSettingsSection (Phase 2d)", () => 
 		expect(getLocalBridgeTokenTargetKey()).toBe("http|http://127.0.0.1:46123");
 		expect(requestedUrls).toContain("http://127.0.0.1:46123/v1/adapters");
 	});
+
+	it("R12 B1/Neon #1: autoStartAndPairDesktopBridge rejects legacy untargeted token from a different prior target", async () => {
+		localStorage.setItem(
+			LOCAL_BRIDGE_CONFIG_KEY,
+			JSON.stringify({
+				baseUrl: "http://127.0.0.1:3940",
+				adapter: "agy",
+				persistToken: true,
+				transportMode: "relay",
+				relayUrl: "wss://api.naia.land/relay",
+				bridgeId: "br_other_pc",
+			}),
+		);
+		// Legacy untargeted token (no LOCAL_BRIDGE_TOKEN_TARGET_KEY written)
+		localStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok_legacy_relay_only");
+
+		const invokeMock = vi.fn<DesktopIpcInvoke>(async (cmd: string) => {
+			if (cmd === "naia_bridge_sidecar_start") {
+				return {
+					running: true,
+					mode: "embedded",
+					host: "127.0.0.1",
+					port: 47777,
+					pairing_code: null,
+					bridge_id: "br_local_pc",
+					error: null,
+				};
+			}
+			throw new Error(`unexpected command: ${cmd}`);
+		});
+
+		const result = await autoStartAndPairDesktopBridge({
+			invokeFn: invokeMock,
+		});
+		expect(result.ok).toBe(false);
+		expect(loadLocalBridgeConfig().transportMode).toBe("relay");
+	});
+
+	it("R12 B6: desktop loopback pairing persists across Settings unmount + remount even when desktop config initially held relay mode", async () => {
+		await setLocale("en");
+		localStorage.setItem("naia-adk-path", "/tmp/test-adk-b6");
+		localStorage.setItem(
+			LOCAL_BRIDGE_CONFIG_KEY,
+			JSON.stringify({
+				baseUrl: "http://127.0.0.1:3940",
+				adapter: "agy",
+				persistToken: true,
+				transportMode: "relay",
+				relayUrl: "wss://api.naia.land/relay",
+				bridgeId: "br_relay_prev",
+			}),
+		);
+
+		let storedDesktopConfig = {
+			base_url: "http://127.0.0.1:3940",
+			transport_mode: "relay",
+			relay_url: "wss://api.naia.land/relay",
+			bridge_id: "br_relay_prev",
+			workspace_allow: [] as string[],
+			allow_exec: false,
+			allow_browser: false,
+		};
+
+		const invokeMock = vi.fn<DesktopIpcInvoke>(async (cmd: string, args?: Record<string, unknown>) => {
+			if (cmd === "naia_bridge_get_config") {
+				return storedDesktopConfig;
+			}
+			if (cmd === "naia_bridge_set_config") {
+				const next = args?.config as typeof storedDesktopConfig | undefined;
+				if (next) storedDesktopConfig = next;
+				return true;
+			}
+			if (cmd === "naia_bridge_sidecar_status") {
+				return {
+					running: false,
+					mode: "stopped",
+					host: null,
+					port: null,
+					pairing_code: null,
+					error: null,
+				};
+			}
+			if (cmd === "naia_bridge_sidecar_start") {
+				return {
+					running: true,
+					mode: "embedded",
+					host: "127.0.0.1",
+					port: 46888,
+					pairing_code: "334455",
+					bridge_id: "br_embedded_b6_remount",
+					error: null,
+				};
+			}
+			throw new Error(`unexpected command: ${cmd}`);
+		});
+
+		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url.endsWith("/v1/pair/exchange")) {
+				return jsonResponse({
+					token: "tok_embedded_b6_remount",
+					tokenId: "tid_b6_r",
+					expiresAt: Date.now() + 86_400_000,
+				});
+			}
+			if (url.endsWith("/v1/adapters")) {
+				return jsonResponse({ adapters: [{ id: "agy", available: true }] });
+			}
+			return jsonResponse({ ok: true });
+		});
+
+		const { unmount } = render(
+			<LocalBridgeSettingsSection
+				desktopIpc={{ invokeFn: invokeMock }}
+				fetchImpl={fetchMock as unknown as typeof fetch}
+			/>,
+		);
+
+		fireEvent.click(screen.getByTestId("local-bridge-desktop-start-btn"));
+
+		await waitFor(() => {
+			expect(screen.getByTestId("local-bridge-connected-pill")).toBeTruthy();
+		});
+		expect(storedDesktopConfig.transport_mode).toBe("http");
+		expect(storedDesktopConfig.base_url).toBe("http://127.0.0.1:46888");
+
+		// Even if desktop config on disk still returned stale relay mode on remount,
+		// active authenticated HTTP loopback target must be preserved.
+		storedDesktopConfig = {
+			...storedDesktopConfig,
+			transport_mode: "relay",
+			relay_url: "wss://stale-relay.example/r",
+		};
+		unmount();
+
+		render(
+			<LocalBridgeSettingsSection
+				desktopIpc={{ invokeFn: invokeMock }}
+				fetchImpl={fetchMock as unknown as typeof fetch}
+			/>,
+		);
+
+		await waitFor(() => {
+			expect(screen.getByTestId("local-bridge-connected-pill")).toBeTruthy();
+		});
+		expect(loadLocalBridgeConfig().transportMode).toBe("http");
+		expect(loadLocalBridgeConfig().baseUrl).toBe("http://127.0.0.1:46888");
+	});
 });

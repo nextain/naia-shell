@@ -262,4 +262,94 @@ describe("reconnectPersistedLocalBridgeOnBoot", () => {
 		expect(emitted[0]?.payload.code).toBe("local_bridge_unpaired");
 		expect(fetchMock).not.toHaveBeenCalled();
 	});
+
+	it("R12 B3: delayed boot-reconnect 401 and delayed adapter fallback do not clear or overwrite a newer session", async () => {
+		const cfgA = {
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy" as const,
+			model: "model-a",
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+		const cfgB = {
+			baseUrl: "http://127.0.0.1:4999",
+			adapter: "codex" as const,
+			model: "model-b",
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+
+		// 1. Delayed 401 on /v1/fs/list after user re-paired with Bridge B
+		saveLocalBridgeConfig(cfgA);
+		setLocalBridgeToken("tok_stale_a", true, getLocalBridgeTargetKey(cfgA));
+		let resolveList!: (res: Response) => void;
+		const listGate = new Promise<Response>((resolve) => {
+			resolveList = resolve;
+		});
+		const fetch401 = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url.endsWith("/health")) {
+				return jsonResponse({ ok: true, version: "0.1.3" });
+			}
+			return listGate;
+		});
+
+		const reconnectPromise = reconnect({ fetchImpl: fetch401 as typeof fetch });
+		await vi.waitFor(() => {
+			expect(fetch401).toHaveBeenCalledTimes(2);
+		});
+
+		// User pairs with Bridge B while Bridge A's boot probe is still in flight
+		saveLocalBridgeConfig(cfgB);
+		setLocalBridgeToken("tok_fresh_b", true, getLocalBridgeTargetKey(cfgB));
+
+		resolveList(jsonResponse({ error: "unauthorized" }, 401));
+		expect(await reconnectPromise).toBe(false);
+		// Bridge B's fresh token must NOT be cleared by Bridge A's delayed 401
+		expect(getLocalBridgeToken(getLocalBridgeTargetKey(cfgB))).toBe("tok_fresh_b");
+
+		// 2. Delayed fire-and-forget /v1/adapters fallback after user switched to Bridge C
+		resetLocalBridgeReconnectForTests();
+		setLocalBridgeWebFs(null);
+		setLocalBridgeAgent(null);
+		let resolveAdapters!: (res: Response) => void;
+		const adaptersGate = new Promise<Response>((resolve) => {
+			resolveAdapters = resolve;
+		});
+		const fetchAdapters = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url.endsWith("/health")) return jsonResponse({ ok: true, version: "0.1.3" });
+			if (url.endsWith("/v1/adapters")) return adaptersGate;
+			return jsonResponse({ ok: true, entries: [], items: [] });
+		});
+
+		expect(await reconnect({ fetchImpl: fetchAdapters as typeof fetch })).toBe(true);
+		await vi.waitFor(() => {
+			expect(fetchAdapters).toHaveBeenCalledTimes(3);
+		});
+
+		// User switches to Bridge C before Bridge B's /v1/adapters returns
+		const cfgC = {
+			baseUrl: "http://127.0.0.1:5111",
+			adapter: "agy" as const,
+			model: "model-c",
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+		saveLocalBridgeConfig(cfgC);
+		setLocalBridgeToken("tok_fresh_c", true, getLocalBridgeTargetKey(cfgC));
+
+		resolveAdapters(
+			jsonResponse({
+				adapters: [
+					{ id: "codex", available: false },
+					{ id: "claude", available: true },
+				],
+			}),
+		);
+		await new Promise((r) => setTimeout(r, 25));
+		expect(loadLocalBridgeConfig().baseUrl).toBe(cfgC.baseUrl);
+		expect(loadLocalBridgeConfig().adapter).toBe("agy");
+		expect(loadLocalBridgeConfig().model).toBe("model-c");
+	});
 });

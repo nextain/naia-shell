@@ -183,7 +183,7 @@ export interface ConsoleDeps extends InteractiveIo {
  onRelayConfigChange?: (config: BridgeConfigV1) => Promise<void> | void;
  onRebindListener?: (config: BridgeConfigV1) => Promise<void> | void;
  relayClient?: Pick<RelayBridgeClientHandle, "reconnectNow" | "getState" | "bridgeId" | "updatePairingCode">;
- pairingStore: { generateCode: () => { code: string; expiresAt: number } }; pairingCode: string; connectUrl: string;
+ pairingStore: { generateCode: () => { code: string; expiresAt: number } }; pairingCode: string; connectUrl: string; buildConnectUrl?: (pairingCode: string) => string;
  activeTurns?: () => number; leaseMode?: () => string; uptime?: () => number;
  onQuit: () => Promise<void> | void; saveConfig?: typeof saveBridgeConfig;
  probeVoice?: typeof probeLocalVoiceEngine; detectGpus?: typeof detectLocalGpus; discoverProviders?: typeof discoverLocalLlmProviders;
@@ -195,7 +195,7 @@ export function startLiveConsole(deps: ConsoleDeps): LiveConsoleHandle {
  const stdin = deps.stdin ?? process.stdin; const output = deps.stdout ?? process.stdout; const env = deps.env ?? process.env;
  const raw = Boolean(stdin.isTTY && typeof stdin.setRawMode === "function" && env.TERM !== "dumb");
  let rl = raw ? null : createInterface({ input: stdin, output, terminal: false });
- let config = { ...deps.config }; let pairingCode = deps.pairingCode; let disposed = false; let asking = false; let queue = Promise.resolve(); let activePull: AbortController | null = null;
+ let config = { ...deps.config }; let pairingCode = deps.pairingCode; let connectUrl = deps.connectUrl; let disposed = false; let asking = false; let queue = Promise.resolve(); let activePull: AbortController | null = null;
  let finish!: () => void; const done = new Promise<void>((resolve) => { finish = resolve; });
  const dispose = () => { if (disposed) return; disposed = true; activePull?.abort(); stdin.removeListener("keypress", keypress); rl?.removeListener("line", line); if (stdin.isTTY && typeof stdin.setRawMode === "function") stdin.setRawMode(false); stdin.pause?.(); rl?.close(); rl = null; finish(); };
  const withPausedRawMode = async <T>(fn: () => Promise<T>): Promise<T> => {
@@ -285,7 +285,7 @@ export function startLiveConsole(deps: ConsoleDeps): LiveConsoleHandle {
     const next = { ...config, voiceEnabled: !config.voiceEnabled, updatedAt: new Date().toISOString() }; await apply(next);
     const voice = await (deps.probeVoice ?? probeLocalVoiceEngine)({ voiceBaseUrl: next.localVoiceBaseUrl, allowLanVoice: next.allowLanVoice }); output.write(`Voice: ${next.voiceEnabled ? (voice.ttsReady ? "ready" : "down") : "off"}\n`); await save(); break;
    }
-   case "p": output.write(`Connect: ${deps.connectUrl}\nPairing code: ${pairingCode}\n`); if ((await ask("[n] New pairing code, Enter to return: ")).trim().toLowerCase() === "n") { pairingCode = deps.pairingStore.generateCode().code; deps.relayClient?.updatePairingCode(pairingCode); output.write(`Pairing code: ${pairingCode}\n`); } break;
+   case "p": output.write(`Connect: ${connectUrl}\nPairing code: ${pairingCode}\n`); if ((await ask("[n] New pairing code, Enter to return: ")).trim().toLowerCase() === "n") { pairingCode = deps.pairingStore.generateCode().code; deps.relayClient?.updatePairingCode(pairingCode); connectUrl = deps.buildConnectUrl ? deps.buildConnectUrl(pairingCode) : connectUrl.replace(/([?&#]code=)[^&#]*/i, `$1${encodeURIComponent(pairingCode)}`); output.write(`Connect: ${connectUrl}\nPairing code: ${pairingCode}\n`); } break;
    case "h": output.write(`Keys: s status, m model, c config, r relay, v voice, p pairing, h help, q quit. Config: ${deps.configPath}; state: ${deps.stateDir}. Model and voice hot reload; host/port rebind; stateDir, adaptersConfig and --dev require restart.\n`); break;
    case "q": try { await deps.onQuit(); } finally { dispose(); } break;
   }

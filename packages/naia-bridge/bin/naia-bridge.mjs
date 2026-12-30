@@ -600,20 +600,22 @@ async function main() {
 		}
 	}
 
-	const connectUrl = buildBridgeConnectUrl(
-		relayClient
-			? {
-					appUrl: opts.appUrl,
-					relayUrl: opts.relayUrl,
-					bridgeId: relayClient ? relayClient.bridgeId : opts.bridgeId,
-					pairingCode: handle.pairingCode,
-				}
-			: {
-					appUrl: opts.appUrl,
-					baseUrl,
-					pairingCode: handle.pairingCode,
-				},
-	);
+	const buildCurrentConnectUrl = (code) =>
+		buildBridgeConnectUrl(
+			relayClient
+				? {
+						appUrl: opts.appUrl,
+						relayUrl: opts.relayUrl,
+						bridgeId: relayClient.bridgeId,
+						pairingCode: code,
+					}
+				: {
+						appUrl: opts.appUrl,
+						baseUrl,
+						pairingCode: code,
+					},
+		);
+	const connectUrl = buildCurrentConnectUrl(handle.pairingCode);
 
 	if (opts.printReadyJson) {
 		process.stdout.write(
@@ -691,7 +693,7 @@ async function main() {
 	});
 	process.on("SIGTERM", () => void shutdown());
 	if (mode !== "non_interactive") {
-		consoleHandle = startLiveConsole({ config: effective, configPath: targetConfigPath, stateDir: opts.stateDir, baseUrl, version: BRIDGE_VERSION, updateRuntimeConfig: handle.updateRuntimeConfig, relayClient: relayClient ?? undefined, pairingStore: handle.pairingStore, pairingCode: handle.pairingCode, connectUrl, activeTurns: () => handle.executionManager.activeCount(), onQuit: shutdown, saveConfig: saveBridgeConfig });
+		consoleHandle = startLiveConsole({ config: effective, configPath: targetConfigPath, stateDir: opts.stateDir, baseUrl, version: BRIDGE_VERSION, updateRuntimeConfig: handle.updateRuntimeConfig, relayClient: relayClient ?? undefined, pairingStore: handle.pairingStore, pairingCode: handle.pairingCode, connectUrl, buildConnectUrl: buildCurrentConnectUrl, activeTurns: () => handle.executionManager.activeCount(), onQuit: shutdown, saveConfig: saveBridgeConfig });
 	}
 
 	// [M8] In sidecar mode (or piped stdin), exit cleanly when stdin reaches EOF

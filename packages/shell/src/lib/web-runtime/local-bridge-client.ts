@@ -697,6 +697,12 @@ export const LOCAL_BRIDGE_CONFIG_KEY = "naia-local-bridge-config";
 export const LOCAL_BRIDGE_TOKEN_KEY = "naia-local-bridge-token";
 export const LOCAL_BRIDGE_TOKEN_TARGET_KEY = "naia-local-bridge-token-target";
 
+let localBridgeTokenGeneration = 0;
+
+export function getLocalBridgeTokenGeneration(): number {
+	return localBridgeTokenGeneration;
+}
+
 const tokenClearedListeners = new Set<() => void>();
 const tokenSetListeners = new Set<() => void>();
 
@@ -851,6 +857,33 @@ export function saveLocalBridgeConfig(config: LocalBridgeConfig): void {
 	};
 	try {
 		if (typeof localStorage !== "undefined") {
+			if (hasSavedLocalBridgeConfig()) {
+				const prevTargetKey = getLocalBridgeTargetKey(loadLocalBridgeConfig());
+				const nextTargetKey = getLocalBridgeTargetKey(sanitized);
+				if (prevTargetKey !== nextTargetKey) {
+					const entry = readStoredLocalBridgeTokenEntry();
+					if (entry !== null && entry.targetKey === null) {
+						try {
+							if (
+								entry.storage === "session" &&
+								typeof sessionStorage !== "undefined"
+							) {
+								sessionStorage.setItem(
+									LOCAL_BRIDGE_TOKEN_TARGET_KEY,
+									prevTargetKey,
+								);
+							} else if (entry.storage === "local") {
+								localStorage.setItem(
+									LOCAL_BRIDGE_TOKEN_TARGET_KEY,
+									prevTargetKey,
+								);
+							}
+						} catch {
+							// ignore storage errors while scoping legacy token
+						}
+					}
+				}
+			}
 			localStorage.setItem(LOCAL_BRIDGE_CONFIG_KEY, JSON.stringify(sanitized));
 		}
 	} catch {
@@ -861,6 +894,7 @@ export function saveLocalBridgeConfig(config: LocalBridgeConfig): void {
 function readStoredLocalBridgeTokenEntry(): {
 	token: string;
 	targetKey: string | null;
+	storage: "session" | "local";
 } | null {
 	try {
 		if (typeof sessionStorage !== "undefined") {
@@ -868,7 +902,11 @@ function readStoredLocalBridgeTokenEntry(): {
 			if (sessionTok && sessionTok.trim().length > 0) {
 				const sessionTarget =
 					sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)?.trim() || null;
-				return { token: sessionTok.trim(), targetKey: sessionTarget };
+				return {
+					token: sessionTok.trim(),
+					targetKey: sessionTarget,
+					storage: "session",
+				};
 			}
 		}
 	} catch {
@@ -880,7 +918,11 @@ function readStoredLocalBridgeTokenEntry(): {
 			if (persistedTok && persistedTok.trim().length > 0) {
 				const persistedTarget =
 					localStorage.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)?.trim() || null;
-				return { token: persistedTok.trim(), targetKey: persistedTarget };
+				return {
+					token: persistedTok.trim(),
+					targetKey: persistedTarget,
+					storage: "local",
+				};
 			}
 		}
 	} catch {
@@ -963,6 +1005,7 @@ export function setLocalBridgeToken(
 	persistToken = true,
 	targetKey?: string,
 ): void {
+	localBridgeTokenGeneration += 1;
 	try {
 		if (typeof sessionStorage !== "undefined") {
 			sessionStorage.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
@@ -1277,6 +1320,7 @@ export function subscribeLocalBridgeHealth(
 }
 
 export function clearLocalBridgeToken(): void {
+	localBridgeTokenGeneration += 1;
 	resetLocalBridgeRelayTransport();
 	setLastLocalBridgeHealth(null);
 	try {
@@ -1302,6 +1346,38 @@ export function clearLocalBridgeToken(): void {
 			// ignore listener errors
 		}
 	}
+}
+
+export function clearLocalBridgeTokenIfCurrent(expected: {
+	targetKey?: string;
+	generation?: number;
+	token?: string | null;
+}): boolean {
+	if (
+		expected.generation !== undefined &&
+		localBridgeTokenGeneration !== expected.generation
+	) {
+		return false;
+	}
+	const entry = readStoredLocalBridgeTokenEntry();
+	if (
+		expected.token !== undefined &&
+		(entry?.token ?? null) !== expected.token
+	) {
+		return false;
+	}
+	if (expected.targetKey !== undefined) {
+		if (
+			getLocalBridgeTargetKey(loadLocalBridgeConfig()) !== expected.targetKey
+		) {
+			return false;
+		}
+		if (entry?.targetKey && entry.targetKey !== expected.targetKey) {
+			return false;
+		}
+	}
+	clearLocalBridgeToken();
+	return true;
 }
 
 export function isLoopbackTargetUrl(targetUrl: string): boolean {
@@ -1771,6 +1847,9 @@ export async function revokeLocalBridge(
 					: {}),
 			}
 		: { ...loadLocalBridgeConfig(), baseUrl: root };
+	const startConfigTargetKey = getLocalBridgeTargetKey(loadLocalBridgeConfig());
+	const startTokenGen = getLocalBridgeTokenGeneration();
+	const startStoredToken = readStoredLocalBridgeTokenEntry()?.token ?? null;
 	const activeToken =
 		token ?? getLocalBridgeToken(getLocalBridgeTargetKey(effectiveCfg));
 	const effectiveFetch = resolveBridgeFetch(fetchImpl, {
@@ -1789,7 +1868,11 @@ export async function revokeLocalBridge(
 	} catch {
 		// Always clear local token even if bridge is unreachable
 	} finally {
-		clearLocalBridgeToken();
+		clearLocalBridgeTokenIfCurrent({
+			targetKey: startConfigTargetKey,
+			generation: startTokenGen,
+			token: startStoredToken,
+		});
 	}
 }
 
@@ -1989,10 +2072,17 @@ export async function ensureAvailableLocalBridgeAdapter(opts?: {
 	webSocketFactory?: (url: string) => WebSocket;
 	/** Adapter ids that just failed at run time despite being listed available. */
 	treatAsUnavailable?: readonly string[];
+	/** Optional gate checked before committing any config mutation. */
+	shouldCommit?: () => boolean;
 }): Promise<LocalBridgeAdapterResolution | null> {
-	const cfg = loadLocalBridgeConfig();
-	if (cfg.adapter === "ssh") return null;
-	const res = await fetchLocalBridgeAdapters(opts?.baseUrl ?? cfg.baseUrl, {
+	const startCfg = loadLocalBridgeConfig();
+	if (startCfg.adapter === "ssh") return null;
+	const startTargetKey = getLocalBridgeTargetKey(
+		opts?.baseUrl ? { ...startCfg, baseUrl: opts.baseUrl } : startCfg,
+	);
+	const startTokenGen = getLocalBridgeTokenGeneration();
+	const startStoredToken = getLocalBridgeToken(startTargetKey);
+	const res = await fetchLocalBridgeAdapters(opts?.baseUrl ?? startCfg.baseUrl, {
 		token: opts?.token,
 		fetchImpl: opts?.fetchImpl,
 		signal: opts?.signal,
@@ -2006,8 +2096,17 @@ export async function ensureAvailableLocalBridgeAdapter(opts?: {
 					blocked.includes(item.id) ? { ...item, available: false } : item,
 				)
 			: res.adapters;
-	// Re-read: the user may have picked another adapter while the probe ran.
+	// Re-read: the user may have picked another adapter or switched bridge while the probe ran.
 	const latest = loadLocalBridgeConfig();
+	if (
+		opts?.signal?.aborted ||
+		(opts?.shouldCommit && !opts.shouldCommit()) ||
+		getLocalBridgeTargetKey(latest) !== startTargetKey ||
+		getLocalBridgeTokenGeneration() !== startTokenGen ||
+		getLocalBridgeToken(startTargetKey) !== startStoredToken
+	) {
+		return null;
+	}
 	const result = resolveAvailableLocalBridgeAdapter(latest.adapter, adapters, {
 		preferPriorityOrder: opts?.preferPriorityOrder,
 	});
@@ -2549,6 +2648,19 @@ export function createLocalBridgeAgent(
 		// Multi-device Master Brain Routing + Persona sync: before dispatching a turn,
 		// best-effort pull the Master Bridge's authoritative settings so remote
 		// devices never stay stuck on stale browser localStorage.
+		const startTargetKey = getLocalBridgeTargetKey(cfg);
+		const startTokenGen = getLocalBridgeTokenGeneration();
+		const startStoredToken = getLocalBridgeToken(startTargetKey);
+		const isSessionStillCurrent = (): boolean => {
+			const currentCfg = getConfig();
+			return (
+				getLocalBridgeTargetKey(currentCfg) === startTargetKey &&
+				getLocalBridgeTokenGeneration() === startTokenGen &&
+				getToken(currentCfg) === token &&
+				(startStoredToken === null ||
+					getLocalBridgeToken(startTargetKey) === startStoredToken)
+			);
+		};
 		let masterPersonaUpdated = false;
 		if (!retryAdapter && !isValidLocalBridgeAdapterId(parsed.adapter)) {
 			try {
@@ -2569,19 +2681,38 @@ export function createLocalBridgeAgent(
 						},
 					},
 				);
+				if (!isSessionStillCurrent()) {
+					emitResponse({
+						type: "error",
+						requestId,
+						code: "local_bridge_unpaired",
+						message: "Local bridge session changed; please retry",
+					});
+					return;
+				}
 				const snapContentType = snapRes.headers.get("content-type") ?? "";
 				if (snapRes.ok && snapContentType.includes("application/json")) {
 					const snapJson = (await snapRes.json().catch(() => null)) as {
 						data?: { settings?: unknown };
 					} | null;
+					if (!isSessionStillCurrent()) {
+						emitResponse({
+							type: "error",
+							requestId,
+							code: "local_bridge_unpaired",
+							message: "Local bridge session changed; please retry",
+						});
+						return;
+					}
 					const routing = extractMasterBrainRouting(snapJson?.data?.settings);
 					if (routing?.bridgeAdapter) {
 						const nextModel =
 							routing.bridgeAdapter === "local-openai"
 								? routing.bridgeLocalOpenAiModel ?? routing.bridgeModel
 								: routing.bridgeModel;
+						const latestCfg = getConfig();
 						const mergedCfg: LocalBridgeConfig = {
-							...cfg,
+							...latestCfg,
 							adapter: routing.bridgeAdapter,
 							model: nextModel,
 							reasoningEffort: routing.bridgeReasoningEffort,
@@ -2604,6 +2735,15 @@ export function createLocalBridgeAgent(
 				}
 			} catch {
 				// Best-effort sync: offline/legacy bridges fall back to local cfg.
+			}
+			if (!isSessionStillCurrent()) {
+				emitResponse({
+					type: "error",
+					requestId,
+					code: "local_bridge_unpaired",
+					message: "Local bridge session changed; please retry",
+				});
+				return;
 			}
 		}
 
@@ -3654,15 +3794,27 @@ export function createLocalBridgeAgent(
 		(probeTimer as unknown as { unref?: () => void }).unref?.();
 		let resolved: LocalBridgeAdapterResolution | null = null;
 		const preSwitch = loadLocalBridgeConfig();
+		const probeCfg = getConfig();
+		const retryTargetKey = getLocalBridgeTargetKey(probeCfg);
+		const retryTokenGen = getLocalBridgeTokenGeneration();
+		const retryToken = getToken(probeCfg);
+		const isRetrySessionCurrent = (): boolean => {
+			const currentCfg = getConfig();
+			return (
+				getLocalBridgeTargetKey(currentCfg) === retryTargetKey &&
+				getLocalBridgeTokenGeneration() === retryTokenGen &&
+				getToken(currentCfg) === retryToken
+			);
+		};
 		try {
-			const probeCfg = getConfig();
 			resolved = await ensureAvailableLocalBridgeAdapter({
 				baseUrl: probeCfg.baseUrl,
-				token: getToken(probeCfg),
+				token: retryToken,
 				fetchImpl,
 				signal: probeController.signal,
 				webSocketFactory: deps.webSocketFactory,
 				treatAsUnavailable: [failed.adapter],
+				shouldCommit: isRetrySessionCurrent,
 			});
 		} catch {
 			resolved = null;
@@ -3688,6 +3840,15 @@ export function createLocalBridgeAgent(
 			});
 			return;
 		}
+		if (!isRetrySessionCurrent()) {
+			emitResponse({
+				type: "error",
+				requestId,
+				code: "local_bridge_unpaired",
+				message: "Local bridge session changed; please retry",
+			});
+			return;
+		}
 		if (!resolved || resolved.adapter === failed.adapter) {
 			failed.emitOriginalError();
 			return;
@@ -3701,7 +3862,11 @@ export function createLocalBridgeAgent(
 		});
 		const retryOutcome: StreamAttemptOutcome = {};
 		await runStreamAttempt(requestId, parsed, retryOutcome, resolved.adapter);
-		if (retryOutcome.retryAdapterMissing && resolved.changed) {
+		if (
+			retryOutcome.retryAdapterMissing &&
+			resolved.changed &&
+			isRetrySessionCurrent()
+		) {
 			// The fallback is "missing" too (e.g. a spawn ENOENT from a missing
 			// workspace cwd): undo the switch so adapters do not flip-flop on
 			// every turn. Skipped when the user picked another adapter meanwhile.

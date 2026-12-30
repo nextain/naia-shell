@@ -9064,5 +9064,639 @@ describe("LocalBridgeSettingsSection", () => {
 			await new Promise((r) => setTimeout(r, 30));
 			expect(screen.getByTestId("local-bridge-connected-pill")).toBeDefined();
 		});
+
+		it("R12 B1: manual target switch with legacy untargeted token scopes legacy token to old target and invalidates session", async () => {
+			await setLocale("en");
+			const cfgA = {
+				baseUrl: "http://127.0.0.1:4100",
+				adapter: "agy",
+				persistToken: true,
+				transportMode: "http" as const,
+			};
+			saveLocalBridgeConfig(cfgA);
+			// Write a legacy untargeted token directly (no LOCAL_BRIDGE_TOKEN_TARGET_KEY)
+			localStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok_legacy_untargeted_a");
+
+			const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.endsWith("/v1/adapters")) {
+					return new Response(
+						JSON.stringify({ adapters: [{ id: "agy", available: true }] }),
+						{ status: 200, headers: { "content-type": "application/json" } },
+					);
+				}
+				return new Response(JSON.stringify({ ok: true }), {
+					status: 200,
+					headers: { "content-type": "application/json" },
+				});
+			});
+
+			render(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchImpl as unknown as typeof fetch}
+				/>,
+			);
+
+			await waitFor(() => {
+				expect(screen.getByTestId("local-bridge-connected-pill")).toBeDefined();
+			});
+
+			// Open Advanced Connection and edit Base URL to Bridge B
+			const urlInput = screen.getByTestId("local-bridge-url");
+			fireEvent.change(urlInput, {
+				target: { value: "http://127.0.0.1:4200" },
+			});
+
+			// Must immediately invalidate session and never reuse Bridge A's legacy token on Bridge B
+			await waitFor(() => {
+				expect(
+					screen.getByTestId("local-bridge-disconnected-pill"),
+				).toBeDefined();
+			});
+			expect(
+				getLocalBridgeToken("http|http://127.0.0.1:4200"),
+			).toBeNull();
+		});
+
+		it("R12 B3: delayed revoke from Bridge A does not clear or deactivate newly paired Bridge B", async () => {
+			await setLocale("en");
+			const cfgA = {
+				baseUrl: "http://127.0.0.1:4110",
+				adapter: "agy",
+				persistToken: true,
+				transportMode: "http" as const,
+			};
+			saveLocalBridgeConfig(cfgA);
+			setLocalBridgeToken("tok_a_revoke", true, getLocalBridgeTargetKey(cfgA));
+
+			let resolveRevoke!: (res: Response) => void;
+			const revokeGate = new Promise<Response>((resolve) => {
+				resolveRevoke = resolve;
+			});
+			const onBridgeDeactivated = vi.fn();
+
+			const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.endsWith("/v1/pair/revoke")) {
+					return revokeGate;
+				}
+				if (url.endsWith("/v1/pair/exchange")) {
+					return new Response(
+						JSON.stringify({
+							token: "tok_b_fresh",
+							tokenId: "tid_b_fresh",
+							expiresAt: Date.now() + 60_000,
+						}),
+						{ status: 200, headers: { "content-type": "application/json" } },
+					);
+				}
+				if (url.endsWith("/v1/adapters")) {
+					return new Response(
+						JSON.stringify({ adapters: [{ id: "agy", available: true }] }),
+						{ status: 200, headers: { "content-type": "application/json" } },
+					);
+				}
+				return new Response(JSON.stringify({ ok: true }), {
+					status: 200,
+					headers: { "content-type": "application/json" },
+				});
+			});
+
+			vi.stubGlobal("fetch", fetchImpl as unknown as typeof fetch);
+			try {
+			render(
+				<LocalBridgeSettingsSection
+					onBridgeDeactivated={onBridgeDeactivated}
+					fetchImpl={fetchImpl as unknown as typeof fetch}
+				/>,
+			);
+
+			await waitFor(() => {
+				expect(screen.getByTestId("local-bridge-connected-pill")).toBeDefined();
+			});
+
+			// Click Disconnect on Bridge A (revoke request held pending)
+			fireEvent.click(screen.getByTestId("local-bridge-revoke-btn"));
+			await waitFor(() => {
+				expect(
+					fetchImpl.mock.calls.some(([u]) =>
+						String(u).endsWith("/v1/pair/revoke"),
+					),
+				).toBe(true);
+			});
+
+			// While Bridge A revoke is still in flight, switch URL to Bridge B and pair
+			fireEvent.change(screen.getByTestId("local-bridge-url"), {
+				target: { value: "http://127.0.0.1:4220" },
+			});
+			fireEvent.change(screen.getByTestId("local-bridge-pair-code"), {
+				target: { value: "654321" },
+			});
+			fireEvent.click(screen.getByTestId("local-bridge-pair-btn"));
+
+			await waitFor(() => {
+				expect(screen.getByTestId("local-bridge-connected-pill")).toBeDefined();
+				expect(
+					getLocalBridgeToken("http|http://127.0.0.1:4220"),
+				).toBe("tok_b_fresh");
+			});
+
+			// Now Bridge A's delayed revoke resolves -> must NOT clear Bridge B token or deactivate
+			resolveRevoke(
+				new Response(JSON.stringify({ ok: true }), {
+					status: 200,
+					headers: { "content-type": "application/json" },
+				}),
+			);
+			await new Promise((r) => setTimeout(r, 40));
+
+			expect(getLocalBridgeToken("http|http://127.0.0.1:4220")).toBe(
+				"tok_b_fresh",
+			);
+			expect(screen.getByTestId("local-bridge-connected-pill")).toBeDefined();
+			expect(onBridgeDeactivated).not.toHaveBeenCalled();
+			} finally {
+				vi.unstubAllGlobals();
+			}
+		});
+
+		it("R12 B4: stale 403 device_revoked from previous same-target session does not revoke a fresh same-target re-pair", async () => {
+			await setLocale("en");
+			const cfgA = {
+				baseUrl: "http://127.0.0.1:4130",
+				adapter: "agy",
+				persistToken: true,
+				transportMode: "http" as const,
+			};
+			saveLocalBridgeConfig(cfgA);
+			setLocalBridgeToken("tok_same_v1", true, getLocalBridgeTargetKey(cfgA));
+
+			let resolveStaleSync!: (res: Response) => void;
+			const staleSyncGate = new Promise<Response>((resolve) => {
+				resolveStaleSync = resolve;
+			});
+			let holdSyncSnapshot = false;
+			let heldSyncCalls = 0;
+			let adaptersCalls = 0;
+			const onBridgeDeactivated = vi.fn();
+
+			const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.includes("/v1/master-state/snapshot")) {
+					if (holdSyncSnapshot && heldSyncCalls === 0) {
+						heldSyncCalls += 1;
+						return staleSyncGate;
+					}
+					return new Response(
+						JSON.stringify({ ok: true, stateRev: 1, data: {} }),
+						{ status: 200, headers: { "content-type": "application/json" } },
+					);
+				}
+				if (url.endsWith("/v1/pair/exchange")) {
+					return new Response(
+						JSON.stringify({
+							token: "tok_same_v2",
+							tokenId: "tid_same_v2",
+							expiresAt: Date.now() + 60_000,
+						}),
+						{ status: 200, headers: { "content-type": "application/json" } },
+					);
+				}
+				if (url.endsWith("/v1/adapters")) {
+					adaptersCalls += 1;
+					return new Response(
+						JSON.stringify({ adapters: [{ id: "agy", available: true }] }),
+						{ status: 200, headers: { "content-type": "application/json" } },
+					);
+				}
+				return new Response(JSON.stringify({ ok: true }), {
+					status: 200,
+					headers: { "content-type": "application/json" },
+				});
+			});
+
+			vi.stubGlobal("fetch", fetchImpl as unknown as typeof fetch);
+			try {
+			render(
+				<LocalBridgeSettingsSection
+					onBridgeDeactivated={onBridgeDeactivated}
+					fetchImpl={fetchImpl as unknown as typeof fetch}
+				/>,
+			);
+
+			await waitFor(() => {
+				expect(adaptersCalls).toBeGreaterThanOrEqual(1);
+				expect(screen.getByTestId("local-bridge-connected-pill")).toBeDefined();
+			});
+
+			// Trigger sync now (held in flight on session v1)
+			holdSyncSnapshot = true;
+			fireEvent.click(screen.getByTestId("master-sync-now-btn"));
+			await waitFor(() => {
+				expect(heldSyncCalls).toBe(1);
+			});
+
+			// Re-pair on the exact same target (v1 -> v2)
+			const adaptersBeforeRepair = adaptersCalls;
+			fireEvent.change(screen.getByTestId("local-bridge-pair-code"), {
+				target: { value: "998877" },
+			});
+			fireEvent.click(screen.getByTestId("local-bridge-pair-btn"));
+			await waitFor(() => {
+				expect(
+					getLocalBridgeToken(getLocalBridgeTargetKey(cfgA)),
+				).toBe("tok_same_v2");
+				expect(adaptersCalls).toBeGreaterThan(adaptersBeforeRepair);
+				expect(screen.getByTestId("local-bridge-connected-pill")).toBeDefined();
+			});
+
+			// Stale v1 sync resolves with 403 device_revoked -> must be ignored!
+			resolveStaleSync(
+				new Response(JSON.stringify({ error: "device_revoked" }), {
+					status: 403,
+					headers: { "content-type": "application/json" },
+				}),
+			);
+			await new Promise((r) => setTimeout(r, 40));
+
+			expect(getLocalBridgeToken(getLocalBridgeTargetKey(cfgA))).toBe(
+				"tok_same_v2",
+			);
+			expect(screen.getByTestId("local-bridge-connected-pill")).toBeDefined();
+			expect(onBridgeDeactivated).not.toHaveBeenCalled();
+			} finally {
+				vi.unstubAllGlobals();
+			}
+		});
+
+		it("R12 B5: LAN override during Quick Connect promotion, higher epoch during Quick Connect pairing, and manual pairing cancel Quick Connect", async () => {
+			await setLocale("en");
+			R9FakeRelayWebSocket.instances = [];
+			vi.stubGlobal(
+				"WebSocket",
+				R9FakeRelayWebSocket as unknown as typeof WebSocket,
+			);
+			try {
+				const snapV1: AccountMasterSnapshot = {
+					accountId: "acct_b5",
+					masterBridgeId: "br_master_1",
+					masterEpoch: 1,
+					leaseUntil: Date.now() + 60_000,
+					relayUrl: "wss://relay.example/r",
+					bridges: [
+						{
+							bridgeId: "br_master_1",
+							deviceName: "Master One",
+							platform: "pc",
+							role: "master",
+							online: true,
+						},
+						{
+							bridgeId: "br_standby_2",
+							deviceName: "Standby Two",
+							platform: "pc",
+							role: "standby",
+							online: true,
+						},
+					],
+				};
+
+				let resolvePromote!: (snap: AccountMasterSnapshot) => void;
+				let nextDiscoverySnap: AccountMasterSnapshot = snapV1;
+				const discoveryClient = {
+					fetchAccountMaster: vi.fn(async () => nextDiscoverySnap),
+					promotePcAsMaster: vi.fn(
+						() =>
+							new Promise<AccountMasterSnapshot>((resolve) => {
+								resolvePromote = resolve;
+							}),
+					),
+				} as unknown as AccountMasterDiscoveryClient;
+
+				const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+					const url = String(input);
+					if (url.endsWith("/v1/pair/exchange")) {
+						return new Response(
+							JSON.stringify({
+								token: "tok_manual_override",
+								tokenId: "tid_manual",
+								expiresAt: Date.now() + 60_000,
+							}),
+							{ status: 200, headers: { "content-type": "application/json" } },
+						);
+					}
+					if (url.endsWith("/v1/adapters")) {
+						return new Response(
+							JSON.stringify({ adapters: [{ id: "agy", available: true }] }),
+							{ status: 200, headers: { "content-type": "application/json" } },
+						);
+					}
+					return new Response(JSON.stringify({ ok: true }), {
+						status: 200,
+						headers: { "content-type": "application/json" },
+					});
+				});
+
+				render(
+					<LocalBridgeSettingsSection
+						accountDiscoveryClient={discoveryClient}
+						accountTokenOverride="tok_acct_b5"
+						accountApiBaseUrlOverride="https://api-dev.naia.land"
+						fetchImpl={fetchImpl as unknown as typeof fetch}
+					/>,
+				);
+
+				await waitFor(() => {
+					expect(
+						screen.getByTestId("account-bridge-connect-btn"),
+					).toBeDefined();
+				});
+
+				// Part A: LAN override during Quick Connect promotion cancels/fences Quick Connect
+				fireEvent.click(screen.getByTestId("account-bridge-item-br_standby_2"));
+				fireEvent.click(screen.getByTestId("account-bridge-connect-btn"));
+				await waitFor(() => {
+					expect(discoveryClient.promotePcAsMaster).toHaveBeenCalledTimes(1);
+				});
+
+				// User applies LAN direct URL while promotion is in flight
+				fireEvent.click(screen.getByTestId("master-advanced-lan-toggle"));
+				fireEvent.change(screen.getByTestId("master-advanced-lan-url-input"), {
+					target: { value: "http://192.168.1.55:3940" },
+				});
+				fireEvent.click(screen.getByTestId("master-advanced-lan-apply-btn"));
+
+				resolvePromote({
+					...snapV1,
+					masterBridgeId: "br_standby_2",
+					masterEpoch: 2,
+				});
+				await new Promise((r) => setTimeout(r, 40));
+
+				// Quick Connect must NOT have opened a relay WebSocket or overwritten the LAN direct URL
+				expect(R9FakeRelayWebSocket.instances.length).toBe(0);
+				expect(loadLocalBridgeConfig().transportMode).toBe("http");
+				expect(loadLocalBridgeConfig().baseUrl).toBe("http://192.168.1.55:3940");
+
+				// Part B: Higher epoch arriving during Quick Connect pairing aborts/fences Quick Connect
+				nextDiscoverySnap = {
+					...snapV1,
+					masterBridgeId: "br_master_1",
+					masterEpoch: 3,
+				};
+				fireEvent.click(screen.getByTestId("account-bridge-refresh-btn"));
+				await waitFor(() => {
+					expect(discoveryClient.fetchAccountMaster).toHaveBeenCalledTimes(2);
+				});
+				fireEvent.click(screen.getByTestId("account-bridge-item-br_master_1"));
+				fireEvent.click(screen.getByTestId("account-bridge-connect-btn"));
+				await waitFor(() => {
+					expect(R9FakeRelayWebSocket.instances.length).toBe(1);
+				});
+				const wsEpoch3 = R9FakeRelayWebSocket.instances[0]!;
+				wsEpoch3.open();
+
+				// Refresh delivers higher epoch (4) for same Master while epoch-3 Quick Connect is in flight
+				nextDiscoverySnap = {
+					...snapV1,
+					masterBridgeId: "br_master_1",
+					masterEpoch: 4,
+				};
+				fireEvent.click(screen.getByTestId("master-account-refresh-btn"));
+				await waitFor(() => {
+					expect(discoveryClient.fetchAccountMaster).toHaveBeenCalledTimes(3);
+				});
+
+				// Emit delayed pair result on epoch-3 socket -> must be fenced/ignored!
+				wsEpoch3.emitMessage({
+					type: "client_pair_result",
+					ok: true,
+					token: "tok_stale_epoch_3",
+					expiresAt: Date.now() + 60_000,
+				});
+				await new Promise((r) => setTimeout(r, 30));
+				expect(getLocalBridgeToken()).not.toBe("tok_stale_epoch_3");
+
+				// Part C: Manual pairing cancels in-flight Quick Connect
+				fireEvent.click(screen.getByTestId("account-bridge-connect-btn"));
+				await waitFor(() => {
+					expect(R9FakeRelayWebSocket.instances.length).toBe(2);
+				});
+				const wsQuick = R9FakeRelayWebSocket.instances[1]!;
+				wsQuick.open();
+
+				// User switches to HTTP direct target, enters manual pairing code, and clicks Pair
+				fireEvent.change(screen.getByTestId("local-bridge-transport-mode"), {
+					target: { value: "http" },
+				});
+				fireEvent.change(screen.getByTestId("local-bridge-url"), {
+					target: { value: "http://127.0.0.1:4555" },
+				});
+				fireEvent.change(screen.getByTestId("local-bridge-pair-code"), {
+					target: { value: "123456" },
+				});
+				fireEvent.click(screen.getByTestId("local-bridge-pair-btn"));
+				await waitFor(() => {
+					expect(
+						getLocalBridgeToken("http|http://127.0.0.1:4555"),
+					).toBe("tok_manual_override");
+				});
+
+				// Delayed Quick Connect pair result must NOT overwrite manual pairing
+				wsQuick.emitMessage({
+					type: "client_pair_result",
+					ok: true,
+					token: "tok_stale_quick_after_manual",
+					expiresAt: Date.now() + 60_000,
+				});
+				await new Promise((r) => setTimeout(r, 30));
+				expect(loadLocalBridgeConfig().transportMode).toBe("http");
+				expect(loadLocalBridgeConfig().baseUrl).toBe("http://127.0.0.1:4555");
+				expect(
+					getLocalBridgeToken("http|http://127.0.0.1:4555"),
+				).toBe("tok_manual_override");
+			} finally {
+				resetLocalBridgeRelayTransport();
+				vi.unstubAllGlobals();
+			}
+		});
+
+		it("R12 N1: failed queued promotion preserves error notice when already paired", async () => {
+			await setLocale("en");
+			R9FakeRelayWebSocket.instances = [];
+			vi.stubGlobal(
+				"WebSocket",
+				R9FakeRelayWebSocket as unknown as typeof WebSocket,
+			);
+			try {
+				const initialSnap: AccountMasterSnapshot = {
+					accountId: "acct_n1",
+					masterBridgeId: "br_a",
+					masterEpoch: 1,
+					leaseUntil: Date.now() + 60_000,
+					relayUrl: "wss://relay.example/r",
+					bridges: [
+						{ bridgeId: "br_a", deviceName: "PC A", platform: "pc", role: "master", online: true },
+						{ bridgeId: "br_b", deviceName: "PC B", platform: "pc", role: "standby", online: true },
+						{ bridgeId: "br_c", deviceName: "PC C", platform: "pc", role: "standby", online: true },
+					],
+				};
+				const cfgA = {
+					baseUrl: "http://127.0.0.1:3940",
+					adapter: "agy",
+					persistToken: true,
+					transportMode: "relay" as const,
+					relayUrl: "wss://relay.example/r",
+					bridgeId: "br_a",
+				};
+				saveLocalBridgeConfig(cfgA);
+				setLocalBridgeToken("tok_br_a", true, getLocalBridgeTargetKey(cfgA));
+
+				let resolveFirstPromote!: (snap: AccountMasterSnapshot) => void;
+				let promoteCallCount = 0;
+				const discoveryClient = {
+					fetchAccountMaster: vi.fn(async () => initialSnap),
+					promotePcAsMaster: vi.fn(async () => {
+						promoteCallCount += 1;
+						if (promoteCallCount === 1) {
+							return new Promise<AccountMasterSnapshot>((resolve) => {
+								resolveFirstPromote = resolve;
+							});
+						}
+						throw new Error("promotion_c_rejected");
+					}),
+				} as unknown as AccountMasterDiscoveryClient;
+
+				render(
+					<LocalBridgeSettingsSection
+						accountDiscoveryClient={discoveryClient}
+						accountTokenOverride="tok_acct_n1"
+						accountApiBaseUrlOverride="https://api-dev.naia.land"
+					/>,
+				);
+
+				await waitFor(() => {
+					expect(screen.getByTestId("master-promote-bridge-br_b")).toBeDefined();
+				});
+
+				// 1. Start promotion to br_b via MasterBridgeSyncPanel (in flight)
+				fireEvent.click(screen.getByTestId("master-promote-bridge-br_b"));
+				await waitFor(() => {
+					expect(promoteCallCount).toBe(1);
+				});
+
+				// 2. Queue promotion to br_c via Quick Connect while br_b is still in flight
+				fireEvent.click(screen.getByTestId("account-bridge-item-br_c"));
+				fireEvent.click(screen.getByTestId("account-bridge-connect-btn"));
+
+				// 3. First promotion (br_b) succeeds, then queued promotion (br_c) fails
+				resolveFirstPromote({
+					...initialSnap,
+					masterBridgeId: "br_b",
+					masterEpoch: 2,
+				});
+
+				await waitFor(() => {
+					expect(promoteCallCount).toBe(2);
+					expect(
+						screen.getByTestId("account-bridge-connect-error"),
+					).toBeDefined();
+				});
+				expect(
+					screen.getByTestId("account-bridge-connect-error").textContent,
+				).toContain("promotion_c_rejected");
+			} finally {
+				resetLocalBridgeRelayTransport();
+				vi.unstubAllGlobals();
+			}
+		});
+
+		it("R12 N2: HTTP account switch immediately clears connected pill while readiness probe is pending", async () => {
+			await setLocale("en");
+			const httpCfg = {
+				baseUrl: "http://127.0.0.1:4199",
+				adapter: "agy",
+				persistToken: true,
+				transportMode: "http" as const,
+			};
+			saveLocalBridgeConfig(httpCfg);
+			setLocalBridgeToken("tok_http_n2", true, getLocalBridgeTargetKey(httpCfg));
+
+			let adaptersCallCount = 0;
+			let resolveSecondAdapters!: (res: Response) => void;
+			const fetchImpl = vi.fn((input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.endsWith("/v1/adapters")) {
+					adaptersCallCount += 1;
+					if (adaptersCallCount === 1) {
+						return Promise.resolve(
+							new Response(
+								JSON.stringify({ adapters: [{ id: "agy", available: true }] }),
+								{ status: 200, headers: { "content-type": "application/json" } },
+							),
+						);
+					}
+					return new Promise<Response>((resolve) => {
+						resolveSecondAdapters = resolve;
+					});
+				}
+				return Promise.resolve(
+					new Response(JSON.stringify({ ok: true }), {
+						status: 200,
+						headers: { "content-type": "application/json" },
+					}),
+				);
+			});
+
+			const discoveryClient = {
+				fetchAccountMaster: vi.fn(async () => {
+					throw new AccountMasterDiscoveryError("not_found", "none", {
+						status: 404,
+					});
+				}),
+				promotePcAsMaster: vi.fn(),
+			} as unknown as AccountMasterDiscoveryClient;
+
+			const { rerender } = render(
+				<LocalBridgeSettingsSection
+					accountDiscoveryClient={discoveryClient}
+					accountTokenOverride="tok_acct_n2_a"
+					accountApiBaseUrlOverride="https://api-dev.naia.land"
+					fetchImpl={fetchImpl as unknown as typeof fetch}
+				/>,
+			);
+
+			await waitFor(() => {
+				expect(adaptersCallCount).toBe(1);
+				expect(screen.getByTestId("local-bridge-connected-pill")).toBeDefined();
+			});
+
+			// Switch account A -> B while the re-verification /v1/adapters probe is held pending
+			rerender(
+				<LocalBridgeSettingsSection
+					accountDiscoveryClient={discoveryClient}
+					accountTokenOverride="tok_acct_n2_b"
+					accountApiBaseUrlOverride="https://api-dev.naia.land"
+					fetchImpl={fetchImpl as unknown as typeof fetch}
+				/>,
+			);
+
+			// Connected pill must be cleared IMMEDIATELY while probe #2 is still pending
+			await waitFor(() => {
+				expect(adaptersCallCount).toBe(2);
+				expect(screen.queryByTestId("local-bridge-connected-pill")).toBeNull();
+			});
+
+			// Once probe #2 resolves 200, connected pill returns
+			resolveSecondAdapters(
+				new Response(
+					JSON.stringify({ adapters: [{ id: "agy", available: true }] }),
+					{ status: 200, headers: { "content-type": "application/json" } },
+				),
+			);
+			await waitFor(() => {
+				expect(screen.getByTestId("local-bridge-connected-pill")).toBeDefined();
+			});
+		});
 	});
 });

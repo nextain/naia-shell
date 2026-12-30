@@ -15,6 +15,7 @@ import "./SettingsRedesign1219.css";
 import { LocalBridgeSettingsSection } from "./LocalBridgeSettingsSection";
 import { VisionModelSettingsSlot } from "./VisionModelSettingsSlot";
 import {
+	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
 	loadLocalBridgeConfig,
 	onLocalBridgeTokenCleared,
@@ -1393,11 +1394,17 @@ export function SettingsTab() {
 		}),
 	);
 	const [bridgePaired, setBridgePaired] = useState<boolean>(() =>
-		Boolean(getLocalBridgeToken()),
+		Boolean(
+			getLocalBridgeToken(getLocalBridgeTargetKey(loadLocalBridgeConfig())),
+		),
 	);
 	useEffect(() => {
 		const refreshBridgeState = () => {
-			setBridgePaired(Boolean(getLocalBridgeToken()));
+			setBridgePaired(
+				Boolean(
+					getLocalBridgeToken(getLocalBridgeTargetKey(loadLocalBridgeConfig())),
+				),
+			);
 		};
 		const unsubCleared = onLocalBridgeTokenCleared(refreshBridgeState);
 		const unsubSet = onLocalBridgeTokenSet(refreshBridgeState);
@@ -1411,7 +1418,11 @@ export function SettingsTab() {
 		};
 	}, []);
 	useEffect(() => {
-		setBridgePaired(Boolean(getLocalBridgeToken()));
+		setBridgePaired(
+			Boolean(
+				getLocalBridgeToken(getLocalBridgeTargetKey(loadLocalBridgeConfig())),
+			),
+		);
 	}, [activeSettingsTab]);
 	const [sttProvider, setSttProvider] = useState<SttProviderId>(
 		existing?.sttProvider ?? (usesWebAgentCore() ? "web-speech" : ""),
@@ -9362,8 +9373,11 @@ export function SettingsTab() {
 									const nextVal = e.target.value;
 									if (nextVal === "local-bridge") {
 										setBridgeBrainSelected(true);
-										setBridgePaired(Boolean(getLocalBridgeToken()));
-										if (getLocalBridgeToken()) {
+										const scopedToken = getLocalBridgeToken(
+											getLocalBridgeTargetKey(loadLocalBridgeConfig()),
+										);
+										setBridgePaired(Boolean(scopedToken));
+										if (scopedToken) {
 											activateLocalBridgeEngine();
 										}
 										return;
@@ -9404,11 +9418,23 @@ export function SettingsTab() {
 							onOpenConnectionSettings={() => chooseCategory("local")}
 							onBridgeActivated={() => {
 								setBridgeBrainSelected(true);
-								setBridgePaired(Boolean(getLocalBridgeToken()));
+								setBridgePaired(
+									Boolean(
+										getLocalBridgeToken(
+											getLocalBridgeTargetKey(loadLocalBridgeConfig()),
+										),
+									),
+								);
 							}}
 							onBridgeDeactivated={() => {
 								setBridgeBrainSelected(false);
-								setBridgePaired(Boolean(getLocalBridgeToken()));
+								setBridgePaired(
+									Boolean(
+										getLocalBridgeToken(
+											getLocalBridgeTargetKey(loadLocalBridgeConfig()),
+										),
+									),
+								);
 							}}
 						/>
 					)}

@@ -2,9 +2,11 @@ import {
 	type LocalBridgeConfig,
 	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
+	getLocalBridgeTokenTargetKey,
 	loadLocalBridgeConfig,
 	pairLocalBridge,
 	saveLocalBridgeConfig,
+	setLocalBridgeToken,
 } from "./local-bridge-client";
 import { isWebMode } from "./web-assets";
 
@@ -523,8 +525,18 @@ export async function autoStartAndPairDesktopBridge(
 			message: "aborted",
 		};
 	}
+	const priorCfg = loadLocalBridgeConfig();
+	const storedTokenTarget = getLocalBridgeTokenTargetKey();
 	const existingToken = getLocalBridgeToken(httpTargetKey);
-	if (existingToken) {
+	const canReuseExistingToken =
+		Boolean(existingToken) &&
+		(storedTokenTarget === httpTargetKey ||
+			(storedTokenTarget === null &&
+				getLocalBridgeTargetKey(priorCfg) === httpTargetKey));
+	if (existingToken && canReuseExistingToken) {
+		if (storedTokenTarget === null) {
+			setLocalBridgeToken(existingToken, priorCfg.persistToken, httpTargetKey);
+		}
 		const commitCfg: LocalBridgeConfig = {
 			...loadLocalBridgeConfig(),
 			transportMode: "http",

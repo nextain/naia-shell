@@ -54,6 +54,7 @@ import {
 	getLastLocalBridgeHealth,
 	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
+	getLocalBridgeTokenGeneration,
 	getLocalBridgeTokenTargetKey,
 	hasSavedLocalBridgeConfig,
 	loadLocalBridgeConfig,
@@ -293,6 +294,8 @@ export function LocalBridgeSettingsSection({
 	const [pairAuthCheckTick, setPairAuthCheckTick] = useState(0);
 	const pairingGenRef = useRef<number>(0);
 	const targetChangeSeqRef = useRef<number>(0);
+	const manualTargetChangeSeqRef = useRef<number>(0);
+	const managedOpSeqRef = useRef<number>(0);
 	const pendingPairSuccessRef = useRef<{
 		targetKey: string;
 		pairingGen: number;
@@ -488,9 +491,26 @@ export function LocalBridgeSettingsSection({
 		}
 	}, []);
 
+	const invalidatePendingManagedOps = useCallback(() => {
+		managedOpSeqRef.current += 1;
+		managedStartInitiatedRef.current = false;
+		if (stopRefreshTimerRef.current !== null) {
+			clearTimeout(stopRefreshTimerRef.current);
+			stopRefreshTimerRef.current = null;
+		}
+		prevManagedPhaseRef.current = null;
+		if (!isUnmountedRef.current) {
+			setManagedBusy(false);
+			setManagedStopping(false);
+			setManagedDeletingModelId(null);
+			setManagedStatus(null);
+		}
+	}, []);
+
 	const invalidateLocalBridgeSession = useCallback(
 		(opts?: { errorHealth?: LocalBridgeHealth | null; targetKey?: string }) => {
 			cancelPendingProbe();
+			invalidatePendingManagedOps();
 			pairingGenRef.current += 1;
 			pendingPairSuccessRef.current = null;
 			clearLocalBridgeToken();
@@ -513,7 +533,7 @@ export function LocalBridgeSettingsSection({
 			setManagedStatus(null);
 			deactivateLocalBridgeEngine();
 		},
-		[cancelPendingProbe],
+		[cancelPendingProbe, invalidatePendingManagedOps],
 	);
 
 	const abortPendingQuickConnect = useCallback(() => {
@@ -551,6 +571,7 @@ export function LocalBridgeSettingsSection({
 				startDiscoverySeq?: number;
 				startClearSeq?: number;
 				minMasterEpoch?: number;
+				preserveError?: boolean;
 			},
 		): boolean => {
 			if (
@@ -640,6 +661,7 @@ export function LocalBridgeSettingsSection({
 				pendingTarget !== null &&
 				(masterBridgeId !== pendingTarget.bridgeId ||
 					relayUrl !== pendingTarget.relayUrl ||
+					snap.masterEpoch !== pendingTarget.targetEpoch ||
 					!snap.bridges.some((b) => b.bridgeId === pendingTarget.bridgeId))
 			) {
 				abortPendingQuickConnect();
@@ -647,7 +669,9 @@ export function LocalBridgeSettingsSection({
 
 			setAccountSnapshot(snap);
 			setAccountBridgeLoading(false);
-			setAccountBridgeError(null);
+			if (!options.preserveError) {
+				setAccountBridgeError(null);
+			}
 			setAccountDiscoveryHint(null);
 			setSelectedAccountBridgeId((prev) => {
 				if (prev && snap.bridges.some((b) => b.bridgeId === prev)) {
@@ -921,6 +945,7 @@ export function LocalBridgeSettingsSection({
 								return;
 							}
 							const committed = lastCommittedPromotionSnapRef.current;
+							entry.reject(err);
 							if (
 								pendingQueuedPromotionRef.current === null &&
 								committed &&
@@ -928,13 +953,21 @@ export function LocalBridgeSettingsSection({
 								lastNotFoundClearSeqRef.current === committed.startClearSeq
 							) {
 								lastCommittedPromotionSnapRef.current = null;
-								acceptAccountSnapshot(committed.snapshot, {
-									expectedEpoch: entry.startEpoch,
-									source: "promotion",
-									startClearSeq: committed.startClearSeq,
+								queueMicrotask(() => {
+									if (
+										!isUnmountedRef.current &&
+										accountEpochRef.current === entry.startEpoch &&
+										lastNotFoundClearSeqRef.current === committed.startClearSeq
+									) {
+										acceptAccountSnapshot(committed.snapshot, {
+											expectedEpoch: entry.startEpoch,
+											source: "promotion",
+											startClearSeq: committed.startClearSeq,
+											preserveError: true,
+										});
+									}
 								});
 							}
-							entry.reject(err);
 						} finally {
 							entry.signal?.removeEventListener("abort", onExternalAbort);
 							if (activePromotionAbortRef.current === promoteController) {
@@ -961,6 +994,7 @@ export function LocalBridgeSettingsSection({
 										expectedEpoch: entry.startEpoch,
 										source: "promotion",
 										startClearSeq: committed.startClearSeq,
+										preserveError: true,
 									});
 								}
 							}
@@ -1056,6 +1090,7 @@ export function LocalBridgeSettingsSection({
 		desktopPairAbortRef.current?.abort();
 		desktopPairAbortRef.current = null;
 		abortPendingAccountBind();
+		invalidatePendingManagedOps();
 		accountDiscoverySeqRef.current += 1;
 		lastNotFoundClearSeqRef.current += 1;
 		targetChangeSeqRef.current += 1;
@@ -1071,6 +1106,14 @@ export function LocalBridgeSettingsSection({
 			configRef.current.transportMode === "relay"
 		) {
 			invalidateLocalBridgeSession();
+		} else if (
+			prevToken !== null &&
+			prevToken !== effectiveAccountToken &&
+			configRef.current.transportMode !== "relay" &&
+			pairedRef.current
+		) {
+			setAuthReadyTargetKey(null);
+			setPairAuthCheckTick((n) => n + 1);
 		} else if (pairedRef.current && accountEpochRef.current > 0) {
 			setPairAuthCheckTick((n) => n + 1);
 		}
@@ -1113,6 +1156,7 @@ export function LocalBridgeSettingsSection({
 		clearPendingQueuedPromotion,
 		cancelPendingProbe,
 		invalidateLocalBridgeSession,
+		invalidatePendingManagedOps,
 	]);
 
 	const handleAccountQuickConnect = async () => {
@@ -1127,7 +1171,16 @@ export function LocalBridgeSettingsSection({
 			accountSnapshot.bridges[0];
 		if (!targetBridge) return;
 
+		userPinnedDirectUrlRef.current = false;
+		if (manualPairAbortRef.current || desktopPairAbortRef.current) {
+			manualPairAbortRef.current?.abort();
+			manualPairAbortRef.current = null;
+			desktopPairAbortRef.current?.abort();
+			desktopPairAbortRef.current = null;
+			setBusy(false);
+		}
 		const startEpoch = accountEpochRef.current;
+		const startManualTargetSeq = manualTargetChangeSeqRef.current;
 		quickConnectAbortRef.current?.abort();
 		const controller = new AbortController();
 		quickConnectAbortRef.current = controller;
@@ -1154,7 +1207,9 @@ export function LocalBridgeSettingsSection({
 						!promoted ||
 						isUnmountedRef.current ||
 						controller.signal.aborted ||
-						accountEpochRef.current !== startEpoch
+						accountEpochRef.current !== startEpoch ||
+						manualTargetChangeSeqRef.current !== startManualTargetSeq ||
+						userPinnedDirectUrlRef.current
 					) {
 						return;
 					}
@@ -1163,7 +1218,9 @@ export function LocalBridgeSettingsSection({
 					if (
 						isUnmountedRef.current ||
 						controller.signal.aborted ||
-						accountEpochRef.current !== startEpoch
+						accountEpochRef.current !== startEpoch ||
+						manualTargetChangeSeqRef.current !== startManualTargetSeq ||
+						userPinnedDirectUrlRef.current
 					) {
 						return;
 					}
@@ -1179,16 +1236,20 @@ export function LocalBridgeSettingsSection({
 			if (
 				isUnmountedRef.current ||
 				controller.signal.aborted ||
-				accountEpochRef.current !== startEpoch
+				accountEpochRef.current !== startEpoch ||
+				manualTargetChangeSeqRef.current !== startManualTargetSeq ||
+				userPinnedDirectUrlRef.current
 			) {
 				return;
 			}
 
 			const targetRelayUrl = activeSnapshot.relayUrl.trim();
+			const startTargetChangeSeq = targetChangeSeqRef.current;
+			const targetMasterEpoch = activeSnapshot.masterEpoch;
 			quickConnectTargetRef.current = {
 				bridgeId: targetBridge.bridgeId,
 				relayUrl: targetRelayUrl,
-				targetEpoch: activeSnapshot.masterEpoch,
+				targetEpoch: targetMasterEpoch,
 			};
 
 			const isQuickConnectTargetStillValid = (): boolean => {
@@ -1196,6 +1257,9 @@ export function LocalBridgeSettingsSection({
 					isUnmountedRef.current ||
 					controller.signal.aborted ||
 					accountEpochRef.current !== startEpoch ||
+					manualTargetChangeSeqRef.current !== startManualTargetSeq ||
+					targetChangeSeqRef.current !== startTargetChangeSeq ||
+					userPinnedDirectUrlRef.current ||
 					quickConnectAbortRef.current !== controller
 				) {
 					return false;
@@ -1207,6 +1271,7 @@ export function LocalBridgeSettingsSection({
 				if (
 					currentSnap.masterBridgeId?.trim() !== targetBridge.bridgeId ||
 					currentSnap.relayUrl.trim() !== targetRelayUrl ||
+					currentSnap.masterEpoch !== targetMasterEpoch ||
 					!currentSnap.bridges.some(
 						(b) => b.bridgeId === targetBridge.bridgeId,
 					)
@@ -1357,13 +1422,18 @@ export function LocalBridgeSettingsSection({
 					setDesktopAllowBrowser(desktopCfg.allow_browser);
 					if (desktopCfg.relay_url || desktopCfg.transport_mode === "relay") {
 						setConfig((prev) => {
+							const hasActiveAuthenticatedTarget = Boolean(
+								getLocalBridgeToken(getLocalBridgeTargetKey(prev)),
+							);
 							const next: LocalBridgeConfig = {
 								...prev,
-								...(desktopCfg.transport_mode === "relay" ||
-								desktopCfg.transport_mode === "http"
+								...(!hasActiveAuthenticatedTarget &&
+								(desktopCfg.transport_mode === "relay" ||
+									desktopCfg.transport_mode === "http")
 									? { transportMode: desktopCfg.transport_mode }
 									: {}),
-								...(desktopCfg.relay_url
+								...(desktopCfg.relay_url &&
+								(!hasActiveAuthenticatedTarget || prev.transportMode !== "relay")
 									? { relayUrl: desktopCfg.relay_url }
 									: {}),
 							};
@@ -1635,20 +1705,28 @@ export function LocalBridgeSettingsSection({
 
 	useEffect(() => {
 		if (!paired || !showBrainEngineSteps) {
+			if (!paired) {
+				invalidatePendingManagedOps();
+			}
 			setManagedSupported(false);
 			setManagedCatalog(null);
 			setManagedStatus(null);
 			return;
 		}
 		let cancelled = false;
+		const effectManagedOpSeq = managedOpSeqRef.current;
 		const effectAccountEpoch = accountEpochRef.current;
 		const effectPairingGen = pairingGenRef.current;
+		const effectTokenGen = getLocalBridgeTokenGeneration();
 		const effectToken = getLocalBridgeToken(targetKey);
 		const isManagedStillCurrent = () =>
 			!cancelled &&
 			!isUnmountedRef.current &&
+			pairedRef.current &&
+			managedOpSeqRef.current === effectManagedOpSeq &&
 			accountEpochRef.current === effectAccountEpoch &&
 			pairingGenRef.current === effectPairingGen &&
+			getLocalBridgeTokenGeneration() === effectTokenGen &&
 			getLocalBridgeTargetKey(configRef.current) === targetKey &&
 			Boolean(effectToken) &&
 			getLocalBridgeToken(targetKey) === effectToken;
@@ -1675,7 +1753,15 @@ export function LocalBridgeSettingsSection({
 		return () => {
 			cancelled = true;
 		};
-	}, [paired, pairAuthCheckTick, targetKey, showBrainEngineSteps, config.baseUrl, fetchImpl]);
+	}, [
+		paired,
+		pairAuthCheckTick,
+		targetKey,
+		showBrainEngineSteps,
+		config.baseUrl,
+		fetchImpl,
+		invalidatePendingManagedOps,
+	]);
 
 	useEffect(() => {
 		if (!paired || !showBrainEngineSteps || !managedSupported) return;
@@ -1688,10 +1774,28 @@ export function LocalBridgeSettingsSection({
 			return;
 		}
 		let cancelled = false;
+		const startOpSeq = managedOpSeqRef.current;
+		const startEpoch = accountEpochRef.current;
+		const startPairingGen = pairingGenRef.current;
+		const startTokenGen = getLocalBridgeTokenGeneration();
+		const startTargetKey = getLocalBridgeTargetKey(configRef.current);
+		const startToken = getLocalBridgeToken(startTargetKey);
+		const isManagedOpStillValid = () =>
+			!cancelled &&
+			!isUnmountedRef.current &&
+			pairedRef.current &&
+			managedOpSeqRef.current === startOpSeq &&
+			accountEpochRef.current === startEpoch &&
+			pairingGenRef.current === startPairingGen &&
+			getLocalBridgeTokenGeneration() === startTokenGen &&
+			getLocalBridgeTargetKey(configRef.current) === startTargetKey &&
+			Boolean(startToken) &&
+			getLocalBridgeToken(startTargetKey) === startToken;
 		const timer = setInterval(() => {
+			if (!isManagedOpStillValid()) return;
 			void fetchManagedLocalLlmStatus(config.baseUrl, { fetchImpl }).then(
 				(res) => {
-					if (cancelled) return;
+					if (!isManagedOpStillValid()) return;
 					if (res.ok) {
 						setManagedStatus(res.status);
 					}
@@ -1712,13 +1816,31 @@ export function LocalBridgeSettingsSection({
 	]);
 
 	const refreshManagedHardwareAndCatalog = useCallback(async () => {
-		if (!paired) return;
+		if (!pairedRef.current) return;
+		const startOpSeq = managedOpSeqRef.current;
+		const startEpoch = accountEpochRef.current;
+		const startPairingGen = pairingGenRef.current;
+		const startTokenGen = getLocalBridgeTokenGeneration();
+		const startTargetKey = getLocalBridgeTargetKey(configRef.current);
+		const startToken = getLocalBridgeToken(startTargetKey);
 		const seq = ++refreshSeqRef.current;
+		const isManagedOpStillValid = () =>
+			!isUnmountedRef.current &&
+			pairedRef.current &&
+			seq === refreshSeqRef.current &&
+			managedOpSeqRef.current === startOpSeq &&
+			accountEpochRef.current === startEpoch &&
+			pairingGenRef.current === startPairingGen &&
+			getLocalBridgeTokenGeneration() === startTokenGen &&
+			getLocalBridgeTargetKey(configRef.current) === startTargetKey &&
+			Boolean(startToken) &&
+			getLocalBridgeToken(startTargetKey) === startToken;
+		if (!startToken) return;
 		const [hw, catRes] = await Promise.all([
-			fetchLocalBridgeHardware(config.baseUrl, fetchImpl),
-			fetchManagedLocalLlmCatalog(config.baseUrl, { fetchImpl }),
+			fetchLocalBridgeHardware(configRef.current.baseUrl, fetchImpl),
+			fetchManagedLocalLlmCatalog(configRef.current.baseUrl, { fetchImpl }),
 		]);
-		if (isUnmountedRef.current || seq !== refreshSeqRef.current) return;
+		if (!isManagedOpStillValid()) return;
 		setHardware(hw);
 		if (!catRes.supported) {
 			setManagedSupported(false);
@@ -1729,7 +1851,7 @@ export function LocalBridgeSettingsSection({
 			setManagedSupported(true);
 			setManagedCatalog(catRes.data);
 		}
-	}, [paired, config.baseUrl, fetchImpl]);
+	}, [fetchImpl]);
 
 	useEffect(() => {
 		isUnmountedRef.current = false;
@@ -1772,6 +1894,16 @@ export function LocalBridgeSettingsSection({
 			void refreshManagedHardwareAndCatalog();
 		}
 		if (nextPhase === "ready" && prevPhase !== "ready" && managedStatus) {
+			const readyTargetKey = getLocalBridgeTargetKey(configRef.current);
+			const readyToken = getLocalBridgeToken(readyTargetKey);
+			if (!pairedRef.current || !readyToken) {
+				managedStartInitiatedRef.current = false;
+				return;
+			}
+			const readyOpSeq = managedOpSeqRef.current;
+			const readyEpoch = accountEpochRef.current;
+			const readyPairingGen = pairingGenRef.current;
+			const readyTokenGen = getLocalBridgeTokenGeneration();
 			setModelsFetchTick((n) => n + 1);
 			if (config.adapter === "local-openai" || managedStartInitiatedRef.current) {
 				managedStartInitiatedRef.current = false;
@@ -1799,7 +1931,19 @@ export function LocalBridgeSettingsSection({
 			if (!transitionedFromActivePhase) {
 				void fetchManagedLocalLlmCatalog(config.baseUrl, { fetchImpl }).then(
 					(res) => {
-						if (!isUnmountedRef.current && res.ok) setManagedCatalog(res.data);
+						if (
+							isUnmountedRef.current ||
+							!pairedRef.current ||
+							managedOpSeqRef.current !== readyOpSeq ||
+							accountEpochRef.current !== readyEpoch ||
+							pairingGenRef.current !== readyPairingGen ||
+							getLocalBridgeTokenGeneration() !== readyTokenGen ||
+							getLocalBridgeTargetKey(configRef.current) !== readyTargetKey ||
+							getLocalBridgeToken(readyTargetKey) !== readyToken
+						) {
+							return;
+						}
+						if (res.ok) setManagedCatalog(res.data);
 					},
 				);
 			}
@@ -1841,28 +1985,44 @@ export function LocalBridgeSettingsSection({
 	const applyManualTargetConfigPatch = useCallback(
 		(patch: Partial<LocalBridgeConfig>): LocalBridgeConfig => {
 			const prevTargetKey = getLocalBridgeTargetKey(configRef.current);
+			const storedTokenTarget = getLocalBridgeTokenTargetKey();
 			const nextCfg = updateConfig(patch);
 			const nextTargetKey = getLocalBridgeTargetKey(nextCfg);
 			if (nextTargetKey !== prevTargetKey) {
+				abortPendingQuickConnect();
 				targetChangeSeqRef.current += 1;
+				manualTargetChangeSeqRef.current += 1;
+				invalidatePendingManagedOps();
 				if (manualPairAbortRef.current || desktopPairAbortRef.current) {
 					manualPairAbortRef.current?.abort();
 					manualPairAbortRef.current = null;
 					desktopPairAbortRef.current?.abort();
 					desktopPairAbortRef.current = null;
-					setBusy(false);
 				}
-				if (!getLocalBridgeToken(nextTargetKey)) {
+				setBusy(false);
+				if (
+					storedTokenTarget === null ||
+					storedTokenTarget !== nextTargetKey ||
+					!getLocalBridgeToken(nextTargetKey)
+				) {
 					invalidateLocalBridgeSession();
 				}
 			}
 			return nextCfg;
 		},
-		[updateConfig, invalidateLocalBridgeSession],
+		[
+			updateConfig,
+			abortPendingQuickConnect,
+			invalidateLocalBridgeSession,
+			invalidatePendingManagedOps,
+		],
 	);
 
 	const handleApplyLanDirectUrl = useCallback(
 		(directUrl: string | null) => {
+			abortPendingQuickConnect();
+			manualTargetChangeSeqRef.current += 1;
+			targetChangeSeqRef.current += 1;
 			if (directUrl && directUrl.trim().length > 0) {
 				const trimmed = directUrl.trim();
 				userPinnedDirectUrlRef.current = true;
@@ -1912,7 +2072,7 @@ export function LocalBridgeSettingsSection({
 				}
 			}
 		},
-		[applyManualTargetConfigPatch, fetchImpl],
+		[abortPendingQuickConnect, applyManualTargetConfigPatch, fetchImpl],
 	);
 
 	const autoPairAccountMaster = useCallback(
@@ -1924,7 +2084,16 @@ export function LocalBridgeSettingsSection({
 		}) => {
 			const accountToken = effectiveAccountTokenRef.current;
 			if (!accountToken || isUnmountedRef.current) return;
+			if (manualPairAbortRef.current || desktopPairAbortRef.current) {
+				manualPairAbortRef.current?.abort();
+				manualPairAbortRef.current = null;
+				desktopPairAbortRef.current?.abort();
+				desktopPairAbortRef.current = null;
+				setBusy(false);
+			}
 			const startEpoch = accountEpochRef.current;
+			const startManualTargetSeq = manualTargetChangeSeqRef.current;
+			const startTargetChangeSeq = targetChangeSeqRef.current;
 			quickConnectAbortRef.current?.abort();
 			const controller = new AbortController();
 			quickConnectAbortRef.current = controller;
@@ -1940,6 +2109,9 @@ export function LocalBridgeSettingsSection({
 					isUnmountedRef.current ||
 					controller.signal.aborted ||
 					accountEpochRef.current !== startEpoch ||
+					manualTargetChangeSeqRef.current !== startManualTargetSeq ||
+					targetChangeSeqRef.current !== startTargetChangeSeq ||
+					userPinnedDirectUrlRef.current ||
 					quickConnectAbortRef.current !== controller ||
 					effectiveAccountTokenRef.current !== accountToken
 				) {
@@ -1950,6 +2122,7 @@ export function LocalBridgeSettingsSection({
 				if (
 					currentSnap.masterBridgeId?.trim() !== resolved.bridgeId ||
 					currentSnap.relayUrl.trim() !== resolved.relayUrl ||
+					currentSnap.masterEpoch !== resolved.masterEpoch ||
 					!currentSnap.bridges.some((b) => b.bridgeId === resolved.bridgeId)
 				) {
 					return false;
@@ -1967,7 +2140,6 @@ export function LocalBridgeSettingsSection({
 			}
 
 			setAccountBridgeBusy(true);
-			setAccountBridgeError(null);
 			try {
 				const deviceLabel =
 					typeof navigator !== "undefined" && navigator.platform
@@ -2043,6 +2215,7 @@ export function LocalBridgeSettingsSection({
 				current.bridgeId !== resolved.bridgeId
 			) {
 				targetChangeSeqRef.current += 1;
+				invalidatePendingManagedOps();
 				if (manualPairAbortRef.current || desktopPairAbortRef.current) {
 					manualPairAbortRef.current?.abort();
 					manualPairAbortRef.current = null;
@@ -2100,6 +2273,7 @@ export function LocalBridgeSettingsSection({
 			cancelPendingProbe,
 			fetchImpl,
 			invalidateLocalBridgeSession,
+			invalidatePendingManagedOps,
 			updateConfig,
 		],
 	);
@@ -2142,7 +2316,7 @@ export function LocalBridgeSettingsSection({
 		const adkPath = getAdkPath()?.trim() ?? "";
 		if (!adkPath) return;
 		const effectiveConfig: LocalBridgeConfig = {
-			...config,
+			...configRef.current,
 			...configOverrides,
 		};
 		void setDesktopLocalBridgeConfig(
@@ -2164,6 +2338,9 @@ export function LocalBridgeSettingsSection({
 
 	const handleDesktopStartAndPair = async () => {
 		if (!desktopAvailable || externalLoopbackRequired) return;
+		abortPendingQuickConnect();
+		manualTargetChangeSeqRef.current += 1;
+		targetChangeSeqRef.current += 1;
 		const startEpoch = accountEpochRef.current;
 		const startTargetChangeSeq = targetChangeSeqRef.current;
 		const startAccountToken = effectiveAccountToken;
@@ -2222,6 +2399,12 @@ export function LocalBridgeSettingsSection({
 			setAuthReadyTargetKey(null);
 			setConfig(nextConfig);
 			saveLocalBridgeConfig(nextConfig);
+			persistDesktopPermissions(
+				desktopWorkspaceAllow,
+				desktopAllowExec,
+				desktopAllowBrowser,
+				nextConfig,
+			);
 			setDesktopSnapshot(res.snapshot);
 			setPaired(true);
 			setPairAuthCheckTick((n) => n + 1);
@@ -2281,15 +2464,40 @@ export function LocalBridgeSettingsSection({
 	const handleDesktopStop = async () => {
 		if (!desktopAvailable) return;
 		abortPendingAccountBind();
+		abortPendingQuickConnect();
+		manualPairAbortRef.current?.abort();
+		manualPairAbortRef.current = null;
+		desktopPairAbortRef.current?.abort();
+		desktopPairAbortRef.current = null;
+		targetChangeSeqRef.current += 1;
+		manualTargetChangeSeqRef.current += 1;
+		invalidatePendingManagedOps();
+		const startEpoch = accountEpochRef.current;
+		const startTargetChangeSeq = targetChangeSeqRef.current;
+		const startPairingGen = pairingGenRef.current;
+		const revokeCfg = configRef.current;
+		const startTargetKey = getLocalBridgeTargetKey(revokeCfg);
+		const isRevokeStillCurrent = (): boolean =>
+			!isUnmountedRef.current &&
+			accountEpochRef.current === startEpoch &&
+			targetChangeSeqRef.current === startTargetChangeSeq &&
+			pairingGenRef.current === startPairingGen &&
+			getLocalBridgeTargetKey(configRef.current) === startTargetKey &&
+			!getLocalBridgeToken(startTargetKey);
 		setBusy(true);
 		setStatusMessage(null);
 		try {
-			await revokeLocalBridge(config.baseUrl, undefined, fetchImpl, {
-				transportMode: config.transportMode,
-				relayUrl: config.relayUrl,
-				bridgeId: config.bridgeId,
+			await revokeLocalBridge(revokeCfg.baseUrl, undefined, fetchImpl, {
+				transportMode: revokeCfg.transportMode,
+				relayUrl: revokeCfg.relayUrl,
+				bridgeId: revokeCfg.bridgeId,
 			});
+			if (!isRevokeStillCurrent()) return;
 			await stopDesktopSidecar(desktopIpc);
+			if (!isRevokeStillCurrent()) return;
+			pairingGenRef.current += 1;
+			pendingPairSuccessRef.current = null;
+			setAuthReadyTargetKey(null);
 			setDesktopSnapshot((prev) =>
 				prev
 					? {
@@ -2308,7 +2516,13 @@ export function LocalBridgeSettingsSection({
 			onBridgeDeactivated?.();
 			setStatusMessage(t("localBridge.statusDesktopStopped"));
 		} finally {
-			setBusy(false);
+			if (
+				!isUnmountedRef.current &&
+				accountEpochRef.current === startEpoch &&
+				targetChangeSeqRef.current === startTargetChangeSeq
+			) {
+				setBusy(false);
+			}
 		}
 	};
 
@@ -2516,23 +2730,42 @@ export function LocalBridgeSettingsSection({
 	};
 
 	const handleStartManagedModel = async (modelId: string) => {
+		const startOpSeq = managedOpSeqRef.current;
+		const startEpoch = accountEpochRef.current;
+		const startPairingGen = pairingGenRef.current;
+		const startTokenGen = getLocalBridgeTokenGeneration();
+		const startCfg = configRef.current;
+		const startTargetKey = getLocalBridgeTargetKey(startCfg);
+		const startToken = getLocalBridgeToken(startTargetKey);
+		if (!pairedRef.current || !startToken) return;
+		const isManagedOpStillValid = (): boolean =>
+			!isUnmountedRef.current &&
+			pairedRef.current &&
+			managedOpSeqRef.current === startOpSeq &&
+			accountEpochRef.current === startEpoch &&
+			pairingGenRef.current === startPairingGen &&
+			getLocalBridgeTokenGeneration() === startTokenGen &&
+			getLocalBridgeTargetKey(configRef.current) === startTargetKey &&
+			getLocalBridgeToken(startTargetKey) === startToken;
 		setManagedBusy(true);
 		managedStartInitiatedRef.current = true;
-		if (config.adapter !== "local-openai") {
+		if (startCfg.adapter !== "local-openai") {
 			updateConfig({ adapter: "local-openai" });
 		}
 		try {
 			const res = await startManagedLocalLlm(modelId, {
-				baseUrl: config.baseUrl,
-				gpuIndex: config.llmGpuIndex,
+				baseUrl: startCfg.baseUrl,
+				gpuIndex: startCfg.llmGpuIndex,
 				fetchImpl,
 			});
+			if (!isManagedOpStillValid()) return;
 			if (res.status) {
 				setManagedStatus(res.status);
 			} else if (res.ok) {
-				const st = await fetchManagedLocalLlmStatus(config.baseUrl, {
+				const st = await fetchManagedLocalLlmStatus(startCfg.baseUrl, {
 					fetchImpl,
 				});
+				if (!isManagedOpStillValid()) return;
 				if (st.ok) setManagedStatus(st.status);
 			}
 			if (!res.ok && res.error) {
@@ -2540,11 +2773,30 @@ export function LocalBridgeSettingsSection({
 				setStatusMessage(localizeBridgeError(res.error, t));
 			}
 		} finally {
-			setManagedBusy(false);
+			if (isManagedOpStillValid()) {
+				setManagedBusy(false);
+			}
 		}
 	};
 
 	const handleStopManagedModel = async () => {
+		const startOpSeq = managedOpSeqRef.current;
+		const startEpoch = accountEpochRef.current;
+		const startPairingGen = pairingGenRef.current;
+		const startTokenGen = getLocalBridgeTokenGeneration();
+		const startCfg = configRef.current;
+		const startTargetKey = getLocalBridgeTargetKey(startCfg);
+		const startToken = getLocalBridgeToken(startTargetKey);
+		if (!pairedRef.current || !startToken) return;
+		const isManagedOpStillValid = (): boolean =>
+			!isUnmountedRef.current &&
+			pairedRef.current &&
+			managedOpSeqRef.current === startOpSeq &&
+			accountEpochRef.current === startEpoch &&
+			pairingGenRef.current === startPairingGen &&
+			getLocalBridgeTokenGeneration() === startTokenGen &&
+			getLocalBridgeTargetKey(configRef.current) === startTargetKey &&
+			getLocalBridgeToken(startTargetKey) === startToken;
 		setManagedStopping(true);
 		setManagedBusy(true);
 		if (stopRefreshTimerRef.current !== null) {
@@ -2553,49 +2805,77 @@ export function LocalBridgeSettingsSection({
 		}
 		try {
 			const res = await stopManagedLocalLlm({
-				baseUrl: config.baseUrl,
+				baseUrl: startCfg.baseUrl,
 				fetchImpl,
 			});
+			if (!isManagedOpStillValid()) return;
 			if (res.status) {
 				setManagedStatus(res.status);
 			} else if (res.ok) {
-				const st = await fetchManagedLocalLlmStatus(config.baseUrl, {
+				const st = await fetchManagedLocalLlmStatus(startCfg.baseUrl, {
 					fetchImpl,
 				});
+				if (!isManagedOpStillValid()) return;
 				if (st.ok) setManagedStatus(st.status);
 			}
 			if (!res.ok && res.error) {
 				setStatusMessage(localizeBridgeError(res.error, t));
 			}
 		} finally {
-			setManagedStopping(false);
-			setManagedBusy(false);
+			if (isManagedOpStillValid()) {
+				setManagedStopping(false);
+				setManagedBusy(false);
+			}
 		}
+		if (!isManagedOpStillValid()) return;
 		void refreshManagedHardwareAndCatalog();
 		stopRefreshTimerRef.current = setTimeout(() => {
 			stopRefreshTimerRef.current = null;
+			if (!isManagedOpStillValid()) return;
 			void refreshManagedHardwareAndCatalog();
 		}, 1500);
 	};
 
 	const handleCancelManagedDownload = async () => {
+		const startOpSeq = managedOpSeqRef.current;
+		const startEpoch = accountEpochRef.current;
+		const startPairingGen = pairingGenRef.current;
+		const startTokenGen = getLocalBridgeTokenGeneration();
+		const startCfg = configRef.current;
+		const startTargetKey = getLocalBridgeTargetKey(startCfg);
+		const startToken = getLocalBridgeToken(startTargetKey);
+		if (!pairedRef.current || !startToken) return;
+		const isManagedOpStillValid = (): boolean =>
+			!isUnmountedRef.current &&
+			pairedRef.current &&
+			managedOpSeqRef.current === startOpSeq &&
+			accountEpochRef.current === startEpoch &&
+			pairingGenRef.current === startPairingGen &&
+			getLocalBridgeTokenGeneration() === startTokenGen &&
+			getLocalBridgeTargetKey(configRef.current) === startTargetKey &&
+			getLocalBridgeToken(startTargetKey) === startToken;
 		setManagedBusy(true);
 		try {
 			const res = await cancelManagedLocalLlmDownload({
-				baseUrl: config.baseUrl,
+				baseUrl: startCfg.baseUrl,
 				fetchImpl,
 			});
+			if (!isManagedOpStillValid()) return;
 			if (res.status) {
 				setManagedStatus(res.status);
 			} else if (res.ok) {
-				const st = await fetchManagedLocalLlmStatus(config.baseUrl, {
+				const st = await fetchManagedLocalLlmStatus(startCfg.baseUrl, {
 					fetchImpl,
 				});
+				if (!isManagedOpStillValid()) return;
 				if (st.ok) setManagedStatus(st.status);
 			}
 		} finally {
-			setManagedBusy(false);
+			if (isManagedOpStillValid()) {
+				setManagedBusy(false);
+			}
 		}
+		if (!isManagedOpStillValid()) return;
 		void refreshManagedHardwareAndCatalog();
 	};
 
@@ -2607,14 +2887,32 @@ export function LocalBridgeSettingsSection({
 					)
 				: true;
 		if (!confirmed) return;
+		const startOpSeq = managedOpSeqRef.current;
+		const startEpoch = accountEpochRef.current;
+		const startPairingGen = pairingGenRef.current;
+		const startTokenGen = getLocalBridgeTokenGeneration();
+		const startCfg = configRef.current;
+		const startTargetKey = getLocalBridgeTargetKey(startCfg);
+		const startToken = getLocalBridgeToken(startTargetKey);
+		if (!pairedRef.current || !startToken) return;
+		const isManagedOpStillValid = (): boolean =>
+			!isUnmountedRef.current &&
+			pairedRef.current &&
+			managedOpSeqRef.current === startOpSeq &&
+			accountEpochRef.current === startEpoch &&
+			pairingGenRef.current === startPairingGen &&
+			getLocalBridgeTokenGeneration() === startTokenGen &&
+			getLocalBridgeTargetKey(configRef.current) === startTargetKey &&
+			getLocalBridgeToken(startTargetKey) === startToken;
 		setManagedDeletingModelId(m.id);
 		setManagedBusy(true);
 		setStatusMessage(null);
 		try {
 			const res = await deleteManagedLocalLlmModel(m.id, {
-				baseUrl: config.baseUrl,
+				baseUrl: startCfg.baseUrl,
 				fetchImpl,
 			});
+			if (!isManagedOpStillValid()) return;
 			if (res.status) {
 				setManagedStatus(res.status);
 			}
@@ -2630,14 +2928,19 @@ export function LocalBridgeSettingsSection({
 			}
 			await refreshManagedHardwareAndCatalog();
 		} finally {
-			setManagedDeletingModelId(null);
-			setManagedBusy(false);
+			if (isManagedOpStillValid()) {
+				setManagedDeletingModelId(null);
+				setManagedBusy(false);
+			}
 		}
 	};
 
 	const handlePair = async () => {
 		const trimmed = pairCode.trim();
 		if (!trimmed) return;
+		abortPendingQuickConnect();
+		manualTargetChangeSeqRef.current += 1;
+		targetChangeSeqRef.current += 1;
 		const startEpoch = accountEpochRef.current;
 		const startTargetChangeSeq = targetChangeSeqRef.current;
 		const startAccountToken = effectiveAccountToken;
@@ -2748,21 +3051,51 @@ export function LocalBridgeSettingsSection({
 
 	const handleRevoke = async () => {
 		abortPendingAccountBind();
+		abortPendingQuickConnect();
+		manualPairAbortRef.current?.abort();
+		manualPairAbortRef.current = null;
+		desktopPairAbortRef.current?.abort();
+		desktopPairAbortRef.current = null;
+		targetChangeSeqRef.current += 1;
+		manualTargetChangeSeqRef.current += 1;
+		invalidatePendingManagedOps();
+		const startEpoch = accountEpochRef.current;
+		const startTargetChangeSeq = targetChangeSeqRef.current;
+		const startPairingGen = pairingGenRef.current;
+		const revokeCfg = configRef.current;
+		const startTargetKey = getLocalBridgeTargetKey(revokeCfg);
+		const isRevokeStillCurrent = (): boolean =>
+			!isUnmountedRef.current &&
+			accountEpochRef.current === startEpoch &&
+			targetChangeSeqRef.current === startTargetChangeSeq &&
+			pairingGenRef.current === startPairingGen &&
+			getLocalBridgeTargetKey(configRef.current) === startTargetKey &&
+			!getLocalBridgeToken(startTargetKey);
 		setBusy(true);
 		setStatusMessage(null);
 		try {
-			await revokeLocalBridge(config.baseUrl, undefined, fetchImpl, {
-				transportMode: config.transportMode,
-				relayUrl: config.relayUrl,
-				bridgeId: config.bridgeId,
+			await revokeLocalBridge(revokeCfg.baseUrl, undefined, fetchImpl, {
+				transportMode: revokeCfg.transportMode,
+				relayUrl: revokeCfg.relayUrl,
+				bridgeId: revokeCfg.bridgeId,
 			});
+			if (!isRevokeStillCurrent()) return;
+			pairingGenRef.current += 1;
+			pendingPairSuccessRef.current = null;
+			setAuthReadyTargetKey(null);
 			setPaired(false);
 			setEnabled(false);
 			deactivateLocalBridgeEngine();
 			onBridgeDeactivated?.();
 			setStatusMessage(t("localBridge.statusUnpaired"));
 		} finally {
-			setBusy(false);
+			if (
+				!isUnmountedRef.current &&
+				accountEpochRef.current === startEpoch &&
+				targetChangeSeqRef.current === startTargetChangeSeq
+			) {
+				setBusy(false);
+			}
 		}
 	};
 
@@ -3625,6 +3958,7 @@ export function LocalBridgeSettingsSection({
 				<MasterBridgeSyncPanel
 					bridgeConfig={config}
 					paired={paired}
+					pairingGeneration={pairAuthCheckTick}
 					fetchImpl={fetchImpl}
 					accountSnapshot={accountSnapshot}
 					discoveryClient={discoveryClient}

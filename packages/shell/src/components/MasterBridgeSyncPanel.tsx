@@ -21,7 +21,10 @@ import {
 import {
 	type LocalBridgeConfig,
 	formatSafeBridgeDisplayName,
+	getLocalBridgeTokenGeneration,
 	loadLocalBridgeConfig,
+	onLocalBridgeTokenCleared,
+	onLocalBridgeTokenSet,
 } from "../lib/web-runtime/local-bridge-client";
 import {
 	MasterBridgeSyncClient,
@@ -36,6 +39,8 @@ import "./MasterBridgeAndVisionUi.css";
 export interface MasterBridgeSyncPanelProps {
 	bridgeConfig?: LocalBridgeConfig;
 	paired: boolean;
+	/** Monotonic pairing generation from parent to fence same-target re-pair races. */
+	pairingGeneration?: number;
 	fetchImpl?: typeof fetch;
 	/** Optional pre-configured sync client (for DI/tests or shared singleton). */
 	syncClient?: MasterBridgeSyncClient;
@@ -311,6 +316,7 @@ function applyOptimisticPromotion(
 export function MasterBridgeSyncPanel({
 	bridgeConfig,
 	paired,
+	pairingGeneration,
 	fetchImpl,
 	syncClient,
 	mobilePolicy,
@@ -750,9 +756,26 @@ export function MasterBridgeSyncPanel({
 		setLastSyncedAt(cached?.updatedAt || cached?.cachedAt || "");
 	}, [client]);
 
+	useEffect(() => {
+		const handleTokenTransition = () => {
+			syncTargetSeqRef.current += 1;
+			setDevicesBusy(false);
+			setSyncBusy(false);
+			setRevokingTokenId(null);
+			setErrorMessage(null);
+		};
+		const unsubSet = onLocalBridgeTokenSet(handleTokenTransition);
+		const unsubCleared = onLocalBridgeTokenCleared(handleTokenTransition);
+		return () => {
+			unsubSet();
+			unsubCleared();
+		};
+	}, []);
+
 	const prevSyncTargetRef = useRef<{
 		paired: boolean;
 		targetKey: string;
+		pairingGeneration: number | undefined;
 	}>({
 		paired,
 		targetKey: [
@@ -761,6 +784,7 @@ export function MasterBridgeSyncPanel({
 			bridgeConfig?.bridgeId ?? "",
 			bridgeConfig?.baseUrl ?? "",
 		].join("|"),
+		pairingGeneration,
 	});
 	useEffect(() => {
 		const nextTargetKey = [
@@ -772,8 +796,13 @@ export function MasterBridgeSyncPanel({
 		const prev = prevSyncTargetRef.current;
 		const targetChanged = prev.targetKey !== nextTargetKey;
 		const becameUnpaired = prev.paired && !paired;
-		prevSyncTargetRef.current = { paired, targetKey: nextTargetKey };
-		if (targetChanged || becameUnpaired) {
+		const generationChanged = prev.pairingGeneration !== pairingGeneration;
+		prevSyncTargetRef.current = {
+			paired,
+			targetKey: nextTargetKey,
+			pairingGeneration,
+		};
+		if (targetChanged || becameUnpaired || generationChanged) {
 			syncTargetSeqRef.current += 1;
 			setDevices([]);
 			setDevicesLoaded(false);
@@ -787,6 +816,7 @@ export function MasterBridgeSyncPanel({
 		}
 	}, [
 		paired,
+		pairingGeneration,
 		bridgeConfig?.transportMode,
 		bridgeConfig?.relayUrl,
 		bridgeConfig?.bridgeId,
@@ -1018,10 +1048,12 @@ export function MasterBridgeSyncPanel({
 		if (!paired) return;
 		const reqSeq = syncTargetSeqRef.current;
 		const reqAccountEpoch = accountEpochRef.current;
+		const reqTokenGen = getLocalBridgeTokenGeneration();
 		const isStale = () =>
 			!mountedRef.current ||
 			syncTargetSeqRef.current !== reqSeq ||
-			accountEpochRef.current !== reqAccountEpoch;
+			accountEpochRef.current !== reqAccountEpoch ||
+			getLocalBridgeTokenGeneration() !== reqTokenGen;
 		setDevicesBusy(true);
 		Logger.debug("MasterBridgeSyncPanel", "listPairedDevices start");
 		try {
@@ -1041,16 +1073,18 @@ export function MasterBridgeSyncPanel({
 	useEffect(() => {
 		if (!paired || !shouldAutoLoad) return;
 		void loadDevices();
-	}, [paired, shouldAutoLoad, loadDevices]);
+	}, [paired, shouldAutoLoad, pairingGeneration, loadDevices]);
 
 	const handleSyncNow = useCallback(async () => {
 		if (!paired || syncBusy) return;
 		const reqSeq = syncTargetSeqRef.current;
 		const reqAccountEpoch = accountEpochRef.current;
+		const reqTokenGen = getLocalBridgeTokenGeneration();
 		const isStale = () =>
 			!mountedRef.current ||
 			syncTargetSeqRef.current !== reqSeq ||
-			accountEpochRef.current !== reqAccountEpoch;
+			accountEpochRef.current !== reqAccountEpoch ||
+			getLocalBridgeTokenGeneration() !== reqTokenGen;
 		setSyncBusy(true);
 		setErrorMessage(null);
 		Logger.debug("MasterBridgeSyncPanel", "pullSnapshot start", {
@@ -1086,10 +1120,12 @@ export function MasterBridgeSyncPanel({
 			if (!paired || revokingTokenId) return;
 			const reqSeq = syncTargetSeqRef.current;
 			const reqAccountEpoch = accountEpochRef.current;
+			const reqTokenGen = getLocalBridgeTokenGeneration();
 			const isStale = () =>
 				!mountedRef.current ||
 				syncTargetSeqRef.current !== reqSeq ||
-				accountEpochRef.current !== reqAccountEpoch;
+				accountEpochRef.current !== reqAccountEpoch ||
+				getLocalBridgeTokenGeneration() !== reqTokenGen;
 			setRevokingTokenId(tokenId);
 			setErrorMessage(null);
 			Logger.debug("MasterBridgeSyncPanel", "revokePairedDevice start", {

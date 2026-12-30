@@ -711,4 +711,112 @@ describe("chat turn adapter fallback (safety net)", () => {
 		expect(urls.some((u) => u.endsWith("/v1/adapters"))).toBe(false);
 		expect(loadLocalBridgeConfig().adapter).toBe("ssh");
 	});
+
+	it("R12 B2: delayed pre-chat Master snapshot and delayed ensureAvailableLocalBridgeAdapter do not overwrite a newer bridge target/config", async () => {
+		const cfgA = {
+			baseUrl: "http://127.0.0.1:4101",
+			adapter: "agy" as const,
+			model: "model-a",
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+		const cfgB = {
+			baseUrl: "http://127.0.0.1:4202",
+			adapter: "codex" as const,
+			model: "model-b",
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+		saveLocalBridgeConfig(cfgA);
+		sessionStorage.clear();
+		localStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok-bridge-a");
+
+		// 1. Delayed pre-chat /v1/master-state/snapshot
+		let resolveSnap!: (res: Response) => void;
+		const snapGate = new Promise<Response>((resolve) => {
+			resolveSnap = resolve;
+		});
+		const streamUrls: string[] = [];
+		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url.includes("/v1/master-state/snapshot")) {
+				return snapGate;
+			}
+			streamUrls.push(url);
+			return sseResponse("event: done\ndata: {}\n\n");
+		});
+		const emitted: Record<string, unknown>[] = [];
+		const agent = createLocalBridgeAgent({
+			emit: (_event, payload) => {
+				emitted.push(JSON.parse(payload) as Record<string, unknown>);
+			},
+			fetchImpl: fetchMock as typeof fetch,
+		});
+
+		agent.sendLine(chatLine("req-b2-snap"));
+		await vi.waitFor(() => {
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+		});
+
+		// Switch to Bridge B while Bridge A's pre-chat snapshot is still in flight
+		saveLocalBridgeConfig(cfgB);
+		localStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok-bridge-b");
+
+		resolveSnap(
+			jsonResponse({
+				data: {
+					settings: {
+						bridgeAdapter: "claude",
+						bridgeModel: "claude-stale-from-a",
+					},
+				},
+			}),
+		);
+		await waitForTerminal(emitted);
+
+		expect(emitted.at(-1)).toMatchObject({
+			type: "error",
+			requestId: "req-b2-snap",
+			code: "local_bridge_unpaired",
+		});
+		expect(streamUrls).toEqual([]);
+		// Bridge B's config must remain intact
+		expect(loadLocalBridgeConfig().baseUrl).toBe(cfgB.baseUrl);
+		expect(loadLocalBridgeConfig().adapter).toBe("codex");
+		expect(loadLocalBridgeConfig().model).toBe("model-b");
+
+		// 2. Delayed ensureAvailableLocalBridgeAdapter while switching back to Bridge C
+		let resolveAdapters!: (res: Response) => void;
+		const adaptersGate = new Promise<Response>((resolve) => {
+			resolveAdapters = resolve;
+		});
+		const adaptersFetch = vi.fn(async () => adaptersGate);
+		const ensurePromise = ensureAvailableLocalBridgeAdapter({
+			baseUrl: cfgB.baseUrl,
+			token: "tok-bridge-b",
+			fetchImpl: adaptersFetch as typeof fetch,
+		});
+		await vi.waitFor(() => {
+			expect(adaptersFetch).toHaveBeenCalledTimes(1);
+		});
+
+		const cfgC = {
+			baseUrl: "http://127.0.0.1:4303",
+			adapter: "agy" as const,
+			model: "model-c",
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+		saveLocalBridgeConfig(cfgC);
+
+		resolveAdapters(
+			jsonResponse({
+				adapters: adapterList(["claude"], ["codex", "agy"]),
+			}),
+		);
+		expect(await ensurePromise).toBeNull();
+		expect(loadLocalBridgeConfig().baseUrl).toBe(cfgC.baseUrl);
+		expect(loadLocalBridgeConfig().adapter).toBe("agy");
+		expect(loadLocalBridgeConfig().model).toBe("model-c");
+	});
 });

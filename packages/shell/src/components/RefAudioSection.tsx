@@ -56,6 +56,7 @@ import {
 	startRefRecording,
 } from "../lib/voice/ref-recorder";
 import {
+	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
 	loadLocalBridgeConfig,
 } from "../lib/web-runtime/local-bridge-client";
@@ -300,13 +301,14 @@ export function RefAudioSection({
 	const config = loadConfig();
 	const isDesktopLocalVoice = config?.ttsProvider === "naia-local-voice";
 	const isOmniConfig = isOmniModel(config?.provider ?? "", config?.model ?? "");
+	const bridgeCfg = loadLocalBridgeConfig();
 	const isBridgeVoiceRef =
 		bridgeVoiceRef ??
 		(config?.ttsProvider === "naia-local-bridge" ||
 			(isWebMode() &&
 				!isOmniConfig &&
-				Boolean(getLocalBridgeToken()) &&
-				loadLocalBridgeConfig().useLocalBridgeVoice === true));
+				Boolean(getLocalBridgeToken(getLocalBridgeTargetKey(bridgeCfg))) &&
+				bridgeCfg.useLocalBridgeVoice === true));
 	const isLocal = isDesktopLocalVoice || isBridgeVoiceRef;
 	// The persisted facade URL is available before the local runtime has finished
 	// starting. Subscribe to CASCADE_READY so a failed initial request is retried

@@ -359,4 +359,104 @@ for term in ('xterm', 'dumb'):
    handle.dispose();
   }
  });
+
+ it("R12 N3: updates Connect URL with rotated pairing code on [p] -> [n] and subsequent [p] in both loopback and relay modes", async () => {
+  // 1. Loopback mode with buildConnectUrl callback
+  {
+   const input = tty();
+   const output = new PassThrough();
+   let text = "";
+   output.on("data", (chunk) => { text += chunk.toString(); });
+   const quit = vi.fn();
+   const ask = vi.fn().mockResolvedValueOnce("n").mockResolvedValueOnce("");
+   const buildConnectUrl = (code: string) =>
+    `https://www.naia.land/app#bridge_url=http%3A%2F%2F127.0.0.1%3A3940&code=${code}`;
+   const handle = startLiveConsole({
+    stdin: input,
+    stdout: output,
+    env: { TERM: "dumb", NO_COLOR: "1" },
+    config: await consoleConfig(),
+    configPath: "config.json",
+    stateDir: "state",
+    baseUrl: "http://127.0.0.1:3940",
+    version: "1",
+    updateRuntimeConfig: vi.fn(),
+    pairingStore: { generateCode: () => ({ code: "654321", expiresAt: 0 }) },
+    pairingCode: "111111",
+    connectUrl: buildConnectUrl("111111"),
+    buildConnectUrl,
+    onQuit: quit,
+    ask,
+    detectGpus: async () => [],
+    discoverProviders: async () => [],
+    probeVoice: async () => ({ reachable: false, ttsReady: false, url: "" }),
+   });
+   try {
+    input.write("p\n");
+    await vi.waitFor(() => expect(text).toContain("Pairing code: 654321"));
+    expect(text).toContain(`Connect: ${buildConnectUrl("654321")}`);
+    const afterFirstRotate = text.length;
+    input.write("p\n");
+    await vi.waitFor(() => expect(text.slice(afterFirstRotate)).toContain("Pairing code: 654321"));
+    expect(text.slice(afterFirstRotate)).toContain(`Connect: ${buildConnectUrl("654321")}`);
+    expect(text.slice(afterFirstRotate)).not.toContain("111111");
+    input.write("q\n");
+    await handle.done;
+    expect(quit).toHaveBeenCalledOnce();
+   } finally {
+    handle.dispose();
+   }
+  }
+
+  // 2. Relay mode with fallback URL replacement (no buildConnectUrl provided)
+  {
+   const input = tty();
+   const output = new PassThrough();
+   let text = "";
+   output.on("data", (chunk) => { text += chunk.toString(); });
+   const quit = vi.fn();
+   const rotate = vi.fn();
+   const ask = vi.fn().mockResolvedValueOnce("n").mockResolvedValueOnce("");
+   const initialRelayUrl =
+    "https://www.naia.land/app#relay_url=wss%3A%2F%2Fapi.naia.land&bridge_id=br_relay_1&code=222222";
+   const rotatedRelayUrl =
+    "https://www.naia.land/app#relay_url=wss%3A%2F%2Fapi.naia.land&bridge_id=br_relay_1&code=987654";
+   const handle = startLiveConsole({
+    stdin: input,
+    stdout: output,
+    env: { TERM: "dumb", NO_COLOR: "1" },
+    config: { ...(await consoleConfig()), relayEnabled: true, relayUrl: "wss://api.naia.land" },
+    configPath: "config.json",
+    stateDir: "state",
+    baseUrl: "http://127.0.0.1:3940",
+    version: "1",
+    updateRuntimeConfig: vi.fn(),
+    relayClient: { bridgeId: "br_relay_1", getState: () => "connected", reconnectNow: vi.fn(), updatePairingCode: rotate },
+    pairingStore: { generateCode: () => ({ code: "987654", expiresAt: 0 }) },
+    pairingCode: "222222",
+    connectUrl: initialRelayUrl,
+    onQuit: quit,
+    ask,
+    detectGpus: async () => [],
+    discoverProviders: async () => [],
+    probeVoice: async () => ({ reachable: false, ttsReady: false, url: "" }),
+   });
+   try {
+    input.write("p\n");
+    await vi.waitFor(() => expect(text).toContain("Pairing code: 987654"));
+    expect(rotate).toHaveBeenCalledWith("987654");
+    expect(text).toContain(`Connect: ${rotatedRelayUrl}`);
+    const afterFirstRotate = text.length;
+    input.write("p\n");
+    await vi.waitFor(() => expect(text.slice(afterFirstRotate)).toContain("Pairing code: 987654"));
+    expect(text.slice(afterFirstRotate)).toContain(`Connect: ${rotatedRelayUrl}`);
+    expect(text.slice(afterFirstRotate)).not.toContain("222222");
+    input.write("q\n");
+    await handle.done;
+    expect(quit).toHaveBeenCalledOnce();
+   } finally {
+    handle.dispose();
+   }
+  }
+ });
 });
