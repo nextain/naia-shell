@@ -2006,9 +2006,13 @@ export function LocalBridgeSettingsSection({
 		(patch: Partial<LocalBridgeConfig>): LocalBridgeConfig => {
 			const prevTargetKey = getLocalBridgeTargetKey(configRef.current);
 			const storedTokenTarget = getLocalBridgeTokenTargetKey();
+			const nextTransportMode =
+				patch.transportMode ??
+				loadLocalBridgeConfig().transportMode ??
+				configRef.current.transportMode;
 			const nextCfg = updateConfig({
 				...patch,
-				embeddedSidecar: undefined,
+				embeddedSidecar: nextTransportMode === "relay" ? undefined : false,
 			});
 			const nextTargetKey = getLocalBridgeTargetKey(nextCfg);
 			if (nextTargetKey !== prevTargetKey) {
@@ -2052,7 +2056,7 @@ export function LocalBridgeSettingsSection({
 				const nextCfg = applyManualTargetConfigPatch({
 					transportMode: "http",
 					baseUrl: trimmed,
-					embeddedSidecar: undefined,
+					embeddedSidecar: false,
 				});
 				const nextTargetKey = getLocalBridgeTargetKey(nextCfg);
 				if (
@@ -3061,7 +3065,8 @@ export function LocalBridgeSettingsSection({
 			if (res.ok) {
 				const commitCfg: LocalBridgeConfig = {
 					...pairCfg,
-					embeddedSidecar: undefined,
+					embeddedSidecar:
+						pairCfg.transportMode === "relay" ? undefined : false,
 					persistToken: configRef.current.persistToken,
 				};
 				const nextPairingGen = ++pairingGenRef.current;

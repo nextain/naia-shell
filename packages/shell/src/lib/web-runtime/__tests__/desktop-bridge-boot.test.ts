@@ -1438,7 +1438,7 @@ describe("desktop-bridge-boot (#11 zero-setup auto-master boot)", () => {
 			getLocalBridgeToken("http|http://127.0.0.1:45002"),
 		).toBe("tok_45002");
 
-		// Guard 1: Manually paired external loopback bridge (embeddedSidecar unset) -> skipped
+		// Guard 1a: Explicitly manual external loopback bridge (embeddedSidecar: false, same bridgeId) -> skipped
 		resetDesktopBridgeBootStateForTests();
 		sidecarPort = 45003;
 		sidecarCode = "333333";
@@ -1448,8 +1448,10 @@ describe("desktop-bridge-boot (#11 zero-setup auto-master boot)", () => {
 			persistToken: true,
 			transportMode: "http" as const,
 			bridgeId: "br_same_pc",
+			embeddedSidecar: false,
 		};
 		saveLocalBridgeConfig(extCfg);
+		expect(loadLocalBridgeConfig().embeddedSidecar).toBe(false);
 		setLocalBridgeToken("tok_ext", true, getLocalBridgeTargetKey(extCfg));
 		const activateExt = vi.fn();
 		const startResults: Awaited<
@@ -1477,11 +1479,54 @@ describe("desktop-bridge-boot (#11 zero-setup auto-master boot)", () => {
 			getAccountToken: () => null,
 		});
 		expect(bootExt.status).toBe("skipped");
-		expect(startResults[0]).toMatchObject({
+		expect(startResults.at(-1)).toMatchObject({
 			ok: false,
 			message: "external_session_active",
 		});
 		expect(activateExt).not.toHaveBeenCalled();
+
+		// Guard 1b: Manual loopback bridge with no bridgeId (bridgeId: undefined) -> skipped
+		resetDesktopBridgeBootStateForTests();
+		const noBridgeIdCfg = {
+			baseUrl: "http://127.0.0.1:45001",
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+		saveLocalBridgeConfig(noBridgeIdCfg);
+		setLocalBridgeToken(
+			"tok_no_bridge_id",
+			true,
+			getLocalBridgeTargetKey(noBridgeIdCfg),
+		);
+		const activateNoBridgeId = vi.fn();
+		const bootNoBridgeId = await ensureDesktopBridgeAutoMasterBoot({
+			isDesktopWebCore: () => true,
+			isMasWebCore: () => false,
+			isDesktopBridgeIpcAvailable: () => true,
+			autoStartAndPair: async (deps) => {
+				const res = await autoStartAndPairDesktopBridge({
+					...deps,
+					workspaceAllow: [],
+					allowExec: false,
+					allowBrowser: false,
+					relayUrl: "",
+					invokeFn,
+					fetchImpl: fetchImpl as unknown as typeof fetch,
+				});
+				startResults.push(res);
+				return res;
+			},
+			activateEngine: activateNoBridgeId,
+			bindAccount: vi.fn(),
+			getAccountToken: () => null,
+		});
+		expect(bootNoBridgeId.status).toBe("skipped");
+		expect(startResults.at(-1)).toMatchObject({
+			ok: false,
+			message: "external_session_active",
+		});
+		expect(activateNoBridgeId).not.toHaveBeenCalled();
 
 		// Guard 2: Active relay session -> skipped
 		resetDesktopBridgeBootStateForTests();
@@ -1518,7 +1563,7 @@ describe("desktop-bridge-boot (#11 zero-setup auto-master boot)", () => {
 			getAccountToken: () => null,
 		});
 		expect(bootRelay.status).toBe("skipped");
-		expect(startResults[1]).toMatchObject({
+		expect(startResults.at(-1)).toMatchObject({
 			ok: false,
 			message: "external_session_active",
 		});
@@ -1562,10 +1607,99 @@ describe("desktop-bridge-boot (#11 zero-setup auto-master boot)", () => {
 			getAccountToken: () => null,
 		});
 		expect(bootOther.status).toBe("skipped");
-		expect(startResults[2]).toMatchObject({
+		expect(startResults.at(-1)).toMatchObject({
 			ok: false,
 			message: "external_session_active",
 		});
 		expect(activateOther).not.toHaveBeenCalled();
+	});
+
+	it("R21 fix4: pre-upgrade desktop config without embeddedSidecar recovers across ephemeral port change and upgrades to embeddedSidecar: true", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		resetDesktopBridgeBootStateForTests();
+
+		const preUpgradeCfg = {
+			baseUrl: "http://127.0.0.1:45001",
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+			bridgeId: "br_same_pc",
+		};
+		saveLocalBridgeConfig(preUpgradeCfg);
+		expect(loadLocalBridgeConfig().embeddedSidecar).toBeUndefined();
+		setLocalBridgeToken(
+			"tok_pre_upgrade_45001",
+			true,
+			getLocalBridgeTargetKey(preUpgradeCfg),
+		);
+
+		const pairUrls: string[] = [];
+		const invokeFn = vi.fn(async (cmd: string) => {
+			if (cmd === "naia_bridge_sidecar_start") {
+				return {
+					running: true,
+					mode: "embedded",
+					host: "127.0.0.1",
+					port: 45002,
+					pairing_code: "222222",
+					bridge_id: "br_same_pc",
+					error: null,
+				};
+			}
+			return true;
+		});
+		const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			pairUrls.push(url);
+			return new Response(
+				JSON.stringify({
+					token: "tok_upgraded_45002",
+					tokenId: "tid_45002",
+					expiresAt: Date.now() + 60_000,
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		});
+
+		const activateEngine = vi.fn();
+		const res = await ensureDesktopBridgeAutoMasterBoot({
+			isDesktopWebCore: () => true,
+			isMasWebCore: () => false,
+			isDesktopBridgeIpcAvailable: () => true,
+			autoStartAndPair: (deps) =>
+				autoStartAndPairDesktopBridge({
+					...deps,
+					workspaceAllow: [],
+					allowExec: false,
+					allowBrowser: false,
+					relayUrl: "",
+					invokeFn,
+					fetchImpl: fetchImpl as unknown as typeof fetch,
+				}),
+			activateEngine,
+			bindAccount: vi.fn(),
+			getAccountToken: () => null,
+		});
+
+		expect(res).toEqual({
+			status: "started_unbound",
+			baseUrl: "http://127.0.0.1:45002",
+			bridgeId: "br_same_pc",
+		});
+		expect(pairUrls).toContain("http://127.0.0.1:45002/v1/pair/exchange");
+		expect(activateEngine).toHaveBeenCalledTimes(1);
+		expect(activateEngine).toHaveBeenCalledWith({
+			baseUrl: "http://127.0.0.1:45002",
+		});
+		expect(loadLocalBridgeConfig()).toMatchObject({
+			baseUrl: "http://127.0.0.1:45002",
+			transportMode: "http",
+			bridgeId: "br_same_pc",
+			embeddedSidecar: true,
+		});
+		expect(getLocalBridgeToken("http|http://127.0.0.1:45002")).toBe(
+			"tok_upgraded_45002",
+		);
 	});
 });

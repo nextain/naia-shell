@@ -821,8 +821,8 @@ export function loadLocalBridgeConfig(): LocalBridgeConfig {
 					? parsed.bridgeId.trim()
 					: undefined,
 			embeddedSidecar:
-				transportMode !== "relay" && parsed.embeddedSidecar === true
-					? true
+				transportMode !== "relay" && typeof parsed.embeddedSidecar === "boolean"
+					? parsed.embeddedSidecar
 					: undefined,
 		};
 	} catch {
@@ -860,8 +860,9 @@ export function saveLocalBridgeConfig(config: LocalBridgeConfig): void {
 		transportMode: effectiveTransportMode,
 		relayUrl: config.relayUrl?.trim() || undefined,
 		bridgeId: config.bridgeId?.trim() || undefined,
-		...(effectiveTransportMode !== "relay" && config.embeddedSidecar === true
-			? { embeddedSidecar: true }
+		...(effectiveTransportMode !== "relay" &&
+		typeof config.embeddedSidecar === "boolean"
+			? { embeddedSidecar: config.embeddedSidecar }
 			: {}),
 	};
 	try {

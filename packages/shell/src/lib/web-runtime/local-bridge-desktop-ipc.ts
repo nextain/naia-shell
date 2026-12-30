@@ -813,7 +813,7 @@ export async function autoStartAndPairDesktopBridge(
 		const liveTargetKey = getLocalBridgeTargetKey(liveCfg);
 		const liveToken = getLocalBridgeToken(liveTargetKey);
 		const isSameEmbeddedBridgePortChange =
-			liveCfg.embeddedSidecar === true &&
+			liveCfg.embeddedSidecar !== false &&
 			liveCfg.transportMode !== "relay" &&
 			isLoopbackTargetUrl(liveCfg.baseUrl) &&
 			typeof liveCfg.bridgeId === "string" &&
