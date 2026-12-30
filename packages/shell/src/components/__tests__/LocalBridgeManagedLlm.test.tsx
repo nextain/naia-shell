@@ -106,12 +106,12 @@ describe("LocalBridgeSettingsSection Managed Local LLM & Zero-Friction UX", () =
 		localStorage.clear();
 		sessionStorage.clear();
 		clearLocalBridgeToken();
-		setLocalBridgeToken("test-token", true);
 		saveLocalBridgeConfig({
 			baseUrl: "http://127.0.0.1:41999",
 			adapter: "local-openai",
 			persistToken: true,
 		});
+		setLocalBridgeToken("test-token", true, "http|http://127.0.0.1:41999");
 	});
 
 	afterEach(() => {
@@ -1461,18 +1461,45 @@ describe("LocalBridgeSettingsSection Managed Local LLM & Zero-Friction UX", () =
 
 		const catalogB = {
 			...MOCK_CATALOG,
+			recommendedTier: "8gb_fallback" as const,
+			recommendedModelId: "bridge-b-model",
 			models: [
 				{
 					...MOCK_CATALOG.models[0]!,
 					id: "bridge-b-model",
 					alias: "bridge-b:8b",
 					label: "Bridge B Model",
+					tier: "8gb_fallback" as const,
+					defaultForTier: true,
 				},
 			],
 		};
 
-		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+		const staleCatalogA = {
+			...MOCK_CATALOG,
+			recommendedTier: "8gb_fallback" as const,
+			recommendedModelId: "stale-bridge-a-model",
+			models: [
+				{
+					...MOCK_CATALOG.models[0]!,
+					id: "stale-bridge-a-model",
+					alias: "stale-bridge-a:8b",
+					label: "Stale Bridge A Model",
+					tier: "8gb_fallback" as const,
+					defaultForTier: true,
+				},
+			],
+		};
+
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
 			const url = String(input);
+			if (url.endsWith("/v1/pair/exchange") && init?.method === "POST") {
+				return jsonRes({
+					token: "tok_cat_b",
+					tokenId: "tid-b5-2",
+					expiresAt: Date.now() + 60_000,
+				});
+			}
 			if (url.includes("/v1/local-llm/managed/catalog?refresh=1")) {
 				refreshCalls += 1;
 				return new Promise<Response>((resolve) => {
@@ -1532,18 +1559,63 @@ describe("LocalBridgeSettingsSection Managed Local LLM & Zero-Friction UX", () =
 		fireEvent.click(screen.getByTestId("local-bridge-managed-refresh-btn"));
 		await waitFor(() => expect(refreshCalls).toBe(1));
 
-		// Switch URL to Bridge B and pair cleanly
+		// Switch URL to Bridge B and pair cleanly through the real pairing flow
 		fireEvent.change(screen.getByTestId("local-bridge-url"), {
 			target: { value: "http://127.0.0.1:42002" },
 		});
-		setLocalBridgeToken("tok_cat_b", true, "http|http://127.0.0.1:42002");
+		fireEvent.change(screen.getByTestId("local-bridge-pair-code"), {
+			target: { value: "123456" },
+		});
+		fireEvent.click(screen.getByTestId("local-bridge-pair-btn"));
 
-		// Resolve stale Bridge A refresh with unsupported=false/404 and bogus error
+		// Ensure Bridge B's distinct catalog model loads and renders
+		await waitFor(() => {
+			expect(screen.getByText("Bridge B Model")).toBeTruthy();
+		});
+
+		// Resolve stale Bridge A refresh with 404/unsupported and bogus error
 		resolveRefreshA(jsonRes({ error: "stale_a_error" }, 404));
 		await new Promise((r) => setTimeout(r, 30));
 
-		// Bridge A's stale 404 must NOT set managedSupported(false) or show stale error
+		// Assert all 3 invariants after stale 404 settles:
+		// 1. Bridge B's distinct catalog model remains rendered and stale error/model is absent
+		expect(screen.getByTestId("local-bridge-managed-model-bridge-b-model")).toBeTruthy();
+		expect(screen.getByText("Bridge B Model")).toBeTruthy();
 		expect(screen.queryByText(/stale_a_error/)).toBeNull();
+		expect(screen.queryByText("Stale Bridge A Model")).toBeNull();
+		// 2. Managed LLM section stays supported/rendered
+		expect(screen.getByTestId("local-bridge-managed-llm-panel")).toBeTruthy();
+		// 3. Refresh button is NOT disabled
+		expect(
+			screen.getByTestId("local-bridge-managed-refresh-btn"),
+		).not.toBeDisabled();
+
+		// Also verify stale catalog payload (200 OK with stale model) cannot overwrite Bridge B
+		fireEvent.click(screen.getByTestId("local-bridge-managed-refresh-btn"));
+		await waitFor(() => expect(refreshCalls).toBe(2));
+
+		// Re-pair on Bridge B while refresh #2 is in flight so refresh #2 becomes stale
+		fireEvent.change(screen.getByTestId("local-bridge-pair-code"), {
+			target: { value: "654321" },
+		});
+		fireEvent.click(screen.getByTestId("local-bridge-pair-btn"));
+		await waitFor(() => {
+			expect(screen.getByText("Bridge B Model")).toBeTruthy();
+			expect(
+				screen.getByTestId("local-bridge-managed-refresh-btn"),
+			).not.toBeDisabled();
+		});
+
+		resolveRefreshA(jsonRes(staleCatalogA, 200));
+		await new Promise((r) => setTimeout(r, 30));
+
+		expect(screen.getByTestId("local-bridge-managed-model-bridge-b-model")).toBeTruthy();
+		expect(screen.getByText("Bridge B Model")).toBeTruthy();
+		expect(screen.queryByText("Stale Bridge A Model")).toBeNull();
+		expect(screen.getByTestId("local-bridge-managed-llm-panel")).toBeTruthy();
+		expect(
+			screen.getByTestId("local-bridge-managed-refresh-btn"),
+		).not.toBeDisabled();
 	});
 
 	it("R13 B6: same-target re-pair resets stuck managed busy state and restarts status polling", async () => {

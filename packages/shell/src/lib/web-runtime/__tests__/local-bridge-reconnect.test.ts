@@ -437,4 +437,67 @@ describe("reconnectPersistedLocalBridgeOnBoot", () => {
 		expect(status).toBe("direct");
 		expect(restoreMock).not.toHaveBeenCalled();
 	});
+
+	it("R13-fix1: scopes legacy untargeted token to default target even with no prior saved config", () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		// No LOCAL_BRIDGE_CONFIG_KEY saved yet; legacy untargeted token exists
+		localStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok_legacy_no_prior_cfg");
+		localStorage.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
+
+		const nextCfg = {
+			baseUrl: "http://127.0.0.1:4999",
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+		saveLocalBridgeConfig(nextCfg);
+
+		expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)).toBe(
+			"http|http://127.0.0.1:3940",
+		);
+		expect(getLocalBridgeToken("http|http://127.0.0.1:4999")).toBeNull();
+		expect(getLocalBridgeToken("http|http://127.0.0.1:3940")).toBe(
+			"tok_legacy_no_prior_cfg",
+		);
+	});
+
+	it("R13-fix1: fails closed and clears legacy untargeted token on QuotaExceededError when no prior config was saved", () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		// No LOCAL_BRIDGE_CONFIG_KEY saved yet; legacy untargeted token exists in sessionStorage
+		sessionStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok_legacy_quota_fail");
+		sessionStorage.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
+
+		const origSetItem = Storage.prototype.setItem;
+		const setItemSpy = vi
+			.spyOn(Storage.prototype, "setItem")
+			.mockImplementation(function (this: Storage, key: string, value: string) {
+				if (
+					(this === sessionStorage || this === localStorage) &&
+					key === LOCAL_BRIDGE_TOKEN_TARGET_KEY
+				) {
+					throw new DOMException("QuotaExceededError", "QuotaExceededError");
+				}
+				return origSetItem.call(this, key, value);
+			});
+
+		try {
+			const nextCfg = {
+				baseUrl: "http://127.0.0.1:4999",
+				adapter: "agy" as const,
+				persistToken: false,
+				transportMode: "http" as const,
+			};
+			saveLocalBridgeConfig(nextCfg);
+
+			expect(sessionStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+			expect(localStorage.getItem(LOCAL_BRIDGE_TOKEN_KEY)).toBeNull();
+			expect(getLocalBridgeToken()).toBeNull();
+			expect(getLocalBridgeToken("http|http://127.0.0.1:4999")).toBeNull();
+			expect(loadLocalBridgeConfig().baseUrl).toBe("http://127.0.0.1:4999");
+		} finally {
+			setItemSpy.mockRestore();
+		}
+	});
 });

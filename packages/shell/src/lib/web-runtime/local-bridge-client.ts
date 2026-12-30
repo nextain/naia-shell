@@ -857,42 +857,40 @@ export function saveLocalBridgeConfig(config: LocalBridgeConfig): void {
 	};
 	try {
 		if (typeof localStorage !== "undefined") {
-			if (hasSavedLocalBridgeConfig()) {
-				const prevTargetKey = getLocalBridgeTargetKey(loadLocalBridgeConfig());
-				const nextTargetKey = getLocalBridgeTargetKey(sanitized);
-				if (prevTargetKey !== nextTargetKey) {
-					const entry = readStoredLocalBridgeTokenEntry();
-					if (entry !== null && entry.targetKey === null) {
-						let associated = false;
-						try {
-							if (
-								entry.storage === "session" &&
-								typeof sessionStorage !== "undefined"
-							) {
-								sessionStorage.setItem(
-									LOCAL_BRIDGE_TOKEN_TARGET_KEY,
-									prevTargetKey,
-								);
-								associated =
-									sessionStorage
-										.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)
-										?.trim() === prevTargetKey;
-							} else if (entry.storage === "local") {
-								localStorage.setItem(
-									LOCAL_BRIDGE_TOKEN_TARGET_KEY,
-									prevTargetKey,
-								);
-								associated =
-									localStorage
-										.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)
-										?.trim() === prevTargetKey;
-							}
-						} catch {
-							associated = false;
+			const prevTargetKey = getLocalBridgeTargetKey(loadLocalBridgeConfig());
+			const nextTargetKey = getLocalBridgeTargetKey(sanitized);
+			if (prevTargetKey !== nextTargetKey) {
+				const entry = readStoredLocalBridgeTokenEntry();
+				if (entry !== null && entry.targetKey === null) {
+					let associated = false;
+					try {
+						if (
+							entry.storage === "session" &&
+							typeof sessionStorage !== "undefined"
+						) {
+							sessionStorage.setItem(
+								LOCAL_BRIDGE_TOKEN_TARGET_KEY,
+								prevTargetKey,
+							);
+							associated =
+								sessionStorage
+									.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)
+									?.trim() === prevTargetKey;
+						} else if (entry.storage === "local") {
+							localStorage.setItem(
+								LOCAL_BRIDGE_TOKEN_TARGET_KEY,
+								prevTargetKey,
+							);
+							associated =
+								localStorage
+									.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)
+									?.trim() === prevTargetKey;
 						}
-						if (!associated) {
-							clearLocalBridgeToken();
-						}
+					} catch {
+						associated = false;
+					}
+					if (!associated) {
+						clearLocalBridgeToken();
 					}
 				}
 			}

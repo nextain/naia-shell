@@ -1070,6 +1070,157 @@ describe("Wave 2 B3 UI Components", () => {
 			);
 			expect(screen.queryByTestId("master-sync-device-tok_stale_dev")).toBeNull();
 		});
+
+		it("R13-fix1: delayed Sync Now response from Bridge A cannot overwrite Bridge B rev:20 in persistent localStorage cache or UI", async () => {
+			localStorage.clear();
+			const bridgeId = "br_master_sync_race";
+			const sharedCache = new MasterStateLocalCache(localStorage);
+
+			let resolvePullA!: (res: MasterBridgeRpcResponse) => void;
+			let pullACalled = false;
+
+			const transportA: MasterBridgeRpcTransport = {
+				async request(
+					req: MasterBridgeRpcRequest,
+				): Promise<MasterBridgeRpcResponse> {
+					if (req.method === "GET" && req.path === "/v1/master-state/devices") {
+						return { status: 200, body: { devices: [] } };
+					}
+					if (
+						req.method === "GET" &&
+						req.path.startsWith("/v1/master-state/snapshot")
+					) {
+						pullACalled = true;
+						return new Promise<MasterBridgeRpcResponse>((resolve) => {
+							resolvePullA = resolve;
+						});
+					}
+					return { status: 404, body: { error: "not_found" } };
+				},
+			};
+
+			const transportB: MasterBridgeRpcTransport = {
+				async request(
+					req: MasterBridgeRpcRequest,
+				): Promise<MasterBridgeRpcResponse> {
+					if (req.method === "GET" && req.path === "/v1/master-state/devices") {
+						return { status: 200, body: { devices: [] } };
+					}
+					if (
+						req.method === "GET" &&
+						req.path.startsWith("/v1/master-state/snapshot")
+					) {
+						return {
+							status: 200,
+							body: {
+								protocolVersion: 1,
+								schemaVersion: 1,
+								bridgeId,
+								masterEpoch: 2,
+								stateRev: 20,
+								unchanged: false,
+								data: { settings: { locale: "ko" } },
+								updatedAt: "2026-12-30T05:00:00.000Z",
+							},
+						};
+					}
+					return { status: 404, body: { error: "not_found" } };
+				},
+			};
+
+			const clientA = new MasterBridgeSyncClient({
+				transport: transportA,
+				bridgeId,
+				deviceId: "dev-pc-a",
+				cache: sharedCache,
+			});
+			const clientB = new MasterBridgeSyncClient({
+				transport: transportB,
+				bridgeId,
+				deviceId: "dev-pc-b",
+				cache: sharedCache,
+			});
+
+			const { rerender } = render(
+				<MasterBridgeSyncPanel
+					paired={true}
+					syncClient={clientA}
+					bridgeConfig={{
+						baseUrl: "http://127.0.0.1:43001",
+						adapter: "agy",
+						persistToken: true,
+						transportMode: "http",
+						bridgeId,
+					}}
+				/>,
+			);
+
+			const syncBtnA = screen.getByTestId(
+				"master-sync-now-btn",
+			) as HTMLButtonElement;
+			await waitFor(() => expect(syncBtnA.disabled).toBe(false));
+
+			// Click Sync Now on Bridge A (pullSnapshot rev:5 held in flight)
+			fireEvent.click(syncBtnA);
+			await waitFor(() => expect(pullACalled).toBe(true));
+
+			// While Bridge A's Sync Now is in flight, switch panel to Bridge B
+			rerender(
+				<MasterBridgeSyncPanel
+					paired={true}
+					syncClient={clientB}
+					bridgeConfig={{
+						baseUrl: "http://127.0.0.1:43002",
+						adapter: "agy",
+						persistToken: true,
+						transportMode: "http",
+						bridgeId,
+					}}
+				/>,
+			);
+
+			const syncBtnB = screen.getByTestId(
+				"master-sync-now-btn",
+			) as HTMLButtonElement;
+			await waitFor(() => expect(syncBtnB.disabled).toBe(false));
+
+			// Sync Bridge B -> commits rev:20 into persistent localStorage cache and UI
+			fireEvent.click(syncBtnB);
+			await waitFor(() => {
+				expect(
+					screen.getByTestId("master-sync-state-rev").textContent,
+				).toContain("20");
+			});
+			expect(sharedCache.read(bridgeId)?.stateRev).toBe(20);
+
+			// Now resolve Bridge A's delayed Sync Now response (rev:5) and flush microtasks
+			resolvePullA({
+				status: 200,
+				body: {
+					protocolVersion: 1,
+					schemaVersion: 1,
+					bridgeId,
+					masterEpoch: 1,
+					stateRev: 5,
+					unchanged: false,
+					data: { settings: { locale: "en" } },
+					updatedAt: "2026-12-30T04:00:00.000Z",
+				},
+			});
+			await new Promise((r) => setTimeout(r, 30));
+
+			// Persistent localStorage Master cache MUST still hold rev:20 (NOT rolled back to rev:5)
+			const rawCached = localStorage.getItem(sharedCache.keyFor(bridgeId));
+			expect(rawCached).not.toBeNull();
+			expect(JSON.parse(rawCached!).stateRev).toBe(20);
+			expect(sharedCache.read(bridgeId)?.stateRev).toBe(20);
+
+			// Panel UI MUST still display Bridge B (rev:20), not stale rev:5
+			const revText = screen.getByTestId("master-sync-state-rev").textContent ?? "";
+			expect(revText).toContain("20");
+			expect(revText).not.toContain("5");
+			expect(syncBtnB).not.toBeDisabled();
+		});
 	});
 
 	describe("MultimodalAttachmentBar", () => {
