@@ -9521,6 +9521,143 @@ describe("LocalBridgeSettingsSection", () => {
 			}
 		});
 
+		it("R12 r1 Blocker #3 (B5 manual-pair): clicking local-bridge-pair-btn without changing config aborts pending Quick Connect and fences delayed client_pair_result", async () => {
+			await setLocale("en");
+			R9FakeRelayWebSocket.instances = [];
+			vi.stubGlobal(
+				"WebSocket",
+				R9FakeRelayWebSocket as unknown as typeof WebSocket,
+			);
+			try {
+				const snapV1: AccountMasterSnapshot = {
+					accountId: "acct_b5_manual",
+					masterBridgeId: "br_master_manual",
+					masterEpoch: 1,
+					leaseUntil: Date.now() + 60_000,
+					relayUrl: "wss://relay.example/r",
+					bridges: [
+						{
+							bridgeId: "br_master_manual",
+							deviceName: "Master One",
+							platform: "pc",
+							role: "master",
+							online: true,
+						},
+					],
+				};
+				const discoveryClient = {
+					fetchAccountMaster: vi.fn(async () => snapV1),
+					promotePcAsMaster: vi.fn(async () => snapV1),
+				} as unknown as AccountMasterDiscoveryClient;
+
+				const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+					const url = String(input);
+					if (url.endsWith("/v1/pair/exchange")) {
+						return new Response(
+							JSON.stringify({
+								token: "tok_manual_unchanged_target",
+								tokenId: "tid_manual_unchanged",
+								expiresAt: Date.now() + 60_000,
+							}),
+							{ status: 200, headers: { "content-type": "application/json" } },
+						);
+					}
+					if (url.endsWith("/v1/adapters")) {
+						return new Response(
+							JSON.stringify({ adapters: [{ id: "agy", available: true }] }),
+							{ status: 200, headers: { "content-type": "application/json" } },
+						);
+					}
+					return new Response(JSON.stringify({ ok: true }), {
+						status: 200,
+						headers: { "content-type": "application/json" },
+					});
+				});
+
+				render(
+					<LocalBridgeSettingsSection
+						accountDiscoveryClient={discoveryClient}
+						accountTokenOverride="tok_acct_b5_manual"
+						accountApiBaseUrlOverride="https://api-dev.naia.land"
+						fetchImpl={fetchImpl as unknown as typeof fetch}
+					/>,
+				);
+
+				await waitFor(() => {
+					expect(
+						screen.getByTestId("account-bridge-connect-btn"),
+					).toBeDefined();
+				});
+
+				// Start Quick Connect and keep its relay pairing WebSocket pending
+				fireEvent.click(screen.getByTestId("account-bridge-connect-btn"));
+				await waitFor(() => {
+					expect(R9FakeRelayWebSocket.instances.length).toBe(1);
+				});
+				const wsQuick = R9FakeRelayWebSocket.instances[0]!;
+				wsQuick.open();
+				const cfgBeforePair = loadLocalBridgeConfig();
+				const targetKeyBeforePair = getLocalBridgeTargetKey(cfgBeforePair);
+
+				// Keep bridge config UNCHANGED (no transport mode or URL edit); enter 6-digit code and click Pair
+				fireEvent.change(screen.getByTestId("local-bridge-pair-code"), {
+					target: { value: "654321" },
+				});
+				fireEvent.click(screen.getByTestId("local-bridge-pair-btn"));
+
+				if (cfgBeforePair.transportMode === "relay") {
+					await waitFor(() => {
+						const hasManualPairFrame = R9FakeRelayWebSocket.instances.some((ws) =>
+							ws.sentFrames.some(
+								(frame) =>
+									frame.type === "client_pair" && frame.code === "654321",
+							),
+						);
+						expect(hasManualPairFrame).toBe(true);
+					});
+					const wsManual =
+						R9FakeRelayWebSocket.instances.find((ws) =>
+							ws.sentFrames.some(
+								(frame) =>
+									frame.type === "client_pair" && frame.code === "654321",
+							),
+						) ?? wsQuick;
+					wsManual.emitMessage({
+						type: "client_pair_result",
+						ok: true,
+						token: "tok_manual_unchanged_target",
+						expiresAt: Date.now() + 60_000,
+					});
+				}
+
+				await waitFor(() => {
+					expect(getLocalBridgeToken(targetKeyBeforePair)).toBe(
+						"tok_manual_unchanged_target",
+					);
+				});
+
+				// Delayed client_pair_result on the aborted Quick Connect socket must NOT overwrite manual token/config
+				wsQuick.emitMessage({
+					type: "client_pair_result",
+					ok: true,
+					token: "tok_stale_quick_after_manual_only",
+					expiresAt: Date.now() + 60_000,
+				});
+				await new Promise((r) => setTimeout(r, 30));
+
+				expect(getLocalBridgeToken(targetKeyBeforePair)).toBe(
+					"tok_manual_unchanged_target",
+				);
+				expect(loadLocalBridgeConfig().transportMode).toBe(
+					cfgBeforePair.transportMode,
+				);
+				expect(loadLocalBridgeConfig().baseUrl).toBe(cfgBeforePair.baseUrl);
+			} finally {
+				resetLocalBridgeRelayTransport();
+				vi.unstubAllGlobals();
+			}
+		});
+
 		it("R12 N1: failed queued promotion preserves error notice when already paired", async () => {
 			await setLocale("en");
 			R9FakeRelayWebSocket.instances = [];

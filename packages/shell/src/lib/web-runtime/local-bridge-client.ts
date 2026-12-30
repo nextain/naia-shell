@@ -3778,10 +3778,37 @@ export function createLocalBridgeAgent(
 		requestId: string,
 		parsed: Record<string, unknown>,
 	): Promise<void> {
+		const initialCfg = getConfig();
+		const initialTargetKey = getLocalBridgeTargetKey(initialCfg);
+		const initialTokenGen = getLocalBridgeTokenGeneration();
+		const initialToken = getToken(initialCfg);
+		const initialStoredToken = getLocalBridgeToken(initialTargetKey);
+		const isOriginSessionCurrent = (): boolean => {
+			const currentCfg = getConfig();
+			const currentTargetKey = getLocalBridgeTargetKey(currentCfg);
+			return (
+				currentTargetKey === initialTargetKey &&
+				getLocalBridgeTokenGeneration() === initialTokenGen &&
+				getToken(currentCfg) === initialToken &&
+				(initialStoredToken === null ||
+					getLocalBridgeToken(initialTargetKey) === initialStoredToken)
+			);
+		};
+
 		const outcome: StreamAttemptOutcome = {};
 		await runStreamAttempt(requestId, parsed, outcome);
 		const failed = outcome.adapterFallback;
 		if (!failed) return;
+
+		if (!isOriginSessionCurrent()) {
+			emitResponse({
+				type: "error",
+				requestId,
+				code: "local_bridge_unpaired",
+				message: "Local bridge session changed; please retry",
+			});
+			return;
+		}
 
 		const probeController = new AbortController();
 		let probeTimedOut = false;
@@ -3794,27 +3821,15 @@ export function createLocalBridgeAgent(
 		(probeTimer as unknown as { unref?: () => void }).unref?.();
 		let resolved: LocalBridgeAdapterResolution | null = null;
 		const preSwitch = loadLocalBridgeConfig();
-		const probeCfg = getConfig();
-		const retryTargetKey = getLocalBridgeTargetKey(probeCfg);
-		const retryTokenGen = getLocalBridgeTokenGeneration();
-		const retryToken = getToken(probeCfg);
-		const isRetrySessionCurrent = (): boolean => {
-			const currentCfg = getConfig();
-			return (
-				getLocalBridgeTargetKey(currentCfg) === retryTargetKey &&
-				getLocalBridgeTokenGeneration() === retryTokenGen &&
-				getToken(currentCfg) === retryToken
-			);
-		};
 		try {
 			resolved = await ensureAvailableLocalBridgeAdapter({
-				baseUrl: probeCfg.baseUrl,
-				token: retryToken,
+				baseUrl: initialCfg.baseUrl,
+				token: initialToken,
 				fetchImpl,
 				signal: probeController.signal,
 				webSocketFactory: deps.webSocketFactory,
 				treatAsUnavailable: [failed.adapter],
-				shouldCommit: isRetrySessionCurrent,
+				shouldCommit: isOriginSessionCurrent,
 			});
 		} catch {
 			resolved = null;
@@ -3840,7 +3855,7 @@ export function createLocalBridgeAgent(
 			});
 			return;
 		}
-		if (!isRetrySessionCurrent()) {
+		if (!isOriginSessionCurrent()) {
 			emitResponse({
 				type: "error",
 				requestId,
@@ -3865,7 +3880,7 @@ export function createLocalBridgeAgent(
 		if (
 			retryOutcome.retryAdapterMissing &&
 			resolved.changed &&
-			isRetrySessionCurrent()
+			isOriginSessionCurrent()
 		) {
 			// The fallback is "missing" too (e.g. a spawn ENOENT from a missing
 			// workspace cwd): undo the switch so adapters do not flip-flop on

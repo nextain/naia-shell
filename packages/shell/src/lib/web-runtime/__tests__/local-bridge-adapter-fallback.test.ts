@@ -8,11 +8,13 @@ import {
 	type LocalBridgeAdapterInfo,
 	createLocalBridgeAgent,
 	ensureAvailableLocalBridgeAdapter,
+	getLocalBridgeTargetKey,
 	hasSavedLocalBridgeConfig,
 	isLocalBridgeAdapterMissingError,
 	loadLocalBridgeConfig,
 	resolveAvailableLocalBridgeAdapter,
 	saveLocalBridgeConfig,
+	setLocalBridgeToken,
 } from "../local-bridge-client";
 
 const BASE_URL = "http://127.0.0.1:3940";
@@ -818,5 +820,86 @@ describe("chat turn adapter fallback (safety net)", () => {
 		expect(loadLocalBridgeConfig().baseUrl).toBe(cfgC.baseUrl);
 		expect(loadLocalBridgeConfig().adapter).toBe("agy");
 		expect(loadLocalBridgeConfig().model).toBe("model-c");
+	});
+
+	it("R12 r1 Blocker #1: delayed 424 adapter_unavailable from Bridge A after switching to Bridge B emits local_bridge_unpaired and does not probe or retry on Bridge B", async () => {
+		const cfgA = {
+			baseUrl: "http://127.0.0.1:4101",
+			adapter: "agy" as const,
+			model: "model-a",
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+		const cfgB = {
+			baseUrl: "http://127.0.0.1:4202",
+			adapter: "codex" as const,
+			model: "model-b",
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+		saveLocalBridgeConfig(cfgA);
+		sessionStorage.clear();
+		setLocalBridgeToken("tok-bridge-a", true, getLocalBridgeTargetKey(cfgA));
+
+		let resolveStreamA!: (res: Response) => void;
+		const streamGateA = new Promise<Response>((resolve) => {
+			resolveStreamA = resolve;
+		});
+		const calledUrls: string[] = [];
+		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			calledUrls.push(url);
+			if (url.includes("/v1/master-state/snapshot")) {
+				return jsonResponse({ data: { settings: {} } }, 200);
+			}
+			if (url === `${cfgA.baseUrl}/v1/chat/stream`) {
+				return streamGateA;
+			}
+			if (url.endsWith("/v1/adapters")) {
+				return jsonResponse({
+					adapters: adapterList(["claude"], ["agy"]),
+				});
+			}
+			return sseResponse(
+				`event: delta\ndata: ${JSON.stringify({ text: "leaked to B" })}\n\n` +
+					"event: done\ndata: {}\n\n",
+			);
+		});
+
+		const { agent, emitted } = makeAgent(fetchMock);
+		agent.sendLine(chatLine("req-r1-delayed-424"));
+
+		await vi.waitFor(() => {
+			expect(calledUrls).toContain(`${cfgA.baseUrl}/v1/chat/stream`);
+		});
+
+		// Switch active session to Bridge B while Bridge A's /v1/chat/stream is still in flight
+		saveLocalBridgeConfig(cfgB);
+		setLocalBridgeToken("tok-bridge-b", true, getLocalBridgeTargetKey(cfgB));
+
+		// Now Bridge A responds with a delayed 424 adapter_unavailable
+		resolveStreamA(
+			jsonResponse(
+				{
+					error: "adapter_unavailable",
+					message: "CLI adapter 'agy' is not installed on this device",
+				},
+				424,
+			),
+		);
+
+		await waitForTerminal(emitted);
+		await new Promise((resolve) => setTimeout(resolve, 30));
+
+		expect(emitted.at(-1)).toMatchObject({
+			type: "error",
+			requestId: "req-r1-delayed-424",
+			code: "local_bridge_unpaired",
+		});
+		expect(calledUrls.some((u) => u.endsWith("/v1/adapters"))).toBe(false);
+		expect(calledUrls.some((u) => u.startsWith(cfgB.baseUrl))).toBe(false);
+		expect(loadLocalBridgeConfig().baseUrl).toBe(cfgB.baseUrl);
+		expect(loadLocalBridgeConfig().adapter).toBe("codex");
+		expect(loadLocalBridgeConfig().model).toBe("model-b");
 	});
 });

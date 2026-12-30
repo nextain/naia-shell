@@ -7,9 +7,15 @@ import {
 	LOCAL_BRIDGE_CONFIG_KEY,
 	LOCAL_BRIDGE_TOKEN_KEY,
 	clearLocalBridgeToken,
+	getLocalBridgeToken,
 	getLocalBridgeTokenTargetKey,
 	loadLocalBridgeConfig,
+	resetLocalBridgeRelayTransport,
 } from "../../lib/web-runtime/local-bridge-client";
+import type {
+	AccountMasterDiscoveryClient,
+	AccountMasterSnapshot,
+} from "../../lib/web-runtime/account-master-discovery";
 import {
 	type DesktopIpcInvoke,
 	autoStartAndPairDesktopBridge,
@@ -732,5 +738,181 @@ describe("LocalBridgeDesktopIpc & LocalBridgeSettingsSection (Phase 2d)", () => 
 		});
 		expect(loadLocalBridgeConfig().transportMode).toBe("http");
 		expect(loadLocalBridgeConfig().baseUrl).toBe("http://127.0.0.1:46888");
+	});
+
+	it("R12 r1 Blocker #3 (B5 desktop-pair): clicking local-bridge-desktop-start-btn without changing Advanced Connection fields aborts pending Quick Connect and fences delayed client_pair_result", async () => {
+		await setLocale("en");
+
+		class DesktopB5FakeRelayWebSocket extends EventTarget {
+			static readonly CONNECTING = 0;
+			static readonly OPEN = 1;
+			static readonly CLOSING = 2;
+			static readonly CLOSED = 3;
+			static instances: DesktopB5FakeRelayWebSocket[] = [];
+
+			readonly url: string;
+			readyState = DesktopB5FakeRelayWebSocket.CONNECTING;
+			sentFrames: Array<Record<string, unknown>> = [];
+			onopen: ((ev: Event) => void) | null = null;
+			onmessage: ((ev: MessageEvent) => void) | null = null;
+			onerror: ((ev: Event) => void) | null = null;
+			onclose: ((ev: CloseEvent) => void) | null = null;
+
+			constructor(url: string) {
+				super();
+				this.url = url;
+				DesktopB5FakeRelayWebSocket.instances.push(this);
+			}
+
+			send(data: string): void {
+				this.sentFrames.push(JSON.parse(data) as Record<string, unknown>);
+			}
+
+			open(): void {
+				this.readyState = DesktopB5FakeRelayWebSocket.OPEN;
+				const ev = new Event("open");
+				this.onopen?.(ev);
+				this.dispatchEvent(ev);
+			}
+
+			emitMessage(payload: Record<string, unknown>): void {
+				const ev = new MessageEvent("message", {
+					data: JSON.stringify(payload),
+				});
+				this.onmessage?.(ev);
+				this.dispatchEvent(ev);
+			}
+
+			close(): void {
+				this.readyState = DesktopB5FakeRelayWebSocket.CLOSED;
+				const ev = new CloseEvent("close");
+				this.onclose?.(ev);
+				this.dispatchEvent(ev);
+			}
+		}
+
+		vi.stubGlobal(
+			"WebSocket",
+			DesktopB5FakeRelayWebSocket as unknown as typeof WebSocket,
+		);
+		try {
+			const snapV1: AccountMasterSnapshot = {
+				accountId: "acct_b5_desktop",
+				masterBridgeId: "br_master_desktop_qc",
+				masterEpoch: 1,
+				leaseUntil: Date.now() + 60_000,
+				relayUrl: "wss://relay.example/r",
+				bridges: [
+					{
+						bridgeId: "br_master_desktop_qc",
+						deviceName: "Master Relay PC",
+						platform: "pc",
+						role: "master",
+						online: true,
+					},
+				],
+			};
+			const discoveryClient = {
+				fetchAccountMaster: vi.fn(async () => snapV1),
+				promotePcAsMaster: vi.fn(async () => snapV1),
+			} as unknown as AccountMasterDiscoveryClient;
+
+			const invokeMock = vi.fn<DesktopIpcInvoke>(async (cmd: string) => {
+				if (cmd === "naia_bridge_sidecar_status") {
+					return {
+						running: false,
+						mode: "stopped",
+						host: null,
+						port: null,
+						pairing_code: null,
+						error: null,
+					};
+				}
+				if (cmd === "naia_bridge_sidecar_start") {
+					return {
+						running: true,
+						mode: "embedded",
+						host: "127.0.0.1",
+						port: 46999,
+						pairing_code: "998877",
+						bridge_id: "br_embedded_b5",
+						error: null,
+					};
+				}
+				throw new Error(`unexpected command: ${cmd}`);
+			});
+
+			const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url === "http://127.0.0.1:46999/v1/pair/exchange") {
+					return jsonResponse({
+						token: "tok_desktop_b5_override",
+						tokenId: "tid_desktop_b5",
+						expiresAt: Date.now() + 86_400_000,
+					});
+				}
+				if (url === "http://127.0.0.1:46999/v1/adapters") {
+					return jsonResponse({
+						adapters: [{ id: "agy", available: true }],
+					});
+				}
+				return jsonResponse({ ok: true });
+			});
+
+			render(
+				<LocalBridgeSettingsSection
+					desktopIpc={{ invokeFn: invokeMock }}
+					accountDiscoveryClient={discoveryClient}
+					accountTokenOverride="tok_acct_b5_desktop"
+					accountApiBaseUrlOverride="https://api-dev.naia.land"
+					fetchImpl={fetchMock as unknown as typeof fetch}
+				/>,
+			);
+
+			await waitFor(() => {
+				expect(screen.getByTestId("account-bridge-connect-btn")).toBeDefined();
+			});
+
+			// Start Quick Connect against the account Master relay bridge and keep client_pair_result pending
+			fireEvent.click(screen.getByTestId("account-bridge-connect-btn"));
+			await waitFor(() => {
+				expect(DesktopB5FakeRelayWebSocket.instances.length).toBe(1);
+			});
+			const wsQuick = DesktopB5FakeRelayWebSocket.instances[0]!;
+			wsQuick.open();
+
+			// Without changing any Advanced Connection fields, click Desktop Start & Pair
+			fireEvent.click(screen.getByTestId("local-bridge-desktop-start-btn"));
+
+			await waitFor(() => {
+				expect(
+					getLocalBridgeToken("http|http://127.0.0.1:46999"),
+				).toBe("tok_desktop_b5_override");
+			});
+			expect(
+				(screen.getByTestId("account-bridge-connect-btn") as HTMLButtonElement)
+					.disabled,
+			).toBe(false);
+			expect(loadLocalBridgeConfig().transportMode).toBe("http");
+			expect(loadLocalBridgeConfig().baseUrl).toBe("http://127.0.0.1:46999");
+
+			// Delayed client_pair_result on the aborted Quick Connect socket must NOT overwrite desktop loopback config/token
+			wsQuick.emitMessage({
+				type: "client_pair_result",
+				ok: true,
+				token: "tok_stale_quick_after_desktop",
+				expiresAt: Date.now() + 60_000,
+			});
+			await new Promise((r) => setTimeout(r, 30));
+
+			expect(loadLocalBridgeConfig().transportMode).toBe("http");
+			expect(loadLocalBridgeConfig().baseUrl).toBe("http://127.0.0.1:46999");
+			expect(
+				getLocalBridgeToken("http|http://127.0.0.1:46999"),
+			).toBe("tok_desktop_b5_override");
+		} finally {
+			resetLocalBridgeRelayTransport();
+			vi.unstubAllGlobals();
+		}
 	});
 });
