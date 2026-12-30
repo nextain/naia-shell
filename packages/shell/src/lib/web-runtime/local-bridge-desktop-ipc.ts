@@ -1,5 +1,6 @@
 import {
 	type LocalBridgeConfig,
+	clearLocalBridgeToken,
 	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
 	getLocalBridgeTokenGeneration,
@@ -530,6 +531,7 @@ export async function autoStartAndPairDesktopBridge(
 				httpTargetKey,
 			);
 			if (!stored) {
+				clearLocalBridgeToken();
 				return {
 					ok: false,
 					externalLoopbackRequired: false,

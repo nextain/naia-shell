@@ -12254,5 +12254,231 @@ describe("LocalBridgeSettingsSection", () => {
 				resetPendingLocalBridgeHashDiscoveryForTests();
 			}
 		});
+
+		it("R26 NB1: manual pairing against same normalized embedded HTTP URL preserves embeddedSidecar:true and bridgeId", async () => {
+			localStorage.clear();
+			sessionStorage.clear();
+			const httpUrl = "http://127.0.0.1:3940";
+			saveLocalBridgeConfig({
+				baseUrl: httpUrl,
+				adapter: "agy",
+				persistToken: true,
+				transportMode: "http",
+				embeddedSidecar: true,
+				bridgeId: "br_embedded_manual_nb1",
+			});
+
+			const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.includes("/v1/pair/exchange")) {
+					return jsonResponse({
+						token: "tok_manual_nb1",
+						tokenId: "tid-manual-nb1",
+						expiresAt: Date.now() + 60_000,
+					});
+				}
+				return jsonResponse({
+					ok: true,
+					version: "2.0.0",
+					adapters: [{ id: "agy", available: true }],
+				});
+			});
+
+			render(
+				<LocalBridgeSettingsSection
+					viewMode="full"
+					fetchImpl={fetchImpl as unknown as typeof fetch}
+				/>,
+			);
+
+			fireEvent.change(screen.getByTestId("local-bridge-pair-code"), {
+				target: { value: "123456" },
+			});
+			fireEvent.click(screen.getByTestId("local-bridge-pair-btn"));
+
+			await waitFor(() => {
+				expect(getLocalBridgeToken(`http|${httpUrl}`)).toBe("tok_manual_nb1");
+			});
+			expect(loadLocalBridgeConfig().embeddedSidecar).toBe(true);
+			expect(loadLocalBridgeConfig().bridgeId).toBe("br_embedded_manual_nb1");
+		});
+
+		it("R26 NB2: equivalent-target HTTP discovery pairing code clears on 403 device_revoked", async () => {
+			const origHash = window.location.hash;
+			try {
+				localStorage.clear();
+				sessionStorage.clear();
+				resetPendingLocalBridgeHashDiscoveryForTests();
+
+				const httpUrl = "http://127.0.0.1:44971";
+				const targetKey = `http|${httpUrl}`;
+				saveLocalBridgeConfig({
+					baseUrl: httpUrl,
+					adapter: "agy",
+					persistToken: true,
+					transportMode: "http",
+				});
+				setLocalBridgeToken("tok_nb2_active", true, targetKey);
+
+				// Equivalent-target discovery WITH 6-digit pairing code (storedInDraft === false!)
+				window.location.hash = `#naia-bridge?url=${encodeURIComponent(httpUrl)}&code=445566`;
+
+				const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+					const url = String(input);
+					if (url.includes("/v1/master-state/snapshot")) {
+						return jsonResponse({ error: "device_revoked" }, 403);
+					}
+					return jsonResponse({
+						ok: true,
+						version: "2.0.0",
+						adapters: [{ id: "agy", available: true }],
+					});
+				});
+
+				render(
+					<LocalBridgeSettingsSection
+						viewMode="full"
+						fetchImpl={fetchImpl as unknown as typeof fetch}
+					/>,
+				);
+
+				await waitFor(() => {
+					expect(
+						(screen.getByTestId("local-bridge-pair-code") as HTMLInputElement)
+							.value,
+					).toBe("445566");
+				});
+
+				const syncBtn = await screen.findByTestId("master-sync-now-btn");
+				fireEvent.click(syncBtn);
+
+				await waitFor(() => {
+					expect(
+						(screen.getByTestId("local-bridge-pair-code") as HTMLInputElement)
+							.value,
+					).toBe("");
+				});
+			} finally {
+				window.location.hash = origHash;
+				resetPendingLocalBridgeHashDiscoveryForTests();
+			}
+		});
+
+		it("R26 NB3: editing draft bridgeId aborts in-flight draft relay probe socket immediately and re-enables Pair", async () => {
+			const origWebSocket = globalThis.WebSocket;
+			const origHash = window.location.hash;
+			const sockets: MockProbeAbortWs[] = [];
+
+			class MockProbeAbortWs {
+				static readonly CONNECTING = 0;
+				static readonly OPEN = 1;
+				static readonly CLOSING = 2;
+				static readonly CLOSED = 3;
+				readyState = MockProbeAbortWs.CONNECTING;
+				private readonly listeners = new Map<
+					string,
+					Set<(ev: unknown) => void>
+				>();
+				constructor(public readonly url: string) {
+					sockets.push(this);
+					queueMicrotask(() => {
+						if (this.readyState === MockProbeAbortWs.CLOSED) return;
+						this.readyState = MockProbeAbortWs.OPEN;
+						this.emit("open", {});
+					});
+				}
+				addEventListener(type: string, fn: (ev: unknown) => void) {
+					const set = this.listeners.get(type) ?? new Set();
+					set.add(fn);
+					this.listeners.set(type, set);
+				}
+				removeEventListener(type: string, fn: (ev: unknown) => void) {
+					this.listeners.get(type)?.delete(fn);
+				}
+				emit(type: string, ev: unknown) {
+					for (const fn of this.listeners.get(type) ?? []) fn(ev);
+				}
+				send() {
+					// Hold probe request pending indefinitely
+				}
+				close() {
+					this.readyState = MockProbeAbortWs.CLOSED;
+					this.emit("close", { code: 1000, reason: "closed" });
+				}
+			}
+
+			try {
+				globalThis.WebSocket = MockProbeAbortWs as unknown as typeof WebSocket;
+				localStorage.clear();
+				sessionStorage.clear();
+				resetPendingLocalBridgeHashDiscoveryForTests();
+				resetLocalBridgeRelayTransport();
+
+				const httpUrl = "http://127.0.0.1:44972";
+				const targetKey = `http|${httpUrl}`;
+				saveLocalBridgeConfig({
+					baseUrl: httpUrl,
+					adapter: "agy",
+					persistToken: true,
+					transportMode: "http",
+				});
+				setLocalBridgeToken("tok_nb3_http", true, targetKey);
+
+				window.location.hash = `#naia-bridge?relay=${encodeURIComponent("wss://relay-nb3.example.test/relay/client")}&bridge=br_old_draft&code=112233`;
+
+				const fetchImpl = vi.fn(async () =>
+					jsonResponse({
+						ok: true,
+						version: "2.0.0",
+						adapters: [{ id: "agy", available: true }],
+					}),
+				);
+
+				render(
+					<LocalBridgeSettingsSection
+						viewMode="full"
+						fetchImpl={fetchImpl as unknown as typeof fetch}
+					/>,
+				);
+
+				fireEvent.click(
+					screen.getByTestId("local-bridge-advanced-connection-summary"),
+				);
+
+				const probeBtn = screen.getByTestId(
+					"local-bridge-probe-btn",
+				) as HTMLButtonElement;
+				const pairBtn = screen.getByTestId(
+					"local-bridge-pair-btn",
+				) as HTMLButtonElement;
+
+				await waitFor(() => {
+					expect(probeBtn.disabled).toBe(false);
+					expect(pairBtn.disabled).toBe(false);
+				});
+
+				// Start draft relay Probe -> holds socket open and sets busy=true
+				fireEvent.click(probeBtn);
+				await waitFor(() => {
+					expect(sockets.length).toBe(1);
+					expect(pairBtn.disabled).toBe(true);
+				});
+
+				// Edit draft bridgeId -> must immediately abort/close obsolete probe WS and clear busy
+				fireEvent.change(screen.getByTestId("local-bridge-bridge-id"), {
+					target: { value: "br_new_draft" },
+				});
+
+				await waitFor(() => {
+					expect(sockets[0]!.readyState).toBe(MockProbeAbortWs.CLOSED);
+					expect(pairBtn.disabled).toBe(false);
+				});
+			} finally {
+				window.location.hash = origHash;
+				resetPendingLocalBridgeHashDiscoveryForTests();
+				resetLocalBridgeRelayTransport();
+				globalThis.WebSocket = origWebSocket;
+			}
+		});
 	});
 });

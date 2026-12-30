@@ -2580,6 +2580,7 @@ export default {
 	"localBridge.statusProbeFailedFallback": "Koneksi gagal",
 	"localBridge.statusPairComplete": "Terpasang · otak bridge lokal aktif",
 	"localBridge.mobileRemoteWssRequired": "URL relay wss:// jarak jauh dan ID bridge diperlukan di perangkat seluler",
+	"localBridge.relayConfigRequired": "URL relay dan ID bridge diperlukan untuk mode relay",
 	"localBridge.statusAdapterAutoSwitched": "Adapter dialihkan otomatis: {from} -> {to}",
 	"localBridge.statusPairFailedFallback": "Pemasangan gagal",
 	"localBridge.statusUnpaired": "Terputus",

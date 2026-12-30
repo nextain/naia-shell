@@ -2454,6 +2454,7 @@ const englishCore = {
 	"localBridge.statusProbeFailedFallback": "Connection failed",
 	"localBridge.statusPairComplete": "Paired · Local bridge brain activated",
 	"localBridge.mobileRemoteWssRequired": "Remote wss:// relay URL and bridge ID are required on mobile",
+	"localBridge.relayConfigRequired": "Relay URL and bridge ID are required for relay mode",
 	"localBridge.statusAdapterAutoSwitched": "Auto-switched adapter: {from} -> {to}",
 	"localBridge.statusPairFailedFallback": "Pairing failed",
 	"localBridge.statusUnpaired": "Disconnected",

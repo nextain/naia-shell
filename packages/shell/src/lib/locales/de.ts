@@ -2580,6 +2580,7 @@ export default {
 	"localBridge.statusProbeFailedFallback": "Verbindung fehlgeschlagen",
 	"localBridge.statusPairComplete": "Gekoppelt · lokales Bridge-Gehirn aktiviert",
 	"localBridge.mobileRemoteWssRequired": "Auf Mobilgeräten sind eine Remote-wss://-Relay-URL und eine Bridge-ID erforderlich",
+	"localBridge.relayConfigRequired": "Für den Relay-Modus sind eine Relay-URL und eine Bridge-ID erforderlich",
 	"localBridge.statusAdapterAutoSwitched": "Adapter automatisch gewechselt: {from} -> {to}",
 	"localBridge.statusPairFailedFallback": "Koppeln fehlgeschlagen",
 	"localBridge.statusUnpaired": "Getrennt",

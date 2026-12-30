@@ -804,8 +804,14 @@ export function MasterBridgeSyncPanel({
 		const clientChanged = prevClientRef.current !== client;
 		prevClientRef.current = client;
 		if (clientChanged) {
+			const nextCanonical = readCanonicalBridgeId();
+			devicesBridgeIdRef.current = nextCanonical;
+			syncTargetSeqRef.current += 1;
 			syncRunSeqRef.current += 1;
+			setDevicesState({ bridgeId: nextCanonical, items: [], loaded: false });
+			setDevicesBusy(false);
 			setSyncBusy(false);
+			setRevokingTokenId(null);
 		}
 		reconcileCanonicalBridgeId();
 		const cached = client.getCachedState();
@@ -1283,7 +1289,9 @@ export function MasterBridgeSyncPanel({
 				tokenId,
 			});
 			try {
-				const result = await client.revokePairedDevice(tokenId);
+				const result = await client.revokePairedDevice(tokenId, {
+					expectedCanonicalBridgeId: reqCanonicalId,
+				});
 				if (isStale()) return;
 				if (result.revoked) {
 					setDevicesState((prev) =>

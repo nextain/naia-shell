@@ -848,29 +848,37 @@ export function loadLocalBridgeConfig(): LocalBridgeConfig {
 	}
 }
 
-export function saveLocalBridgeConfig(config: LocalBridgeConfig): void {
+function sanitizeLocalBridgeConfig(
+	config: LocalBridgeConfig,
+): LocalBridgeConfig {
 	const policy = getMobileBridgeTransportPolicy();
 	const effectiveTransportMode: "http" | "relay" = policy.requireRemoteRelay
 		? "relay"
 		: config.transportMode === "relay"
 			? "relay"
 			: "http";
-	const sanitized: LocalBridgeConfig = {
+	return {
 		baseUrl: normalizeBaseUrl(config.baseUrl),
 		adapter: isValidLocalBridgeAdapterId(config.adapter)
 			? config.adapter.trim()
 			: DEFAULT_CONFIG.adapter,
 		model: config.model?.trim() || undefined,
-		reasoningEffort: normalizeLocalBridgeReasoningEffort(config.reasoningEffort),
+		reasoningEffort: normalizeLocalBridgeReasoningEffort(
+			config.reasoningEffort,
+		),
 		target: config.target?.trim() || undefined,
 		endpoint: config.endpoint?.trim() || undefined,
 		persistToken: config.persistToken === true,
 		llmGpuIndex:
-			typeof config.llmGpuIndex === "number" && Number.isInteger(config.llmGpuIndex) && config.llmGpuIndex >= 0
+			typeof config.llmGpuIndex === "number" &&
+			Number.isInteger(config.llmGpuIndex) &&
+			config.llmGpuIndex >= 0
 				? config.llmGpuIndex
 				: undefined,
 		voiceGpuIndex:
-			typeof config.voiceGpuIndex === "number" && Number.isInteger(config.voiceGpuIndex) && config.voiceGpuIndex >= 0
+			typeof config.voiceGpuIndex === "number" &&
+			Number.isInteger(config.voiceGpuIndex) &&
+			config.voiceGpuIndex >= 0
 				? config.voiceGpuIndex
 				: undefined,
 		// VoxCPM2 local bridge voice is retired from service routing.
@@ -883,49 +891,79 @@ export function saveLocalBridgeConfig(config: LocalBridgeConfig): void {
 			? { embeddedSidecar: config.embeddedSidecar }
 			: {}),
 	};
+}
+
+export function saveLocalBridgeConfig(config: LocalBridgeConfig): boolean {
+	const sanitized = sanitizeLocalBridgeConfig(config);
+	const local = getStorageSafe("local");
+	if (local.error || !local.storage) {
+		return false;
+	}
+	let prevRawConfig: string | null = null;
 	try {
-		if (typeof localStorage !== "undefined") {
-			const prevTargetKey = getLocalBridgeTargetKey(loadLocalBridgeConfig());
-			const nextTargetKey = getLocalBridgeTargetKey(sanitized);
-			if (prevTargetKey !== nextTargetKey) {
-				const entry = readStoredLocalBridgeTokenEntry();
-				if (entry !== null && entry.targetKey === null) {
-					let associated = false;
-					try {
-						if (
-							entry.storage === "session" &&
-							typeof sessionStorage !== "undefined"
-						) {
-							sessionStorage.setItem(
-								LOCAL_BRIDGE_TOKEN_TARGET_KEY,
-								prevTargetKey,
-							);
-							associated =
-								sessionStorage
-									.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)
-									?.trim() === prevTargetKey;
-						} else if (entry.storage === "local") {
-							localStorage.setItem(
-								LOCAL_BRIDGE_TOKEN_TARGET_KEY,
-								prevTargetKey,
-							);
-							associated =
-								localStorage
-									.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)
-									?.trim() === prevTargetKey;
-						}
-					} catch {
-						associated = false;
+		prevRawConfig = local.storage.getItem(LOCAL_BRIDGE_CONFIG_KEY);
+	} catch {
+		return false;
+	}
+	const restorePrevConfig = () => {
+		try {
+			if (prevRawConfig !== null) {
+				local.storage!.setItem(LOCAL_BRIDGE_CONFIG_KEY, prevRawConfig);
+			} else {
+				local.storage!.removeItem(LOCAL_BRIDGE_CONFIG_KEY);
+			}
+		} catch {
+			// best-effort rollback
+		}
+	};
+	try {
+		const prevTargetKey = getLocalBridgeTargetKey(loadLocalBridgeConfig());
+		const nextTargetKey = getLocalBridgeTargetKey(sanitized);
+		if (prevTargetKey !== nextTargetKey) {
+			const entry = readStoredLocalBridgeTokenEntry();
+			if (entry !== null && entry.targetKey === null) {
+				let associated = false;
+				try {
+					if (
+						entry.storage === "session" &&
+						typeof sessionStorage !== "undefined"
+					) {
+						sessionStorage.setItem(
+							LOCAL_BRIDGE_TOKEN_TARGET_KEY,
+							prevTargetKey,
+						);
+						associated =
+							sessionStorage
+								.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)
+								?.trim() === prevTargetKey;
+					} else if (entry.storage === "local") {
+						local.storage.setItem(
+							LOCAL_BRIDGE_TOKEN_TARGET_KEY,
+							prevTargetKey,
+						);
+						associated =
+							local.storage
+								.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY)
+								?.trim() === prevTargetKey;
 					}
-					if (!associated) {
-						clearLocalBridgeToken();
-					}
+				} catch {
+					associated = false;
+				}
+				if (!associated) {
+					clearLocalBridgeToken();
 				}
 			}
-			localStorage.setItem(LOCAL_BRIDGE_CONFIG_KEY, JSON.stringify(sanitized));
 		}
+		const serialized = JSON.stringify(sanitized);
+		local.storage.setItem(LOCAL_BRIDGE_CONFIG_KEY, serialized);
+		if (local.storage.getItem(LOCAL_BRIDGE_CONFIG_KEY) !== serialized) {
+			restorePrevConfig();
+			return false;
+		}
+		return true;
 	} catch {
-		// ignore storage quota/privacy errors
+		restorePrevConfig();
+		return false;
 	}
 }
 
@@ -1196,65 +1234,190 @@ export function getLocalBridgeToken(expectedTargetKey?: string): string | null {
 	return entry.token;
 }
 
-export function setLocalBridgeToken(
-	token: string,
-	persistToken = true,
-	targetKey?: string,
-): boolean {
+function readRawStorageKey(storage: Storage | null, key: string): string | null {
+	if (!storage) return null;
+	try {
+		return storage.getItem(key);
+	} catch {
+		return null;
+	}
+}
+
+function restoreRawStorageKey(
+	storage: Storage | null,
+	key: string,
+	prevValue: string | null,
+): void {
+	if (!storage) return;
+	try {
+		const current = storage.getItem(key);
+		if (current === prevValue) return;
+		if (prevValue !== null) {
+			storage.setItem(key, prevValue);
+		} else {
+			storage.removeItem(key);
+		}
+	} catch {
+		// best-effort rollback
+	}
+}
+
+function commitLocalBridgeStorageTransaction(opts: {
+	token: string;
+	persistToken: boolean;
+	targetKey?: string;
+	config?: LocalBridgeConfig;
+}): boolean {
+	const trimmedToken = opts.token.trim();
 	const session = getStorageSafe("session");
 	const local = getStorageSafe("local");
+	const dest = opts.persistToken ? local : session;
+	const other = opts.persistToken ? session : local;
+
+	if (!trimmedToken || dest.error || !dest.storage || other.error) {
+		return false;
+	}
+	if (opts.config && (local.error || !local.storage)) {
+		return false;
+	}
+
+	const prevSessionToken = readRawStorageKey(
+		session.storage,
+		LOCAL_BRIDGE_TOKEN_KEY,
+	);
+	const prevSessionTarget = readRawStorageKey(
+		session.storage,
+		LOCAL_BRIDGE_TOKEN_TARGET_KEY,
+	);
+	const prevLocalToken = readRawStorageKey(
+		local.storage,
+		LOCAL_BRIDGE_TOKEN_KEY,
+	);
+	const prevLocalTarget = readRawStorageKey(
+		local.storage,
+		LOCAL_BRIDGE_TOKEN_TARGET_KEY,
+	);
+	const prevRawConfig = opts.config
+		? readRawStorageKey(local.storage, LOCAL_BRIDGE_CONFIG_KEY)
+		: null;
 	const hadPreviousToken =
-		readTokenEntryFromStorage(session.storage) !== null ||
-		readTokenEntryFromStorage(local.storage) !== null;
-	localBridgeTokenGeneration += 1;
-	const notifyClearedIfNeeded = () => {
-		if (!hadPreviousToken) return;
-		for (const listener of tokenClearedListeners) {
+		(prevSessionToken !== null && prevSessionToken.trim().length > 0) ||
+		(prevLocalToken !== null && prevLocalToken.trim().length > 0);
+
+	const prevDestToken = opts.persistToken ? prevLocalToken : prevSessionToken;
+	const prevDestTarget = opts.persistToken
+		? prevLocalTarget
+		: prevSessionTarget;
+
+	let wroteDestToken = false;
+	let wroteDestTarget = false;
+	let wroteConfig = false;
+	let scrubbedOther = false;
+
+	const rollback = (): boolean => {
+		if (wroteConfig && local.storage) {
 			try {
-				listener();
+				if (prevRawConfig === null) {
+					local.storage.removeItem(LOCAL_BRIDGE_CONFIG_KEY);
+				} else if (
+					local.storage.getItem(LOCAL_BRIDGE_CONFIG_KEY) !== prevRawConfig
+				) {
+					local.storage.removeItem(LOCAL_BRIDGE_CONFIG_KEY);
+					local.storage.setItem(LOCAL_BRIDGE_CONFIG_KEY, prevRawConfig);
+				}
 			} catch {
-				// ignore listener error
+				restoreRawStorageKey(
+					local.storage,
+					LOCAL_BRIDGE_CONFIG_KEY,
+					prevRawConfig,
+				);
 			}
 		}
-	};
-	scrubTokenKeysFromStorage(session.storage);
-	scrubTokenKeysFromStorage(local.storage);
-	const trimmedToken = token.trim();
-	const dest = persistToken ? local : session;
-	const other = persistToken ? session : local;
-	if (!trimmedToken || dest.error || !dest.storage) {
-		notifyClearedIfNeeded();
-		return false;
-	}
-	if (other.error) {
-		notifyClearedIfNeeded();
-		return false;
-	}
-	if (other.storage) {
-		try {
-			const leftoverTok = other.storage.getItem(LOCAL_BRIDGE_TOKEN_KEY);
-			const leftoverTarget = other.storage.getItem(
+		if (wroteDestToken || wroteDestTarget) {
+			try {
+				const curTok = dest.storage!.getItem(LOCAL_BRIDGE_TOKEN_KEY);
+				const curTgt = dest.storage!.getItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
+				if (curTok !== prevDestToken || curTgt !== prevDestTarget) {
+					dest.storage!.removeItem(LOCAL_BRIDGE_TOKEN_KEY);
+					dest.storage!.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
+					if (prevDestToken !== null) {
+						dest.storage!.setItem(LOCAL_BRIDGE_TOKEN_KEY, prevDestToken);
+					}
+					if (prevDestTarget !== null) {
+						dest.storage!.setItem(
+							LOCAL_BRIDGE_TOKEN_TARGET_KEY,
+							prevDestTarget,
+						);
+					}
+				}
+			} catch {
+				restoreRawStorageKey(
+					dest.storage,
+					LOCAL_BRIDGE_TOKEN_KEY,
+					prevDestToken,
+				);
+				restoreRawStorageKey(
+					dest.storage,
+					LOCAL_BRIDGE_TOKEN_TARGET_KEY,
+					prevDestTarget,
+				);
+			}
+			const restoredTok = readRawStorageKey(
+				dest.storage,
+				LOCAL_BRIDGE_TOKEN_KEY,
+			);
+			const restoredTgt = readRawStorageKey(
+				dest.storage,
 				LOCAL_BRIDGE_TOKEN_TARGET_KEY,
 			);
-			if (
-				(leftoverTok !== null && leftoverTok.trim().length > 0) ||
-				(leftoverTarget !== null && leftoverTarget.trim().length > 0)
-			) {
-				notifyClearedIfNeeded();
-				return false;
+			if (restoredTok !== prevDestToken || restoredTgt !== prevDestTarget) {
+				scrubTokenKeysFromStorage(dest.storage);
 			}
-		} catch {
-			notifyClearedIfNeeded();
-			return false;
 		}
-	}
-	const normalizedTarget = targetKey?.trim() || undefined;
+		if (scrubbedOther && other.storage) {
+			const prevOtherToken = opts.persistToken
+				? prevSessionToken
+				: prevLocalToken;
+			const prevOtherTarget = opts.persistToken
+				? prevSessionTarget
+				: prevLocalTarget;
+			restoreRawStorageKey(
+				other.storage,
+				LOCAL_BRIDGE_TOKEN_KEY,
+				prevOtherToken,
+			);
+			restoreRawStorageKey(
+				other.storage,
+				LOCAL_BRIDGE_TOKEN_TARGET_KEY,
+				prevOtherTarget,
+			);
+		}
+		const stillHasToken =
+			readTokenEntryFromStorage(session.storage) !== null ||
+			readTokenEntryFromStorage(local.storage) !== null;
+		if (hadPreviousToken && !stillHasToken) {
+			localBridgeTokenGeneration += 1;
+			for (const listener of tokenClearedListeners) {
+				try {
+					listener();
+				} catch {
+					// ignore listener error
+				}
+			}
+		}
+		return false;
+	};
+
+	const normalizedTarget = opts.targetKey?.trim() || undefined;
 	try {
-		dest.storage.setItem(LOCAL_BRIDGE_TOKEN_KEY, token);
+		dest.storage.setItem(LOCAL_BRIDGE_TOKEN_KEY, opts.token);
+		wroteDestToken = true;
 		if (normalizedTarget) {
 			dest.storage.setItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY, normalizedTarget);
+			wroteDestTarget = true;
 		} else {
 			dest.storage.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
+			wroteDestTarget = true;
 		}
 		const verifiedToken =
 			dest.storage.getItem(LOCAL_BRIDGE_TOKEN_KEY)?.trim() ?? "";
@@ -1266,15 +1429,46 @@ export function setLocalBridgeToken(
 				? verifiedTarget !== normalizedTarget
 				: verifiedTarget.length > 0)
 		) {
-			scrubTokenKeysFromStorage(dest.storage);
-			notifyClearedIfNeeded();
-			return false;
+			return rollback();
 		}
 	} catch {
-		scrubTokenKeysFromStorage(dest.storage);
-		notifyClearedIfNeeded();
-		return false;
+		return rollback();
 	}
+
+	if (opts.config && local.storage) {
+		try {
+			const sanitized = sanitizeLocalBridgeConfig(opts.config);
+			const serialized = JSON.stringify(sanitized);
+			local.storage.setItem(LOCAL_BRIDGE_CONFIG_KEY, serialized);
+			wroteConfig = true;
+			if (local.storage.getItem(LOCAL_BRIDGE_CONFIG_KEY) !== serialized) {
+				return rollback();
+			}
+		} catch {
+			return rollback();
+		}
+	}
+
+	if (other.storage) {
+		try {
+			scrubbedOther = true;
+			scrubTokenKeysFromStorage(other.storage);
+			const leftoverTok = other.storage.getItem(LOCAL_BRIDGE_TOKEN_KEY);
+			const leftoverTarget = other.storage.getItem(
+				LOCAL_BRIDGE_TOKEN_TARGET_KEY,
+			);
+			if (
+				(leftoverTok !== null && leftoverTok.trim().length > 0) ||
+				(leftoverTarget !== null && leftoverTarget.trim().length > 0)
+			) {
+				return rollback();
+			}
+		} catch {
+			return rollback();
+		}
+	}
+
+	localBridgeTokenGeneration += 1;
 	for (const listener of tokenSetListeners) {
 		try {
 			listener();
@@ -1283,6 +1477,27 @@ export function setLocalBridgeToken(
 		}
 	}
 	return true;
+}
+
+export function setLocalBridgeToken(
+	token: string,
+	persistToken = true,
+	targetKey?: string,
+): boolean {
+	return commitLocalBridgeStorageTransaction({
+		token,
+		persistToken,
+		targetKey,
+	});
+}
+
+export function commitPairedLocalBridgeSession(opts: {
+	token: string;
+	persistToken: boolean;
+	targetKey: string;
+	config?: LocalBridgeConfig;
+}): boolean {
+	return commitLocalBridgeStorageTransaction(opts);
 }
 
 let cachedRelayTransport: WssRelayTransport | null = null;
@@ -1583,6 +1798,20 @@ export function resolveBridgeFetch(
 			isolatedTransport: opts?.isolatedTransport,
 		});
 	}
+	if (cfg.transportMode === "relay") {
+		return (async (input: RequestInfo | URL): Promise<Response> => {
+			const rawUrl =
+				typeof input === "string"
+					? input
+					: input instanceof URL
+						? input.toString()
+						: input.url;
+			if (policy.requireRemoteRelay) {
+				throw new MobileLoopbackBlockedError(rawUrl);
+			}
+			throw new Error("Relay URL and bridge ID are required");
+		}) as typeof fetch;
+	}
 	if (policy.requireRemoteRelay) {
 		return (async (input: RequestInfo | URL): Promise<Response> => {
 			const rawUrl =
@@ -1822,15 +2051,32 @@ export async function probeLocalBridge(
 ): Promise<LocalBridgeHealth> {
 	const root = normalizeBaseUrl(baseUrl);
 	const cfg = loadLocalBridgeConfig();
+	const hasExplicitTarget =
+		options !== undefined &&
+		("transportMode" in options ||
+			"relayUrl" in options ||
+			"bridgeId" in options);
+	const effectiveTransportMode = options?.transportMode ?? cfg.transportMode;
+	const effectiveRelayUrl =
+		hasExplicitTarget &&
+		("relayUrl" in options! || effectiveTransportMode === "relay")
+			? options?.relayUrl
+			: cfg.relayUrl;
+	const effectiveBridgeId =
+		hasExplicitTarget &&
+		("bridgeId" in options! || effectiveTransportMode === "relay")
+			? options?.bridgeId
+			: cfg.bridgeId;
 	const effectiveCfg: LocalBridgeConfig = {
 		...cfg,
 		baseUrl: root,
-		transportMode: options?.transportMode ?? cfg.transportMode,
-		relayUrl: options?.relayUrl ?? cfg.relayUrl,
-		bridgeId: options?.bridgeId ?? cfg.bridgeId,
+		transportMode: effectiveTransportMode,
+		relayUrl: effectiveRelayUrl,
+		bridgeId: effectiveBridgeId,
 	};
+	const requireRemoteRelay = getMobileBridgeTransportPolicy().requireRemoteRelay;
 	if (
-		getMobileBridgeTransportPolicy().requireRemoteRelay &&
+		requireRemoteRelay &&
 		(!isRelayModeConfig(effectiveCfg) ||
 			!isRemoteWssRelayUrl(effectiveCfg.relayUrl))
 	) {
@@ -1840,6 +2086,15 @@ export async function probeLocalBridge(
 				!isRelayModeConfig(effectiveCfg) && isLoopbackTargetUrl(root)
 					? new MobileLoopbackBlockedError(root).message
 					: "Remote wss:// relay URL and bridge ID are required on mobile",
+		};
+	}
+	if (
+		effectiveCfg.transportMode === "relay" &&
+		!isRelayModeConfig(effectiveCfg)
+	) {
+		return {
+			ok: false,
+			error: "Relay URL and bridge ID are required",
 		};
 	}
 	const targetKey = getLocalBridgeTargetKey(effectiveCfg);
@@ -1903,6 +2158,7 @@ export async function pairLocalBridge(
 		webSocketFactory?: (url: string) => WebSocket;
 		signal?: AbortSignal;
 		shouldCommit?: () => boolean;
+		commitConfig?: LocalBridgeConfig;
 	},
 ): Promise<PairResult> {
 	if (options?.signal?.aborted || (options?.shouldCommit && !options.shouldCommit())) {
@@ -1915,14 +2171,31 @@ export async function pairLocalBridge(
 		options?.getPersistToken
 			? options.getPersistToken()
 			: (options?.persistToken ?? loadLocalBridgeConfig().persistToken);
+	const hasExplicitTarget =
+		options !== undefined &&
+		("transportMode" in options ||
+			"relayUrl" in options ||
+			"bridgeId" in options);
+	const effectiveTransportMode = options?.transportMode ?? cfg.transportMode;
+	const effectiveRelayUrl =
+		hasExplicitTarget &&
+		("relayUrl" in options! || effectiveTransportMode === "relay")
+			? options?.relayUrl
+			: cfg.relayUrl;
+	const effectiveBridgeId =
+		hasExplicitTarget &&
+		("bridgeId" in options! || effectiveTransportMode === "relay")
+			? options?.bridgeId
+			: cfg.bridgeId;
 	const effectiveCfg: LocalBridgeConfig = {
 		...cfg,
-		transportMode: options?.transportMode ?? cfg.transportMode,
-		relayUrl: options?.relayUrl ?? cfg.relayUrl,
-		bridgeId: options?.bridgeId ?? cfg.bridgeId,
+		transportMode: effectiveTransportMode,
+		relayUrl: effectiveRelayUrl,
+		bridgeId: effectiveBridgeId,
 	};
+	const requireRemoteRelay = getMobileBridgeTransportPolicy().requireRemoteRelay;
 	if (
-		getMobileBridgeTransportPolicy().requireRemoteRelay &&
+		requireRemoteRelay &&
 		(!isRelayModeConfig(effectiveCfg) ||
 			!isRemoteWssRelayUrl(effectiveCfg.relayUrl))
 	) {
@@ -1934,6 +2207,15 @@ export async function pairLocalBridge(
 					: "Remote wss:// relay URL and bridge ID are required on mobile",
 		};
 	}
+	if (
+		effectiveCfg.transportMode === "relay" &&
+		!isRelayModeConfig(effectiveCfg)
+	) {
+		return {
+			ok: false,
+			error: "Relay URL and bridge ID are required",
+		};
+	}
 
 	if (isRelayModeConfig(effectiveCfg)) {
 		const key = buildRelayTransportKey(
@@ -1941,15 +2223,10 @@ export async function pairLocalBridge(
 			effectiveCfg.bridgeId,
 			Boolean(options?.webSocketFactory),
 		);
-		const canReuseCached =
-			cachedRelayTransport !== null &&
-			cachedRelayKey === key &&
-			cachedRelayTransport.getState() !== "closed";
-		const isIsolated = !canReuseCached;
 		let transport: WssRelayTransport | null = null;
 		let adopted = false;
 		const onAbort = () => {
-			if (isIsolated && transport) {
+			if (transport) {
 				try {
 					void Promise.resolve(transport.close()).catch(() => {});
 				} catch {
@@ -1958,16 +2235,14 @@ export async function pairLocalBridge(
 			}
 		};
 		try {
-			transport = canReuseCached
-				? cachedRelayTransport!
-				: createIsolatedRelayTransport(
-						effectiveCfg.relayUrl,
-						effectiveCfg.bridgeId,
-						{
-							autoReconnect: !options?.webSocketFactory,
-							webSocketFactory: options?.webSocketFactory,
-						},
-					);
+			transport = createIsolatedRelayTransport(
+				effectiveCfg.relayUrl,
+				effectiveCfg.bridgeId,
+				{
+					autoReconnect: !options?.webSocketFactory,
+					webSocketFactory: options?.webSocketFactory,
+				},
+			);
 			if (options?.signal) {
 				if (options.signal.aborted) {
 					return { ok: false, error: "aborted" };
@@ -1980,6 +2255,7 @@ export async function pairLocalBridge(
 			}
 			const pairRes = await transport.pair(code.trim(), {
 				signal: options?.signal,
+				autoSetBearerToken: false,
 			});
 			if (options?.signal?.aborted) {
 				return { ok: false, error: "aborted" };
@@ -2001,11 +2277,15 @@ export async function pairLocalBridge(
 				return { ok: false, error: "aborted" };
 			}
 			const effectivePersistToken = resolvePersistToken();
-			const stored = setLocalBridgeToken(
-				pairRes.token,
-				effectivePersistToken,
-				pairedTargetKey,
-			);
+			const commitConfig = options?.commitConfig
+				? { ...options.commitConfig, persistToken: effectivePersistToken }
+				: undefined;
+			const stored = commitPairedLocalBridgeSession({
+				token: pairRes.token,
+				persistToken: effectivePersistToken,
+				targetKey: pairedTargetKey,
+				config: commitConfig,
+			});
 			if (!stored) {
 				return {
 					ok: false,
@@ -2013,9 +2293,17 @@ export async function pairLocalBridge(
 				};
 			}
 			setLastLocalBridgeHealth({ ok: true }, pairedTargetKey);
-			transport.setBearerToken(pairRes.token);
-			adoptCachedRelayTransport(key, transport);
-			adopted = true;
+			if (
+				cachedRelayTransport !== null &&
+				cachedRelayKey === key &&
+				cachedRelayTransport.getState() !== "closed"
+			) {
+				cachedRelayTransport.setBearerToken(pairRes.token);
+			} else {
+				transport.setBearerToken(pairRes.token);
+				adoptCachedRelayTransport(key, transport);
+				adopted = true;
+			}
 			return {
 				ok: true,
 				expiresAt: pairRes.expiresAt,
@@ -2033,7 +2321,7 @@ export async function pairLocalBridge(
 			};
 		} finally {
 			options?.signal?.removeEventListener("abort", onAbort);
-			if (isIsolated && !adopted && transport) {
+			if (!adopted && transport) {
 				try {
 					void Promise.resolve(transport.close()).catch(() => {});
 				} catch {
@@ -2084,11 +2372,15 @@ export async function pairLocalBridge(
 			return { ok: false, error: "aborted" };
 		}
 		const effectivePersistToken = resolvePersistToken();
-		const stored = setLocalBridgeToken(
-			data.token,
-			effectivePersistToken,
-			pairedTargetKey,
-		);
+		const commitConfig = options?.commitConfig
+			? { ...options.commitConfig, persistToken: effectivePersistToken }
+			: undefined;
+		const stored = commitPairedLocalBridgeSession({
+			token: data.token,
+			persistToken: effectivePersistToken,
+			targetKey: pairedTargetKey,
+			config: commitConfig,
+		});
 		if (!stored) {
 			return {
 				ok: false,
@@ -2269,15 +2561,10 @@ export async function connectToAccountBridge(options: {
 		bridgeId,
 		Boolean(options.webSocketFactory),
 	);
-	const canReuseCached =
-		cachedRelayTransport !== null &&
-		cachedRelayKey === key &&
-		cachedRelayTransport.getState() !== "closed";
-	const isIsolated = !canReuseCached;
 	let transport: WssRelayTransport | null = null;
 	let adopted = false;
 	const onAbort = () => {
-		if (isIsolated && transport) {
+		if (transport) {
 			try {
 				void Promise.resolve(transport.close()).catch(() => {});
 			} catch {
@@ -2286,12 +2573,10 @@ export async function connectToAccountBridge(options: {
 		}
 	};
 	try {
-		transport = canReuseCached
-			? cachedRelayTransport!
-			: createIsolatedRelayTransport(relayUrl, bridgeId, {
-					autoReconnect: !options.webSocketFactory,
-					webSocketFactory: options.webSocketFactory,
-				});
+		transport = createIsolatedRelayTransport(relayUrl, bridgeId, {
+			autoReconnect: !options.webSocketFactory,
+			webSocketFactory: options.webSocketFactory,
+		});
 		if (options.signal) {
 			if (options.signal.aborted) {
 				return { ok: false, error: "aborted" };
@@ -2337,21 +2622,29 @@ export async function connectToAccountBridge(options: {
 			persistToken: effectivePersistToken,
 		};
 		const pairedTargetKey = getLocalBridgeTargetKey(nextCfg);
-		const stored = setLocalBridgeToken(
-			pairRes.token,
-			effectivePersistToken,
-			pairedTargetKey,
-		);
+		const stored = commitPairedLocalBridgeSession({
+			token: pairRes.token,
+			persistToken: effectivePersistToken,
+			targetKey: pairedTargetKey,
+			config: nextCfg,
+		});
 		if (!stored) {
 			return {
 				ok: false,
-				error: "Failed to store bridge credential in browser storage",
+				error: "Failed to persist bridge session in browser storage",
 			};
 		}
-		saveLocalBridgeConfig(nextCfg);
-		transport.setBearerToken(pairRes.token);
-		adoptCachedRelayTransport(key, transport);
-		adopted = true;
+		if (
+			cachedRelayTransport !== null &&
+			cachedRelayKey === key &&
+			cachedRelayTransport.getState() !== "closed"
+		) {
+			cachedRelayTransport.setBearerToken(pairRes.token);
+		} else {
+			transport.setBearerToken(pairRes.token);
+			adoptCachedRelayTransport(key, transport);
+			adopted = true;
+		}
 		setLastLocalBridgeHealth({ ok: true }, pairedTargetKey);
 		return {
 			ok: true,
@@ -2371,7 +2664,7 @@ export async function connectToAccountBridge(options: {
 		};
 	} finally {
 		options.signal?.removeEventListener("abort", onAbort);
-		if (isIsolated && !adopted && transport) {
+		if (!adopted && transport) {
 			try {
 				void Promise.resolve(transport.close()).catch(() => {});
 			} catch {

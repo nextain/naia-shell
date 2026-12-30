@@ -2712,6 +2712,7 @@ export default {
 	"localBridge.statusProbeFailedFallback": "연결 실패",
 	"localBridge.statusPairComplete": "페어링 완료 · 로컬 브릿지 두뇌 활성화됨",
 	"localBridge.mobileRemoteWssRequired": "모바일에서는 원격 wss:// 릴레이 URL과 브릿지 ID가 필요합니다",
+	"localBridge.relayConfigRequired": "릴레이 모드에서는 릴레이 URL과 브리지 ID가 모두 필요합니다",
 	"localBridge.statusAdapterAutoSwitched": "어댑터 자동 전환: {from} -> {to}",
 	"localBridge.statusPairFailedFallback": "페어링 실패",
 	"localBridge.statusUnpaired": "연결 해제됨",

@@ -2580,6 +2580,7 @@ export default {
 	"localBridge.statusProbeFailedFallback": "فشل الاتصال",
 	"localBridge.statusPairComplete": "تم الإقران · تم تفعيل عقل الجسر المحلي",
 	"localBridge.mobileRemoteWssRequired": "مطلوب عنوان URL لمرحل wss:// عن بُعد ومعرّف الجسر على الهاتف المحمول",
+	"localBridge.relayConfigRequired": "مطلوب عنوان URL للمرحل ومعرّف الجسر لوضع المرحل",
 	"localBridge.statusAdapterAutoSwitched": "تم تبديل المحوّل تلقائيًا: {from} -> {to}",
 	"localBridge.statusPairFailedFallback": "فشل الإقران",
 	"localBridge.statusUnpaired": "غير متصل",

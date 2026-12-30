@@ -3,17 +3,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as agentBridge from "../agent-bridge";
 import {
 	clearLocalBridgeToken,
+	connectToAccountBridge,
 	createLocalBridgeAgent,
 	getLastLocalBridgeHealth,
 	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
+	LOCAL_BRIDGE_CONFIG_KEY,
 	LOCAL_BRIDGE_TOKEN_KEY,
 	LOCAL_BRIDGE_TOKEN_TARGET_KEY,
 	loadLocalBridgeConfig,
 	migrateLocalBridgeTokenStorage,
+	onLocalBridgeTokenCleared,
 	onLocalBridgeTokenSet,
 	pairLocalBridge,
+	probeLocalBridge,
 	resetLocalBridgeRelayTransport,
+	resolveBridgeFetch,
 	saveLocalBridgeConfig,
 	setLocalBridgeToken,
 } from "../local-bridge-client";
@@ -734,7 +739,7 @@ describe("reconnectPersistedLocalBridgeOnBoot", () => {
 		}
 	});
 
-	it("R20 Neon #1: non-mobile incomplete relay config runs offline-safe /health probe instead of blindly hydrating", async () => {
+	it("R20 Neon #1 / R26 B1: non-mobile incomplete relay config fails closed without HTTP fallback and never blindly hydrates", async () => {
 		const incompleteRelayCfg = {
 			baseUrl: "http://127.0.0.1:44911",
 			adapter: "agy" as const,
@@ -756,7 +761,7 @@ describe("reconnectPersistedLocalBridgeOnBoot", () => {
 		expect(
 			await reconnect({ fetchImpl: offlineFetch as typeof fetch }),
 		).toBe(false);
-		expect(calledUrls).toEqual(["http://127.0.0.1:44911/health"]);
+		expect(calledUrls).toEqual([]);
 		expect(isLocalBridgeWebFsActive()).toBe(false);
 		expect(getLocalBridgeAgent()).toBeNull();
 	});
@@ -957,6 +962,516 @@ describe("reconnectPersistedLocalBridgeOnBoot", () => {
 			expect(capturedRelayChatBody!.model).toBe("fresh-relay-model");
 			expect(loadLocalBridgeConfig().endpoint).toBeUndefined();
 			expect(loadLocalBridgeConfig().model).toBe("fresh-relay-model");
+		} finally {
+			resetLocalBridgeRelayTransport();
+			globalThis.WebSocket = origWebSocket;
+		}
+	});
+
+	it("R26 B1: incomplete relay target fails closed with zero saved-field inheritance and zero HTTP/WS calls", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		resetLocalBridgeRelayTransport();
+
+		// Case 1: Saved HTTP bridge A, explicit incomplete relay B (no bridgeId)
+		const httpCfg = {
+			baseUrl: "http://127.0.0.1:44910",
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+		saveLocalBridgeConfig(httpCfg);
+		const httpTargetKey = getLocalBridgeTargetKey(httpCfg);
+		setLocalBridgeToken("tok_http_r26", true, httpTargetKey);
+
+		const fetchMock = vi.fn(async () => jsonResponse({ ok: true }));
+		const wsFactory = vi.fn(() => {
+			throw new Error("WebSocket must not be created");
+		});
+
+		const probeRes1 = await probeLocalBridge(
+			httpCfg.baseUrl,
+			fetchMock as unknown as typeof fetch,
+			{
+				transportMode: "relay",
+				relayUrl: "wss://relay-b.example.test/relay/client",
+				bridgeId: undefined,
+				webSocketFactory: wsFactory as unknown as (url: string) => WebSocket,
+			},
+		);
+		expect(probeRes1.ok).toBe(false);
+		expect(probeRes1.error).toContain("Relay URL and bridge ID are required");
+
+		const pairRes1 = await pairLocalBridge(httpCfg.baseUrl, "123456", {
+			transportMode: "relay",
+			relayUrl: "wss://relay-b.example.test/relay/client",
+			bridgeId: undefined,
+			fetchImpl: fetchMock as unknown as typeof fetch,
+			webSocketFactory: wsFactory as unknown as (url: string) => WebSocket,
+		});
+		expect(pairRes1.ok).toBe(false);
+		expect(pairRes1.error).toContain("Relay URL and bridge ID are required");
+
+		// resolveBridgeFetch also fails closed for incomplete relay config
+		const failClosedFetch = resolveBridgeFetch(
+			fetchMock as unknown as typeof fetch,
+			{
+				config: {
+					...httpCfg,
+					transportMode: "relay",
+					relayUrl: "wss://relay-b.example.test/relay/client",
+					bridgeId: undefined,
+				},
+			},
+		);
+		await expect(failClosedFetch("http://127.0.0.1:44910/health")).rejects.toThrow(
+			/Relay URL and bridge ID are required/,
+		);
+
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(wsFactory).not.toHaveBeenCalled();
+		expect(loadLocalBridgeConfig().transportMode).toBe("http");
+		expect(getLocalBridgeToken(httpTargetKey)).toBe("tok_http_r26");
+
+		// Case 2: Saved relay A (br_A), explicit incomplete relay B (no bridgeId) must NOT inherit br_A
+		const relayCfgA = {
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "relay" as const,
+			relayUrl: "wss://relay-a.example.test/relay/client",
+			bridgeId: "br_A",
+		};
+		saveLocalBridgeConfig(relayCfgA);
+		const relayTargetKeyA = getLocalBridgeTargetKey(relayCfgA);
+		setLocalBridgeToken("tok_relay_a_r26", true, relayTargetKeyA);
+
+		const probeRes2 = await probeLocalBridge(
+			relayCfgA.baseUrl,
+			fetchMock as unknown as typeof fetch,
+			{
+				transportMode: "relay",
+				relayUrl: "wss://relay-b.example.test/relay/client",
+				bridgeId: undefined,
+				webSocketFactory: wsFactory as unknown as (url: string) => WebSocket,
+			},
+		);
+		expect(probeRes2.ok).toBe(false);
+		expect(probeRes2.error).toContain("Relay URL and bridge ID are required");
+
+		const pairRes2 = await pairLocalBridge(relayCfgA.baseUrl, "123456", {
+			transportMode: "relay",
+			relayUrl: "wss://relay-b.example.test/relay/client",
+			bridgeId: undefined,
+			fetchImpl: fetchMock as unknown as typeof fetch,
+			webSocketFactory: wsFactory as unknown as (url: string) => WebSocket,
+		});
+		expect(pairRes2.ok).toBe(false);
+		expect(pairRes2.error).toContain("Relay URL and bridge ID are required");
+
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(wsFactory).not.toHaveBeenCalled();
+		expect(loadLocalBridgeConfig().bridgeId).toBe("br_A");
+		expect(getLocalBridgeToken(relayTargetKeyA)).toBe("tok_relay_a_r26");
+	});
+
+	it("R26 B2: same-target pairing always uses disposable isolated transport and preserves active WSS chat stream on abort and on success", async () => {
+		const origWebSocket = globalThis.WebSocket;
+		const sockets: MockR26Ws[] = [];
+		let holdPairResponse: ((token: string) => void) | null = null;
+		let finishChatStream: (() => void) | null = null;
+		let lastSeenChatBearerToken: string | null = null;
+
+		class MockR26Ws {
+			static readonly CONNECTING = 0;
+			static readonly OPEN = 1;
+			static readonly CLOSING = 2;
+			static readonly CLOSED = 3;
+			readyState = MockR26Ws.CONNECTING;
+			private readonly listeners = new Map<string, Set<(ev: unknown) => void>>();
+			constructor(public readonly url: string) {
+				sockets.push(this);
+				queueMicrotask(() => {
+					if (this.readyState === MockR26Ws.CLOSED) return;
+					this.readyState = MockR26Ws.OPEN;
+					this.emit("open", {});
+				});
+			}
+			addEventListener(type: string, fn: (ev: unknown) => void) {
+				const set = this.listeners.get(type) ?? new Set();
+				set.add(fn);
+				this.listeners.set(type, set);
+			}
+			removeEventListener(type: string, fn: (ev: unknown) => void) {
+				this.listeners.get(type)?.delete(fn);
+			}
+			emit(type: string, ev: unknown) {
+				for (const fn of this.listeners.get(type) ?? []) fn(ev);
+			}
+			send(raw: string) {
+				const msg = JSON.parse(raw) as {
+					type?: string;
+					requestId?: string;
+					path?: string;
+					token?: string;
+				};
+				if (msg.type === "client_pair") {
+					holdPairResponse = (token: string) => {
+						if (this.readyState !== MockR26Ws.OPEN) return;
+						this.emit("message", {
+							data: JSON.stringify({
+								type: "client_pair_result",
+								ok: true,
+								token,
+								expiresAt: Date.now() + 60_000,
+							}),
+						});
+					};
+					return;
+				}
+				if (msg.type === "rpc_request" && msg.path?.includes("/v1/master-state/snapshot")) {
+					const reqId = msg.requestId!;
+					queueMicrotask(() => {
+						this.emit("message", {
+							data: JSON.stringify({
+								type: "rpc_response",
+								requestId: reqId,
+								status: 200,
+								headers: { "content-type": "application/json" },
+								body: {
+									protocolVersion: 1,
+									schemaVersion: 1,
+									bridgeId: "br_A",
+									masterEpoch: 1,
+									stateRev: 1,
+									unchanged: false,
+									data: { settings: {} },
+								},
+							}),
+						});
+					});
+					return;
+				}
+				if (msg.type === "rpc_request" && msg.path === "/v1/chat/stream") {
+					lastSeenChatBearerToken = msg.token ?? null;
+					const reqId = msg.requestId!;
+					queueMicrotask(() => {
+						this.emit("message", {
+							data: JSON.stringify({
+								type: "rpc_response",
+								requestId: reqId,
+								status: 200,
+								headers: { "content-type": "text/event-stream" },
+								stream: true,
+							}),
+						});
+					});
+					finishChatStream = () => {
+						this.emit("message", {
+							data: JSON.stringify({
+								type: "rpc_stream_chunk",
+								requestId: reqId,
+								data: 'event: done\ndata: {}\n\n',
+							}),
+						});
+						this.emit("message", {
+							data: JSON.stringify({
+								type: "rpc_stream_end",
+								requestId: reqId,
+							}),
+						});
+					};
+				}
+			}
+			close() {
+				this.readyState = MockR26Ws.CLOSED;
+				this.emit("close", { code: 1000, reason: "closed" });
+			}
+		}
+
+		try {
+			globalThis.WebSocket = MockR26Ws as unknown as typeof WebSocket;
+			resetLocalBridgeRelayTransport();
+
+			const relayCfg = {
+				baseUrl: "http://127.0.0.1:3940",
+				adapter: "agy" as const,
+				persistToken: true,
+				transportMode: "relay" as const,
+				relayUrl: "wss://relay-a.example.test/relay/client",
+				bridgeId: "br_A",
+			};
+			saveLocalBridgeConfig(relayCfg);
+			const targetKeyA = getLocalBridgeTargetKey(relayCfg);
+			setLocalBridgeToken("tok_A_v1", true, targetKeyA);
+
+			let chatDone = false;
+			const agent = createLocalBridgeAgent({
+				emit: (_event, line) => {
+					const parsed = JSON.parse(line) as { type?: string };
+					if (parsed.type === "finish") chatDone = true;
+				},
+			});
+			agent.sendLine(
+				JSON.stringify({
+					type: "chat_request",
+					requestId: "req-b2-stream",
+					text: "hello",
+				}),
+			);
+
+			await vi.waitFor(() => {
+				expect(finishChatStream).not.toBeNull();
+			});
+			const chatSocket = sockets[0]!;
+			expect(chatSocket.readyState).toBe(MockR26Ws.OPEN);
+			expect(lastSeenChatBearerToken).toBe("tok_A_v1");
+
+			// (a) Same-target manual pairLocalBridge aborted while streaming
+			const abortManual = new AbortController();
+			const manualPairPromise = pairLocalBridge(relayCfg.baseUrl, "123456", {
+				transportMode: "relay",
+				relayUrl: relayCfg.relayUrl,
+				bridgeId: relayCfg.bridgeId,
+				signal: abortManual.signal,
+			});
+			await vi.waitFor(() => {
+				expect(sockets.length).toBe(2);
+				expect(holdPairResponse).not.toBeNull();
+			});
+			abortManual.abort();
+			const manualRes = await manualPairPromise;
+			expect(manualRes.ok).toBe(false);
+			expect(chatSocket.readyState).toBe(MockR26Ws.OPEN);
+			expect(sockets[1]!.readyState).toBe(MockR26Ws.CLOSED);
+			expect(getLocalBridgeToken(targetKeyA)).toBe("tok_A_v1");
+
+			// (b) Same-target connectToAccountBridge aborted while streaming
+			holdPairResponse = null;
+			const abortAcct = new AbortController();
+			const acctPairPromise = connectToAccountBridge({
+				relayUrl: relayCfg.relayUrl,
+				bridgeId: relayCfg.bridgeId,
+				accountToken: "acc_tok_r26",
+				signal: abortAcct.signal,
+			});
+			await vi.waitFor(() => {
+				expect(sockets.length).toBe(3);
+				expect(holdPairResponse).not.toBeNull();
+			});
+			abortAcct.abort();
+			const acctRes = await acctPairPromise;
+			expect(acctRes.ok).toBe(false);
+			expect(chatSocket.readyState).toBe(MockR26Ws.OPEN);
+			expect(sockets[2]!.readyState).toBe(MockR26Ws.CLOSED);
+			expect(getLocalBridgeToken(targetKeyA)).toBe("tok_A_v1");
+
+			// (c) Same-target pairing succeeds while chat is streaming: chatSocket stays OPEN, disposable closed
+			holdPairResponse = null;
+			const okPairPromise = pairLocalBridge(relayCfg.baseUrl, "654321", {
+				transportMode: "relay",
+				relayUrl: relayCfg.relayUrl,
+				bridgeId: relayCfg.bridgeId,
+			});
+			await vi.waitFor(() => {
+				expect(sockets.length).toBe(4);
+				expect(holdPairResponse).not.toBeNull();
+			});
+			holdPairResponse!("tok_A_v2");
+			const okRes = await okPairPromise;
+			expect(okRes.ok).toBe(true);
+			expect(getLocalBridgeToken(targetKeyA)).toBe("tok_A_v2");
+			expect(chatSocket.readyState).toBe(MockR26Ws.OPEN);
+			expect(sockets[3]!.readyState).toBe(MockR26Ws.CLOSED);
+
+			// Finish the active chat stream cleanly
+			finishChatStream!();
+			await vi.waitFor(() => {
+				expect(chatDone).toBe(true);
+			});
+		} finally {
+			resetLocalBridgeRelayTransport();
+			globalThis.WebSocket = origWebSocket;
+		}
+	});
+
+	it("R26 B4: replacement pairing rolls back both token and config atomically on 0-char and partial quota failures while keeping live socket open", async () => {
+		const origWebSocket = globalThis.WebSocket;
+		const sockets: MockQuotaWs[] = [];
+
+		class MockQuotaWs {
+			static readonly CONNECTING = 0;
+			static readonly OPEN = 1;
+			static readonly CLOSING = 2;
+			static readonly CLOSED = 3;
+			readyState = MockQuotaWs.CONNECTING;
+			private readonly listeners = new Map<string, Set<(ev: unknown) => void>>();
+			constructor(public readonly url: string) {
+				sockets.push(this);
+				queueMicrotask(() => {
+					if (this.readyState === MockQuotaWs.CLOSED) return;
+					this.readyState = MockQuotaWs.OPEN;
+					this.emit("open", {});
+				});
+			}
+			addEventListener(type: string, fn: (ev: unknown) => void) {
+				const set = this.listeners.get(type) ?? new Set();
+				set.add(fn);
+				this.listeners.set(type, set);
+			}
+			removeEventListener(type: string, fn: (ev: unknown) => void) {
+				this.listeners.get(type)?.delete(fn);
+			}
+			emit(type: string, ev: unknown) {
+				for (const fn of this.listeners.get(type) ?? []) fn(ev);
+			}
+			send(raw: string) {
+				const msg = JSON.parse(raw) as { type?: string; requestId?: string };
+				if (msg.type === "client_pair") {
+					queueMicrotask(() => {
+						this.emit("message", {
+							data: JSON.stringify({
+								type: "client_pair_result",
+								ok: true,
+								token: "tok_B_new",
+								expiresAt: Date.now() + 60_000,
+							}),
+						});
+					});
+					return;
+				}
+				if (msg.type === "rpc_request") {
+					const reqId = msg.requestId!;
+					queueMicrotask(() => {
+						this.emit("message", {
+							data: JSON.stringify({
+								type: "rpc_response",
+								requestId: reqId,
+								status: 200,
+								headers: { "content-type": "application/json" },
+								body: { ok: true },
+							}),
+						});
+					});
+				}
+			}
+			close() {
+				this.readyState = MockQuotaWs.CLOSED;
+				this.emit("close", { code: 1000, reason: "closed" });
+			}
+		}
+
+		try {
+			globalThis.WebSocket = MockQuotaWs as unknown as typeof WebSocket;
+			resetLocalBridgeRelayTransport();
+
+			const cfgA = {
+				baseUrl: "http://127.0.0.1:3940",
+				adapter: "agy" as const,
+				persistToken: true,
+				transportMode: "relay" as const,
+				relayUrl: "wss://relay-a.example.test/relay/client",
+				bridgeId: "br_A",
+			};
+			saveLocalBridgeConfig(cfgA);
+			const targetKeyA = getLocalBridgeTargetKey(cfgA);
+			expect(setLocalBridgeToken("tok_A", true, targetKeyA)).toBe(true);
+
+			// Establish live socket wsA
+			await probeLocalBridge(cfgA.baseUrl, fetch, {
+				transportMode: "relay",
+				relayUrl: cfgA.relayUrl,
+				bridgeId: cfgA.bridgeId,
+			});
+			const wsA = sockets[0]!;
+			expect(wsA.readyState).toBe(MockQuotaWs.OPEN);
+
+			const clearedListener = vi.fn();
+			const setListener = vi.fn();
+			const offCleared = onLocalBridgeTokenCleared(clearedListener);
+			const offSet = onLocalBridgeTokenSet(setListener);
+
+			const origSetItem = Storage.prototype.setItem;
+
+			// (a) 0-char quota: token write throws QuotaExceededError
+			const spyZero = vi
+				.spyOn(Storage.prototype, "setItem")
+				.mockImplementation(function (this: Storage, key: string, value: string) {
+					if (key === LOCAL_BRIDGE_TOKEN_KEY) {
+						throw new DOMException("QuotaExceededError", "QuotaExceededError");
+					}
+					return origSetItem.call(this, key, value);
+				});
+
+			const resZero = await connectToAccountBridge({
+				relayUrl: "wss://relay-b.example.test/relay/client",
+				bridgeId: "br_B",
+				accountToken: "acc_tok_b4",
+			});
+			spyZero.mockRestore();
+
+			expect(resZero.ok).toBe(false);
+			expect(loadLocalBridgeConfig().bridgeId).toBe("br_A");
+			expect(getLocalBridgeToken(targetKeyA)).toBe("tok_A");
+			expect(wsA.readyState).toBe(MockQuotaWs.OPEN);
+			expect(clearedListener).not.toHaveBeenCalled();
+			expect(setListener).not.toHaveBeenCalled();
+
+			// (b) Partial quota: token write succeeds, config write throws QuotaExceededError -> BOTH roll back
+			const spyPartial = vi
+				.spyOn(Storage.prototype, "setItem")
+				.mockImplementation(function (this: Storage, key: string, value: string) {
+					if (key === LOCAL_BRIDGE_CONFIG_KEY) {
+						throw new DOMException("QuotaExceededError", "QuotaExceededError");
+					}
+					return origSetItem.call(this, key, value);
+				});
+
+			const resPartial = await connectToAccountBridge({
+				relayUrl: "wss://relay-b.example.test/relay/client",
+				bridgeId: "br_B",
+				accountToken: "acc_tok_b4",
+			});
+			spyPartial.mockRestore();
+
+			expect(resPartial.ok).toBe(false);
+			expect(loadLocalBridgeConfig().bridgeId).toBe("br_A");
+			expect(getLocalBridgeToken(targetKeyA)).toBe("tok_A");
+			expect(wsA.readyState).toBe(MockQuotaWs.OPEN);
+			expect(clearedListener).not.toHaveBeenCalled();
+			expect(setListener).not.toHaveBeenCalled();
+
+			// Same partial quota check for pairLocalBridge with commitConfig
+			const spyPartialPair = vi
+				.spyOn(Storage.prototype, "setItem")
+				.mockImplementation(function (this: Storage, key: string, value: string) {
+					if (key === LOCAL_BRIDGE_CONFIG_KEY) {
+						throw new DOMException("QuotaExceededError", "QuotaExceededError");
+					}
+					return origSetItem.call(this, key, value);
+				});
+
+			const resPartialPair = await pairLocalBridge(cfgA.baseUrl, "123456", {
+				transportMode: "relay",
+				relayUrl: "wss://relay-b.example.test/relay/client",
+				bridgeId: "br_B",
+				commitConfig: {
+					...cfgA,
+					relayUrl: "wss://relay-b.example.test/relay/client",
+					bridgeId: "br_B",
+				},
+			});
+			spyPartialPair.mockRestore();
+
+			expect(resPartialPair.ok).toBe(false);
+			expect(loadLocalBridgeConfig().bridgeId).toBe("br_A");
+			expect(getLocalBridgeToken(targetKeyA)).toBe("tok_A");
+			expect(wsA.readyState).toBe(MockQuotaWs.OPEN);
+			expect(clearedListener).not.toHaveBeenCalled();
+			expect(setListener).not.toHaveBeenCalled();
+
+			offCleared();
+			offSet();
 		} finally {
 			resetLocalBridgeRelayTransport();
 			globalThis.WebSocket = origWebSocket;

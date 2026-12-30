@@ -2580,6 +2580,7 @@ export default {
 	"localBridge.statusProbeFailedFallback": "Conexión fallida",
 	"localBridge.statusPairComplete": "Emparejado · cerebro del puente local activado",
 	"localBridge.mobileRemoteWssRequired": "En móvil se requieren una URL de retransmisión wss:// remota y un ID de puente",
+	"localBridge.relayConfigRequired": "Se requieren la URL de retransmisión y el ID de puente para el modo de retransmisión",
 	"localBridge.statusAdapterAutoSwitched": "Adaptador cambiado automáticamente: {from} -> {to}",
 	"localBridge.statusPairFailedFallback": "Emparejamiento fallido",
 	"localBridge.statusUnpaired": "Desconectado",

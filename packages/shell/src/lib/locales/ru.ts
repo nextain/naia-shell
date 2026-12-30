@@ -2580,6 +2580,7 @@ export default {
 	"localBridge.statusProbeFailedFallback": "Не удалось подключиться",
 	"localBridge.statusPairComplete": "Связано · локальный мозг моста активирован",
 	"localBridge.mobileRemoteWssRequired": "На мобильных устройствах требуются удалённый wss:// URL ретранслятора и ID моста",
+	"localBridge.relayConfigRequired": "Для режима ретрансляции требуются URL ретранслятора и ID моста",
 	"localBridge.statusAdapterAutoSwitched": "Адаптер переключён автоматически: {from} -> {to}",
 	"localBridge.statusPairFailedFallback": "Не удалось связать",
 	"localBridge.statusUnpaired": "Отключено",

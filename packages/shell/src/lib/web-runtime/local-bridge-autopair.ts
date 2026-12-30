@@ -11,8 +11,8 @@ import {
 	hasSavedLocalBridgeConfig,
 	isRemoteWssRelayUrl,
 	loadLocalBridgeConfig,
+	normalizeBaseUrl,
 	pairLocalBridge,
-	saveLocalBridgeConfig,
 } from "./local-bridge-client";
 import {
 	consumeLocalBridgeHashDiscovery,
@@ -94,6 +94,14 @@ async function runPendingLocalBridgeAutoPairOnce(
 			return false;
 		}
 		const baseUrl = existingCfg.baseUrl;
+		const relayCommitConfig = {
+			...loadLocalBridgeConfig(),
+			transportMode: "relay" as const,
+			relayUrl,
+			bridgeId,
+			embeddedSidecar: undefined,
+			persistToken: resolvePersist(),
+		};
 		let res: Awaited<ReturnType<typeof pairLocalBridge>>;
 		try {
 			res = await pairLocalBridge(baseUrl, pairingCode, {
@@ -102,20 +110,13 @@ async function runPendingLocalBridgeAutoPairOnce(
 				transportMode: "relay",
 				relayUrl,
 				bridgeId,
+				commitConfig: relayCommitConfig,
 				...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
 			});
 		} catch {
 			return false;
 		}
 		if (res.ok !== true) return false;
-		saveLocalBridgeConfig({
-			...loadLocalBridgeConfig(),
-			transportMode: "relay",
-			relayUrl,
-			bridgeId,
-			embeddedSidecar: undefined,
-			persistToken: resolvePersist(),
-		});
 		await bestEffortBindAuthenticatedAccount({
 			baseUrl,
 			transportMode: "relay",
@@ -140,12 +141,26 @@ async function runPendingLocalBridgeAutoPairOnce(
 		return false;
 	}
 	const baseUrl = discovered.baseUrl;
+	const prevCfg = loadLocalBridgeConfig();
+	const preserveEmbeddedHttp =
+		prevCfg.transportMode !== "relay" &&
+		prevCfg.embeddedSidecar === true &&
+		normalizeBaseUrl(baseUrl) === normalizeBaseUrl(prevCfg.baseUrl);
+	const httpCommitConfig = {
+		...prevCfg,
+		transportMode: "http" as const,
+		baseUrl,
+		embeddedSidecar: preserveEmbeddedHttp ? true : false,
+		bridgeId: preserveEmbeddedHttp ? prevCfg.bridgeId : undefined,
+		persistToken: resolvePersist(),
+	};
 	let res: Awaited<ReturnType<typeof pairLocalBridge>>;
 	try {
 		res = await pairLocalBridge(baseUrl, pairingCode, {
 			persistToken: resolvePersist(),
 			getPersistToken: resolvePersist,
 			transportMode: "http",
+			commitConfig: httpCommitConfig,
 			...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
 		});
 	} catch {
@@ -153,16 +168,6 @@ async function runPendingLocalBridgeAutoPairOnce(
 	}
 	// Never clobber a working config with an expired/forged link.
 	if (res.ok !== true) return false;
-	// No saved config = first pairing: the adapter is still the built-in
-	// default, not a user choice, so the market-share order may replace it.
-	saveLocalBridgeConfig({
-		...loadLocalBridgeConfig(),
-		transportMode: "http",
-		baseUrl,
-		embeddedSidecar: false,
-		bridgeId: undefined,
-		persistToken: resolvePersist(),
-	});
 	await bestEffortBindAuthenticatedAccount({
 		baseUrl,
 		transportMode: "http",

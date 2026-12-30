@@ -15,8 +15,13 @@ import {
 	type MasterBridgeRpcResponse,
 	type MasterBridgeRpcTransport,
 	MasterStateLocalCache,
+	pullAndApplyMasterBrainRouting,
 } from "../../lib/web-runtime/master-bridge-sync";
-import { setLocalBridgeToken } from "../../lib/web-runtime/local-bridge-client";
+import {
+	getLocalBridgeTargetKey,
+	saveLocalBridgeConfig,
+	setLocalBridgeToken,
+} from "../../lib/web-runtime/local-bridge-client";
 import type { DirectUpgradeTelemetry } from "../../lib/direct-upgrade-transport";
 import type { AccountMasterSnapshot } from "../../lib/web-runtime/account-master-discovery";
 import { MasterBridgeSyncPanel } from "../MasterBridgeSyncPanel";
@@ -2065,5 +2070,196 @@ describe("Wave 2 B3 UI Components", () => {
 		);
 		expect(screen.queryByText("Bridge A Stale Device")).toBeNull();
 		expect(devicesCalls).toBe(0);
+	});
+
+	it("R26 B3: cross-client canonical switch clears stale panel devices immediately and blocks stale in-flight pullSnapshot from reverting alias", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		const httpCfg = {
+			baseUrl: "http://127.0.0.1:44965",
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "http" as const,
+		};
+		saveLocalBridgeConfig(httpCfg);
+		const targetKey = getLocalBridgeTargetKey(httpCfg);
+		setLocalBridgeToken("tok_r26_b3", true, targetKey);
+
+		let revokeCalls = 0;
+		let resolveInFlightSyncA: ((res: MasterBridgeRpcResponse) => void) | null =
+			null;
+		const panelTransport: MasterBridgeRpcTransport = {
+			targetKey,
+			async request(req: MasterBridgeRpcRequest): Promise<MasterBridgeRpcResponse> {
+				if (req.path === "/v1/master-state/devices") {
+					return {
+						status: 200,
+						body: {
+							devices: [
+								{
+									tokenId: "tok-a-1",
+									deviceName: "Bridge A Device",
+									platform: "web",
+									lastSeenAt: "2026-12-30T12:00:00Z",
+									revoked: false,
+								},
+							],
+						},
+					};
+				}
+				if (req.path.includes("/revoke")) {
+					revokeCalls += 1;
+					return { status: 200, body: { ok: true, revoked: true } };
+				}
+				if (req.path.startsWith("/v1/master-state/snapshot")) {
+					return new Promise<MasterBridgeRpcResponse>((resolve) => {
+						resolveInFlightSyncA = resolve;
+					});
+				}
+				return { status: 200, body: { ok: true } };
+			},
+		};
+
+		const panelClient = new MasterBridgeSyncClient({
+			transport: panelTransport,
+			bridgeId: "default",
+			deviceId: "dev-r26-panel",
+			cacheAliasScope: `target:${targetKey}`,
+		});
+
+		render(
+			<MasterBridgeSyncPanel
+				paired={true}
+				syncClient={panelClient}
+				autoLoadDevices={true}
+			/>,
+		);
+
+		await waitFor(() => {
+			expect(screen.getByText("Bridge A Device")).toBeTruthy();
+		});
+
+		// Start handleSyncNow on panelClient (held in flight for br_A)
+		fireEvent.click(screen.getByTestId("master-sync-now-btn"));
+		await waitFor(() => {
+			expect(resolveInFlightSyncA).not.toBeNull();
+		});
+
+		// Separate client via pullAndApplyMasterBrainRouting commits canonical br_B
+		const routingFetch = vi.fn(async () =>
+			new Response(
+				JSON.stringify({
+					protocolVersion: 1,
+					schemaVersion: 1,
+					bridgeId: "br_B",
+					masterEpoch: 2,
+					stateRev: 5,
+					unchanged: false,
+					updatedAt: "2026-12-30T12:05:00Z",
+					data: {
+						settings: { bridgeAdapter: "agy", bridgeRoutingUpdatedAt: 100 },
+					},
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			),
+		);
+		await pullAndApplyMasterBrainRouting({
+			fetchImpl: routingFetch as unknown as typeof fetch,
+		});
+
+		// Panel MUST immediately clear br_A devices & Revoke buttons
+		await waitFor(() => {
+			expect(screen.queryByText("Bridge A Device")).toBeNull();
+		});
+		expect(revokeCalls).toBe(0);
+		expect(panelClient.getCanonicalBridgeId()).toBe("br_B");
+
+		// Release older in-flight br_A snapshot -> must NOT overwrite canonical alias back to br_A
+		resolveInFlightSyncA!({
+			status: 200,
+			body: {
+				protocolVersion: 1,
+				schemaVersion: 1,
+				bridgeId: "br_A",
+				masterEpoch: 1,
+				stateRev: 2,
+				unchanged: false,
+				updatedAt: "2026-12-30T12:01:00Z",
+				data: { settings: {}, memory: {}, conversations: {}, apps: {} },
+			},
+		});
+		await new Promise((r) => setTimeout(r, 30));
+		expect(panelClient.getCanonicalBridgeId()).toBe("br_B");
+		expect(revokeCalls).toBe(0);
+	});
+
+	it("R26 Neon NB1: swapping syncClient prop with same initial canonical ID clears stale devices and invalidates in-flight loadDevices", async () => {
+		let resolveSlowDevicesA: ((res: MasterBridgeRpcResponse) => void) | null =
+			null;
+		const clientA = new MasterBridgeSyncClient({
+			transport: {
+				async request(req): Promise<MasterBridgeRpcResponse> {
+					if (req.path === "/v1/master-state/devices") {
+						return new Promise<MasterBridgeRpcResponse>((resolve) => {
+							resolveSlowDevicesA = resolve;
+						});
+					}
+					return { status: 200, body: { ok: true } };
+				},
+			},
+			bridgeId: "br_same",
+			deviceId: "dev-nb1-a",
+			storage: createMemoryStorage(),
+		});
+
+		const clientB = new MasterBridgeSyncClient({
+			transport: {
+				async request(): Promise<MasterBridgeRpcResponse> {
+					return { status: 200, body: { devices: [] } };
+				},
+			},
+			bridgeId: "br_same",
+			deviceId: "dev-nb1-b",
+			storage: createMemoryStorage(),
+		});
+
+		const { rerender } = render(
+			<MasterBridgeSyncPanel
+				paired={true}
+				syncClient={clientA}
+				autoLoadDevices={true}
+			/>,
+		);
+
+		await waitFor(() => {
+			expect(resolveSlowDevicesA).not.toBeNull();
+		});
+
+		// Swap syncClient prop to clientB (same initial canonical ID "br_same")
+		rerender(
+			<MasterBridgeSyncPanel
+				paired={true}
+				syncClient={clientB}
+				autoLoadDevices={false}
+			/>,
+		);
+
+		// Resolving old clientA's in-flight loadDevices must NOT populate clientB's panel
+		resolveSlowDevicesA!({
+			status: 200,
+			body: {
+				devices: [
+					{
+						tokenId: "tok-stale-client-a",
+						deviceName: "Old Client A Device",
+						platform: "web",
+						lastSeenAt: "2026-12-30T12:00:00Z",
+						revoked: false,
+					},
+				],
+			},
+		});
+		await new Promise((r) => setTimeout(r, 30));
+		expect(screen.queryByText("Old Client A Device")).toBeNull();
 	});
 });

@@ -1443,4 +1443,76 @@ describe("LocalBridgeDesktopIpc & LocalBridgeSettingsSection (Phase 2d)", () => 
 			resetPendingLocalBridgeHashDiscoveryForTests();
 		}
 	});
+
+	it("R26 B1: incomplete relay discovery draft disables Probe/Pair and performs zero desktop IPC writes or HTTP/WS calls", async () => {
+		const origHash = window.location.hash;
+		try {
+			localStorage.clear();
+			sessionStorage.clear();
+			resetPendingLocalBridgeHashDiscoveryForTests();
+			resetLocalBridgeRelayTransport();
+
+			const httpUrl = "http://127.0.0.1:3940";
+			const activeTargetKey = `http|${httpUrl}`;
+			saveLocalBridgeConfig({
+				baseUrl: httpUrl,
+				adapter: "agy",
+				persistToken: true,
+				transportMode: "http",
+				embeddedSidecar: true,
+				bridgeId: "br_embedded_b1",
+			});
+			setLocalBridgeToken("tok_http_r26_b1", true, activeTargetKey);
+
+			const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.includes("/v1/pair/exchange")) {
+					throw new Error("HTTP /v1/pair/exchange must not be called");
+				}
+				return jsonResponse({
+					ok: true,
+					version: "2.0.0",
+					adapters: [{ id: "agy", available: true }],
+				});
+			});
+			const ipcWriteSpy = vi.fn(async () => undefined);
+			const desktopIpc = {
+				invoke: vi.fn(async (cmd: string) => {
+					if (cmd === "save_local_bridge_config") {
+						await ipcWriteSpy();
+					}
+					return null;
+				}),
+			};
+
+			// Relay-URL-only discovery draft (missing bridgeId)
+			window.location.hash = `#naia-bridge?relay=${encodeURIComponent("wss://relay-b.example.test/relay/client")}&code=123456`;
+
+			render(
+				<LocalBridgeSettingsSection
+					fetchImpl={fetchMock as unknown as typeof fetch}
+					desktopIpc={desktopIpc as unknown as Parameters<typeof LocalBridgeSettingsSection>[0]["desktopIpc"]}
+				/>,
+			);
+
+			const probeBtn = screen.getByTestId(
+				"local-bridge-probe-btn",
+			) as HTMLButtonElement;
+			const pairBtn = screen.getByTestId(
+				"local-bridge-pair-btn",
+			) as HTMLButtonElement;
+
+			await waitFor(() => {
+				expect(probeBtn.disabled).toBe(true);
+				expect(pairBtn.disabled).toBe(true);
+			});
+			expect(ipcWriteSpy).not.toHaveBeenCalled();
+			expect(loadLocalBridgeConfig().transportMode).toBe("http");
+			expect(getLocalBridgeToken(activeTargetKey)).toBe("tok_http_r26_b1");
+		} finally {
+			window.location.hash = origHash;
+			resetPendingLocalBridgeHashDiscoveryForTests();
+			resetLocalBridgeRelayTransport();
+		}
+	});
 });

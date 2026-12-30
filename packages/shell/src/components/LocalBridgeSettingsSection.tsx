@@ -256,22 +256,6 @@ export function LocalBridgeSettingsSection({
 	const [draftProbeHealth, setDraftProbeHealth] =
 		useState<LocalBridgeHealth | null>(null);
 	const discoveryPairCodeRef = useRef<string | null>(null);
-	const clearPendingDiscoveryDraft = useCallback(
-		(opts?: { clearDiscoveryPairCode?: boolean }) => {
-			pendingDiscoveryDraftRef.current = null;
-			setPendingDiscoveryDraft(null);
-			setDraftProbeHealth(null);
-			if (
-				opts?.clearDiscoveryPairCode &&
-				discoveryPairCodeRef.current !== null
-			) {
-				const discoveryCode = discoveryPairCodeRef.current;
-				discoveryPairCodeRef.current = null;
-				setPairCode((prev) => (prev === discoveryCode ? "" : prev));
-			}
-		},
-		[],
-	);
 	const lastCommittedEndpointRef = useRef<string>(
 		normalizeLoopbackEndpointInput(loadLocalBridgeConfig().endpoint) ?? "",
 	);
@@ -314,6 +298,7 @@ export function LocalBridgeSettingsSection({
 	const refreshSeqRef = useRef(0);
 	const probeSeqRef = useRef(0);
 	const probeBusySeqRef = useRef<number | null>(null);
+	const probeAbortRef = useRef<AbortController | null>(null);
 	const stopRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
 		null,
 	);
@@ -532,6 +517,8 @@ export function LocalBridgeSettingsSection({
 	}, []);
 
 	const cancelPendingProbe = useCallback(() => {
+		probeAbortRef.current?.abort();
+		probeAbortRef.current = null;
 		probeSeqRef.current += 1;
 		if (probeBusySeqRef.current !== null) {
 			probeBusySeqRef.current = null;
@@ -540,6 +527,24 @@ export function LocalBridgeSettingsSection({
 			}
 		}
 	}, []);
+
+	const clearPendingDiscoveryDraft = useCallback(
+		(opts?: { clearDiscoveryPairCode?: boolean }) => {
+			cancelPendingProbe();
+			pendingDiscoveryDraftRef.current = null;
+			setPendingDiscoveryDraft(null);
+			setDraftProbeHealth(null);
+			if (
+				opts?.clearDiscoveryPairCode &&
+				discoveryPairCodeRef.current !== null
+			) {
+				const discoveryCode = discoveryPairCodeRef.current;
+				discoveryPairCodeRef.current = null;
+				setPairCode((prev) => (prev === discoveryCode ? "" : prev));
+			}
+		},
+		[cancelPendingProbe],
+	);
 
 	const invalidatePendingManagedOps = useCallback(() => {
 		managedOpSeqRef.current += 1;
@@ -1201,6 +1206,8 @@ export function LocalBridgeSettingsSection({
 			manualPairAbortRef.current = null;
 			desktopPairAbortRef.current?.abort();
 			desktopPairAbortRef.current = null;
+			probeAbortRef.current?.abort();
+			probeAbortRef.current = null;
 			abortPendingAccountBind();
 		};
 	}, [
@@ -1472,7 +1479,6 @@ export function LocalBridgeSettingsSection({
 				bridgeId: discovered.bridgeId?.trim() || undefined,
 			};
 		}
-		let storedInDraft = false;
 		if (candidateNext) {
 			const existingTargetKey = getLocalBridgeTargetKey(existingCfg);
 			const hasActivePairedSession =
@@ -1489,13 +1495,10 @@ export function LocalBridgeSettingsSection({
 				pendingDiscoveryDraftRef.current = candidateNext;
 				setPendingDiscoveryDraft(candidateNext);
 				setDraftProbeHealth(null);
-				storedInDraft = true;
 			}
 		}
 		if (discovered.pairingCode) {
-			discoveryPairCodeRef.current = storedInDraft
-				? discovered.pairingCode
-				: null;
+			discoveryPairCodeRef.current = discovered.pairingCode;
 			setPairCode(discovered.pairingCode);
 		}
 	}, []);
@@ -2000,6 +2003,8 @@ export function LocalBridgeSettingsSection({
 			manualPairAbortRef.current = null;
 			desktopPairAbortRef.current?.abort();
 			desktopPairAbortRef.current = null;
+			probeAbortRef.current?.abort();
+			probeAbortRef.current = null;
 			abortPendingAccountBind();
 			if (stopRefreshTimerRef.current !== null) {
 				clearTimeout(stopRefreshTimerRef.current);
@@ -2149,6 +2154,7 @@ export function LocalBridgeSettingsSection({
 					normalizeBaseUrl(nextDraft.baseUrl) !==
 						normalizeBaseUrl(draftBase.baseUrl);
 				if (draftChanged) {
+					cancelPendingProbe();
 					setDraftProbeHealth(null);
 					abortPendingQuickConnect();
 					if (manualPairAbortRef.current) {
@@ -2224,6 +2230,7 @@ export function LocalBridgeSettingsSection({
 		[
 			updateConfig,
 			abortPendingQuickConnect,
+			cancelPendingProbe,
 			clearPendingDiscoveryDraft,
 			invalidateLocalBridgeSession,
 			invalidatePendingManagedOps,
@@ -2813,6 +2820,16 @@ export function LocalBridgeSettingsSection({
 			setStatusMessage(t("localBridge.mobileRemoteWssRequired"));
 			return;
 		}
+		if (
+			targetCfg.transportMode === "relay" &&
+			(!targetCfg.relayUrl?.trim() || !targetCfg.bridgeId?.trim())
+		) {
+			setStatusMessage(t("localBridge.relayConfigRequired"));
+			return;
+		}
+		probeAbortRef.current?.abort();
+		const controller = new AbortController();
+		probeAbortRef.current = controller;
 		const probeSeq = ++probeSeqRef.current;
 		probeBusySeqRef.current = probeSeq;
 		setBusy(true);
@@ -2852,6 +2869,7 @@ export function LocalBridgeSettingsSection({
 						transportMode: currentCfg.transportMode,
 						relayUrl: currentCfg.relayUrl,
 						bridgeId: currentCfg.bridgeId,
+						signal: controller.signal,
 					}),
 					fetchLocalBridgeAdapters(currentCfg.baseUrl, {
 						fetchImpl,
@@ -2957,6 +2975,7 @@ export function LocalBridgeSettingsSection({
 				transportMode: currentCfg.transportMode,
 				relayUrl: currentCfg.relayUrl,
 				bridgeId: currentCfg.bridgeId,
+				signal: controller.signal,
 				...(isProspectiveDraftProbe ? { isolated: true } : {}),
 			});
 			if (!isProbeStillCurrent()) return;
@@ -2980,6 +2999,9 @@ export function LocalBridgeSettingsSection({
 				);
 			}
 		} finally {
+			if (probeAbortRef.current === controller) {
+				probeAbortRef.current = null;
+			}
 			if (probeBusySeqRef.current === probeSeq) {
 				probeBusySeqRef.current = null;
 				if (!isUnmountedRef.current) {
@@ -3273,6 +3295,13 @@ export function LocalBridgeSettingsSection({
 			setStatusMessage(t("localBridge.mobileRemoteWssRequired"));
 			return;
 		}
+		if (
+			targetCfg.transportMode === "relay" &&
+			(!targetCfg.relayUrl?.trim() || !targetCfg.bridgeId?.trim())
+		) {
+			setStatusMessage(t("localBridge.relayConfigRequired"));
+			return;
+		}
 		abortPendingQuickConnect();
 		manualTargetChangeSeqRef.current += 1;
 		targetChangeSeqRef.current += 1;
@@ -3281,6 +3310,24 @@ export function LocalBridgeSettingsSection({
 		const startAccountToken = effectiveAccountToken;
 		const pairCfg = targetCfg;
 		const pairTargetKey = getLocalBridgeTargetKey(pairCfg);
+		const preserveEmbeddedHttp =
+			pairCfg.transportMode !== "relay" &&
+			configRef.current.transportMode !== "relay" &&
+			configRef.current.embeddedSidecar === true &&
+			normalizeBaseUrl(pairCfg.baseUrl) ===
+				normalizeBaseUrl(configRef.current.baseUrl);
+		const commitCfg: LocalBridgeConfig = {
+			...pairCfg,
+			...(pairCfg.transportMode === "relay"
+				? { embeddedSidecar: undefined }
+				: preserveEmbeddedHttp
+					? {
+							embeddedSidecar: true,
+							bridgeId: configRef.current.bridgeId,
+						}
+					: { embeddedSidecar: false, bridgeId: undefined }),
+			persistToken: configRef.current.persistToken,
+		};
 		manualPairAbortRef.current?.abort();
 		const controller = new AbortController();
 		manualPairAbortRef.current = controller;
@@ -3302,16 +3349,14 @@ export function LocalBridgeSettingsSection({
 				bridgeId: pairCfg.bridgeId,
 				signal: controller.signal,
 				shouldCommit: isPairingStillValid,
+				commitConfig: commitCfg,
 			});
 			if (!isPairingStillValid()) {
 				return;
 			}
 			if (res.ok) {
-				const commitCfg: LocalBridgeConfig = {
-					...pairCfg,
-					...(pairCfg.transportMode === "relay"
-						? { embeddedSidecar: undefined }
-						: { embeddedSidecar: false, bridgeId: undefined }),
+				const committedCfg: LocalBridgeConfig = {
+					...commitCfg,
 					persistToken: configRef.current.persistToken,
 				};
 				const nextPairingGen = ++pairingGenRef.current;
@@ -3326,22 +3371,21 @@ export function LocalBridgeSettingsSection({
 				setHealth(null);
 				setAuthReadyTargetKey(null);
 				clearPendingDiscoveryDraft();
-				configRef.current = commitCfg;
-				setConfig(commitCfg);
+				configRef.current = committedCfg;
+				setConfig(committedCfg);
 				setPaired(true);
 				setPairAuthCheckTick((n) => n + 1);
 				discoveryPairCodeRef.current = null;
 				setPairCode("");
 				setEnabled(true);
-				saveLocalBridgeConfig(commitCfg);
 				persistDesktopPermissions(
 					desktopWorkspaceAllow,
 					desktopAllowExec,
 					desktopAllowBrowser,
-					commitCfg,
+					committedCfg,
 				);
 				activateLocalBridgeEngine({
-					baseUrl: commitCfg.baseUrl,
+					baseUrl: committedCfg.baseUrl,
 					fetchImpl,
 					onStatus: setStatusMessage,
 				});
@@ -3350,10 +3394,10 @@ export function LocalBridgeSettingsSection({
 					const bindController = new AbortController();
 					accountBindAbortRef.current = bindController;
 					void bindLocalBridgeAccount({
-						baseUrl: commitCfg.baseUrl,
-						transportMode: commitCfg.transportMode,
-						relayUrl: commitCfg.relayUrl,
-						bridgeId: commitCfg.bridgeId,
+						baseUrl: committedCfg.baseUrl,
+						transportMode: committedCfg.transportMode,
+						relayUrl: committedCfg.relayUrl,
+						bridgeId: committedCfg.bridgeId,
 						accountToken: startAccountToken,
 						platform: desktopAvailable ? "pc" : "web",
 						fetchImpl,
@@ -3550,6 +3594,11 @@ export function LocalBridgeSettingsSection({
 	const isProbingLiveHealth = paired && !isLiveConnected && !isLiveUnreachable;
 	const isShowingDraftTarget = pendingDiscoveryDraft !== null;
 	const displayedHealth = isShowingDraftTarget ? draftProbeHealth : health;
+	const isIncompleteRelayDraft =
+		pendingDiscoveryDraft !== null &&
+		pendingDiscoveryDraft.transportMode === "relay" &&
+		(!pendingDiscoveryDraft.relayUrl?.trim() ||
+			!pendingDiscoveryDraft.bridgeId?.trim());
 	const displayedHealthIsPaired = !isShowingDraftTarget && paired;
 
 	return (
@@ -4185,7 +4234,7 @@ export function LocalBridgeSettingsSection({
 							type="button"
 							className="btn-secondary"
 							data-testid="local-bridge-probe-btn"
-							disabled={busy}
+							disabled={busy || isIncompleteRelayDraft}
 							onClick={() => void handleProbe()}
 						>
 							{t("localBridge.probeButton")}
@@ -4279,7 +4328,9 @@ export function LocalBridgeSettingsSection({
 									: "btn-secondary"
 							}
 							data-testid="local-bridge-pair-btn"
-							disabled={busy || pairCode.trim().length === 0}
+							disabled={
+								busy || pairCode.trim().length === 0 || isIncompleteRelayDraft
+							}
 							onClick={() => void handlePair()}
 						>
 							{t("localBridge.pairButton")}

@@ -585,11 +585,12 @@ export class WssRelayTransport {
 	}
 
 	/**
-	 * Performs 6-digit pairing handshake over WSS relay and stores the issued bearer token.
+	 * Performs 6-digit pairing handshake over WSS relay and stores the issued bearer token
+	 * unless `options.autoSetBearerToken === false`.
 	 */
 	async pair(
 		code: string,
-		options?: WssRpcRequestOptions,
+		options?: WssRpcRequestOptions & { autoSetBearerToken?: boolean },
 	): Promise<WssRelayPairResult> {
 		if (options?.signal?.aborted) {
 			throw new WssRelayTransportError("aborted", "Pairing aborted");
@@ -610,7 +611,11 @@ export class WssRelayTransport {
 					waiter.settled = true;
 					clearTimeout(waiter.timer);
 					waiter.cleanupAbort?.();
-					if (res.ok && !options?.signal?.aborted) {
+					if (
+						res.ok &&
+						!options?.signal?.aborted &&
+						options?.autoSetBearerToken !== false
+					) {
 						this.bearerToken = res.token;
 					}
 					resolve(res);

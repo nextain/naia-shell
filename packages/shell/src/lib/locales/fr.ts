@@ -2580,6 +2580,7 @@ export default {
 	"localBridge.statusProbeFailedFallback": "Connexion échouée",
 	"localBridge.statusPairComplete": "Appairé · cerveau du pont local activé",
 	"localBridge.mobileRemoteWssRequired": "Une URL de relais wss:// distante et un identifiant de pont sont requis sur mobile",
+	"localBridge.relayConfigRequired": "Une URL de relais et un identifiant de pont sont requis pour le mode relais",
 	"localBridge.statusAdapterAutoSwitched": "Adaptateur changé automatiquement : {from} -> {to}",
 	"localBridge.statusPairFailedFallback": "Appairage échoué",
 	"localBridge.statusUnpaired": "Déconnecté",

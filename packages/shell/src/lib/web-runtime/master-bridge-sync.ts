@@ -395,6 +395,49 @@ const lastWriteSeqByStorageAndKey = new WeakMap<
 	Map<string, number>
 >();
 
+interface SharedCanonicalAliasEntry {
+	bridgeId: string;
+	generation: number;
+	listeners: Set<(bridgeId: string, source?: symbol) => void>;
+}
+
+const sharedCanonicalAliasesByStorage = new WeakMap<
+	KeyValueStorage,
+	Map<string, SharedCanonicalAliasEntry>
+>();
+const fallbackSharedCanonicalAliases = new Map<
+	string,
+	SharedCanonicalAliasEntry
+>();
+
+function getSharedCanonicalAliasEntry(
+	storage: KeyValueStorage | null,
+	aliasKey: string,
+	initialBridgeId: string,
+): SharedCanonicalAliasEntry {
+	let byKey: Map<string, SharedCanonicalAliasEntry>;
+	if (storage) {
+		let existingMap = sharedCanonicalAliasesByStorage.get(storage);
+		if (!existingMap) {
+			existingMap = new Map<string, SharedCanonicalAliasEntry>();
+			sharedCanonicalAliasesByStorage.set(storage, existingMap);
+		}
+		byKey = existingMap;
+	} else {
+		byKey = fallbackSharedCanonicalAliases;
+	}
+	let entry = byKey.get(aliasKey);
+	if (!entry) {
+		entry = {
+			bridgeId: initialBridgeId,
+			generation: 0,
+			listeners: new Set(),
+		};
+		byKey.set(aliasKey, entry);
+	}
+	return entry;
+}
+
 function areCacheRecordVersionsEqual(
 	a: MasterStateCacheRecord | null,
 	b: MasterStateCacheRecord | null,
@@ -430,6 +473,10 @@ export class MasterStateLocalCache {
 
 	constructor(storage?: KeyValueStorage | null) {
 		this.storage = storage === undefined ? defaultStorage() : storage;
+	}
+
+	getStorageRef(): KeyValueStorage | null {
+		return this.storage;
 	}
 
 	keyFor(bridgeId: string): string {
@@ -604,6 +651,7 @@ export interface PullSnapshotOptions {
 	shouldCommit?: () => boolean;
 	expectedBridgeId?: string;
 	canonicalChangeSource?: symbol;
+	expectedAliasGen?: number;
 }
 
 export class MasterBridgeSyncClient {
@@ -651,13 +699,52 @@ export class MasterBridgeSyncClient {
 		this.shouldCommitCache = options.shouldCommitCache;
 	}
 
+	private getSharedAliasEntry(): SharedCanonicalAliasEntry | null {
+		if (!this.canPersistAlias) return null;
+		return getSharedCanonicalAliasEntry(
+			this.cache.getStorageRef(),
+			this.cacheAliasKey,
+			this.cacheBridgeId,
+		);
+	}
+
+	private getSharedCanonicalGeneration(): number {
+		return this.getSharedAliasEntry()?.generation ?? 0;
+	}
+
 	getCanonicalBridgeId(): string {
+		if (this.canPersistAlias) {
+			const isTargetScoped = this.cacheAliasKey !== this.bridgeId;
+			const persisted = this.cache.readCanonicalBridgeId(this.cacheAliasKey);
+			if (
+				persisted &&
+				(!isTargetScoped || !isPlaceholderMasterBridgeId(persisted))
+			) {
+				this.cacheBridgeId = persisted;
+			} else {
+				const shared = this.getSharedAliasEntry();
+				if (
+					shared &&
+					shared.bridgeId &&
+					(!isTargetScoped || !isPlaceholderMasterBridgeId(shared.bridgeId))
+				) {
+					this.cacheBridgeId = shared.bridgeId;
+				}
+			}
+		}
 		return this.cacheBridgeId;
 	}
 
 	subscribeCanonicalBridgeId(
 		listener: (bridgeId: string, source?: symbol) => void,
 	): () => void {
+		const shared = this.getSharedAliasEntry();
+		if (shared) {
+			shared.listeners.add(listener);
+			return () => {
+				shared.listeners.delete(listener);
+			};
+		}
 		this.canonicalBridgeIdListeners.add(listener);
 		return () => {
 			this.canonicalBridgeIdListeners.delete(listener);
@@ -677,14 +764,14 @@ export class MasterBridgeSyncClient {
 				return trimmed;
 			}
 		}
-		return this.cacheBridgeId;
+		return this.getCanonicalBridgeId();
 	}
 
 	private commitCanonicalBridgeId(
 		canonicalBridgeId: string,
 		source?: symbol,
 	): void {
-		const prev = this.cacheBridgeId;
+		const prevLocal = this.cacheBridgeId;
 		this.cacheBridgeId = canonicalBridgeId;
 		if (this.canPersistAlias) {
 			if (canonicalBridgeId !== this.cacheAliasKey) {
@@ -695,8 +782,26 @@ export class MasterBridgeSyncClient {
 			} else {
 				this.cache.clearCanonicalBridgeId(this.cacheAliasKey);
 			}
+			const shared = this.getSharedAliasEntry();
+			if (shared) {
+				const prevShared = shared.bridgeId;
+				const changed =
+					canonicalBridgeId !== prevShared || canonicalBridgeId !== prevLocal;
+				if (changed) {
+					shared.bridgeId = canonicalBridgeId;
+					shared.generation += 1;
+					for (const listener of shared.listeners) {
+						try {
+							listener(canonicalBridgeId, source);
+						} catch {
+							// Listener errors must never break sync execution
+						}
+					}
+				}
+			}
+			return;
 		}
-		if (canonicalBridgeId !== prev) {
+		if (canonicalBridgeId !== prevLocal) {
 			for (const listener of this.canonicalBridgeIdListeners) {
 				try {
 					listener(canonicalBridgeId, source);
@@ -842,12 +947,16 @@ export class MasterBridgeSyncClient {
 		domains?: readonly MasterStateDomain[],
 		opts?: PullSnapshotOptions,
 	): Promise<MasterStateSnapshotResult> {
+		const startAliasGen =
+			opts?.expectedAliasGen ?? this.getSharedCanonicalGeneration();
 		const canCommit = (): boolean =>
 			!opts?.signal?.aborted &&
+			this.getSharedCanonicalGeneration() === startAliasGen &&
 			(!opts?.shouldCommit || opts.shouldCommit()) &&
 			(!this.shouldCommitCache || this.shouldCommitCache());
 		const startWriteSeq = this.cache.getGlobalWriteSeq();
-		const lookupBridgeId = opts?.expectedBridgeId?.trim() || this.cacheBridgeId;
+		const lookupBridgeId =
+			opts?.expectedBridgeId?.trim() || this.getCanonicalBridgeId();
 		const cached = this.cache.read(lookupBridgeId);
 		const requestedDomains =
 			domains && domains.length > 0 ? domains : MASTER_STATE_DOMAINS;
@@ -1045,6 +1154,7 @@ export class MasterBridgeSyncClient {
 					...opts,
 					forceFull: true,
 					expectedBridgeId: bridgeId,
+					expectedAliasGen: this.getSharedCanonicalGeneration(),
 				});
 			}
 			if (!canCommit()) {
@@ -1413,13 +1523,23 @@ export class MasterBridgeSyncClient {
 	 */
 	async revokePairedDevice(
 		tokenId: string,
-		opts?: { signal?: AbortSignal },
+		opts?: { signal?: AbortSignal; expectedCanonicalBridgeId?: string },
 	): Promise<RevokePairedDeviceResult> {
 		const trimmed = tokenId.trim();
 		if (!trimmed) {
 			throw new MasterSyncError("http_error", "tokenId is required", {
 				status: 400,
 			});
+		}
+		if (
+			opts?.expectedCanonicalBridgeId &&
+			this.getCanonicalBridgeId() !== opts.expectedCanonicalBridgeId
+		) {
+			return {
+				ok: false,
+				tokenId: trimmed,
+				revoked: false,
+			};
 		}
 		const res = await this.executeRequest({
 			method: "POST",

@@ -2580,6 +2580,7 @@ export default {
 	"localBridge.statusProbeFailedFallback": "接続に失敗しました",
 	"localBridge.statusPairComplete": "ペアリング完了・ローカルブリッジのブレインを有効化しました",
 	"localBridge.mobileRemoteWssRequired": "モバイルではリモートの wss:// リレーURLとブリッジIDが必要です",
+	"localBridge.relayConfigRequired": "リレーモードではリレーURLとブリッジIDの両方が必要です",
 	"localBridge.statusAdapterAutoSwitched": "アダプターを自動切替: {from} -> {to}",
 	"localBridge.statusPairFailedFallback": "ペアリングに失敗しました",
 	"localBridge.statusUnpaired": "接続を解除しました",

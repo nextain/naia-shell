@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
 	parseGitWorktreePaths,
+	isTemporaryWorktreePath,
 	REQUIRED_AGENT_COMMIT,
 	REQUIRED_PROTO_SHA256,
 	REQUIRED_MEMORY_COMMIT,
@@ -674,6 +675,33 @@ describe("assertNoTrackedChanges", () => {
 				gitOutput: () => null,
 			}),
 		).toThrowError(/Cannot read git status/);
+	});
+});
+
+describe("isTemporaryWorktreePath (R26 N1)", () => {
+	it("allows fixtures inside a /tmp-hosted baseDir while still rejecting external /tmp worktrees", () => {
+		const tmpBaseDir = "/tmp/audit-clone/packages/shell";
+		expect(
+			isTemporaryWorktreePath(
+				"/tmp/audit-clone/packages/shell/.agent-pairing-fixture-123/a-valid",
+				tmpBaseDir,
+			),
+		).toBe(false);
+		expect(
+			isTemporaryWorktreePath(
+				"/tmp/audit-clone/packages/shell/.agent-pairing-fixture-123/tmp/scratch",
+				tmpBaseDir,
+			),
+		).toBe(true);
+		expect(
+			isTemporaryWorktreePath("/tmp/external-scratch/naia-agent", tmpBaseDir),
+		).toBe(true);
+		expect(
+			isTemporaryWorktreePath(
+				"/tmp/external-scratch/naia-agent",
+				"/data/repo/packages/shell",
+			),
+		).toBe(true);
 	});
 });
 

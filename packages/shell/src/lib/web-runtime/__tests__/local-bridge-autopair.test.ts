@@ -1475,4 +1475,50 @@ describe("runPendingLocalBridgeAutoPair adapter fallback", () => {
 			}
 		}
 	});
+
+	it("R26 NB1: boot auto-pair against same normalized embedded HTTP URL preserves embeddedSidecar:true and bridgeId", async () => {
+		localStorage.clear();
+		sessionStorage.clear();
+		resetLocalBridgeAutoPairForTests();
+
+		const httpUrl = "http://127.0.0.1:3940";
+		saveLocalBridgeConfig({
+			baseUrl: httpUrl,
+			adapter: "agy",
+			persistToken: true,
+			transportMode: "http",
+			embeddedSidecar: true,
+			bridgeId: "br_embedded_autopair",
+		});
+
+		bootstrapLocalBridgeHashDiscovery(
+			fakeWindow(
+				`#naia-bridge?url=${encodeURIComponent(`${httpUrl}/`)}&code=654321`,
+			),
+		);
+		const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url.includes("/v1/pair/exchange")) {
+				return jsonResponse({
+					token: "tok_autopair_nb1",
+					tokenId: "tid-nb1",
+					expiresAt: Date.now() + 60_000,
+				});
+			}
+			return jsonResponse({
+				ok: true,
+				adapters: [{ id: "agy", available: true }],
+			});
+		});
+
+		const ok = await runPendingLocalBridgeAutoPair({
+			fetchImpl: fetchImpl as unknown as typeof fetch,
+			accountTokenOverride: null,
+		});
+		expect(ok).toBe(true);
+		const saved = loadLocalBridgeConfig();
+		expect(saved.embeddedSidecar).toBe(true);
+		expect(saved.bridgeId).toBe("br_embedded_autopair");
+		expect(getLocalBridgeToken(`http|${httpUrl}`)).toBe("tok_autopair_nb1");
+	});
 });
