@@ -472,4 +472,61 @@ for term in ('xterm', 'dumb'):
    }
   }
  });
+
+ it("R20 Fable NB#4 & Nit #3: prints deps.bridgeId in [s] without relayClient and omits unsupported callbacks from [c] and [h]", async () => {
+  const input = tty();
+  const output = new PassThrough();
+  let text = "";
+  output.on("data", (chunk) => { text += chunk.toString(); });
+  const quit = vi.fn();
+  const ask = vi.fn().mockResolvedValueOnce("");
+  const handle = startLiveConsole({
+   stdin: input,
+   stdout: output,
+   env: { TERM: "dumb", NO_COLOR: "1" },
+   config: await consoleConfig(),
+   configPath: "config.json",
+   stateDir: "state",
+   baseUrl: "http://127.0.0.1:3940",
+   version: "1",
+   bridgeId: "br_persistent_local_99",
+   updateRuntimeConfig: vi.fn(),
+   pairingStore: { generateCode: () => ({ code: "new-code", expiresAt: 0 }) },
+   pairingCode: "old-code",
+   connectUrl: "https://www.naia.land/app",
+   onQuit: quit,
+   ask,
+   detectGpus: async () => [],
+   discoverProviders: async () => [],
+   probeVoice: async () => ({ reachable: false, ttsReady: false, url: "" }),
+  });
+  try {
+   input.write("s\n");
+   await vi.waitFor(() => expect(text).toContain("bridgeId: br_persistent_local_99"));
+   expect(text).toContain("relay: off");
+
+   input.write("c\n");
+   await vi.waitFor(() => expect(text).toContain("Fields:"));
+   const fieldsLine = text.split("\n").find((line) => line.startsWith("Fields:")) ?? "";
+   expect(fieldsLine).toContain("model");
+   expect(fieldsLine).toContain("voiceEnabled");
+   expect(fieldsLine).toContain("adaptersConfig");
+   expect(fieldsLine).not.toContain("workspaceAllow");
+   expect(fieldsLine).not.toContain("relayEnabled");
+   expect(fieldsLine).not.toContain("allowNonLoopbackBind");
+   expect(fieldsLine).not.toContain(", host,");
+   expect(fieldsLine).not.toContain(", port,");
+
+   input.write("h\n");
+   await vi.waitFor(() => expect(text).toContain("Keys: s status"));
+   expect(text).not.toContain("host/port rebind;");
+   expect(text).toContain("host/port, stateDir, adaptersConfig and --dev require restart.");
+
+   input.write("q\n");
+   await handle.done;
+   expect(quit).toHaveBeenCalledOnce();
+  } finally {
+   handle.dispose();
+  }
+ });
 });

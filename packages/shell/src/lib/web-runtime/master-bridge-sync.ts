@@ -563,6 +563,7 @@ export class MasterBridgeSyncClient {
 	private readonly now: () => Date;
 	private readonly shouldCommitCache?: () => boolean;
 
+	private cacheBridgeId: string;
 	private status: MasterSyncStatus = "idle";
 	private lastCompatibility: MasterStateCompatibilityResult | null = null;
 	private lastConflict: MasterConflictInfo | null = null;
@@ -570,6 +571,7 @@ export class MasterBridgeSyncClient {
 	constructor(options: MasterBridgeSyncClientOptions) {
 		this.transport = options.transport;
 		this.bridgeId = options.bridgeId.trim() || "default";
+		this.cacheBridgeId = this.bridgeId;
 		this.deviceId = options.deviceId.trim() || "unknown-device";
 		this.cache =
 			options.cache ?? new MasterStateLocalCache(options.storage);
@@ -577,12 +579,19 @@ export class MasterBridgeSyncClient {
 		this.shouldCommitCache = options.shouldCommitCache;
 	}
 
+	private adoptCanonicalBridgeId(rawBridgeId: unknown): string {
+		if (typeof rawBridgeId === "string" && rawBridgeId.trim().length > 0) {
+			return rawBridgeId.trim();
+		}
+		return this.cacheBridgeId;
+	}
+
 	getStatus(): MasterSyncStatus {
 		return this.status;
 	}
 
 	getCachedState(): MasterStateCacheRecord | null {
-		return this.cache.read(this.bridgeId);
+		return this.cache.read(this.cacheBridgeId);
 	}
 
 	getLastCompatibility(): MasterStateCompatibilityResult | null {
@@ -603,7 +612,7 @@ export class MasterBridgeSyncClient {
 			return true;
 		}
 		return (
-			this.cache.keyFor(bridgeId) === this.cache.keyFor(this.bridgeId) &&
+			this.cache.keyFor(bridgeId) === this.cache.keyFor(this.cacheBridgeId) &&
 			!areCacheRecordVersionsEqual(startCached, latestCached)
 		);
 	}
@@ -647,16 +656,24 @@ export class MasterBridgeSyncClient {
 				}
 			}
 		}
+		const canonicalBridgeId = this.adoptCanonicalBridgeId(raw.bridgeId);
 		const meta: MasterStateMeta = {
 			protocolVersion,
 			schemaVersion,
-			bridgeId: asString(raw.bridgeId, this.bridgeId),
+			bridgeId: canonicalBridgeId,
 			role: asString(raw.role, "master"),
 			masterEpoch: asNumber(raw.masterEpoch, 0),
 			stateRev: asNumber(raw.stateRev, 0),
 			domains,
 			updatedAt: asString(raw.updatedAt),
 		};
+		if (
+			typeof raw.bridgeId === "string" &&
+			raw.bridgeId.trim().length > 0 &&
+			(!this.shouldCommitCache || this.shouldCommitCache())
+		) {
+			this.cacheBridgeId = canonicalBridgeId;
+		}
 
 		const protocolMatch =
 			protocolVersion === SUPPORTED_STATE_PROTOCOL_VERSION;
@@ -708,7 +725,7 @@ export class MasterBridgeSyncClient {
 			(!opts?.shouldCommit || opts.shouldCommit()) &&
 			(!this.shouldCommitCache || this.shouldCommitCache());
 		const startWriteSeq = this.cache.getGlobalWriteSeq();
-		const cached = this.cache.read(this.bridgeId);
+		const cached = this.cache.read(this.cacheBridgeId);
 		const requestedDomains =
 			domains && domains.length > 0 ? domains : MASTER_STATE_DOMAINS;
 		const allRequestedDomainsCached = (
@@ -739,13 +756,13 @@ export class MasterBridgeSyncClient {
 			if (err instanceof MobileLoopbackBlockedError) {
 				throw err;
 			}
-			const latestOfflineCached = this.cache.read(this.bridgeId) ?? cached;
+			const latestOfflineCached = this.cache.read(this.cacheBridgeId) ?? cached;
 			if (!canCommit()) {
 				return {
 					status: "idle",
 					unchanged: true,
 					fromCache: false,
-					bridgeId: latestOfflineCached?.bridgeId ?? this.bridgeId,
+					bridgeId: latestOfflineCached?.bridgeId ?? this.cacheBridgeId,
 					masterEpoch: latestOfflineCached?.masterEpoch ?? 0,
 					stateRev: latestOfflineCached?.stateRev ?? 0,
 					domains: {},
@@ -774,7 +791,7 @@ export class MasterBridgeSyncClient {
 				status: "idle",
 				unchanged: true,
 				fromCache: false,
-				bridgeId: cached?.bridgeId ?? this.bridgeId,
+				bridgeId: cached?.bridgeId ?? this.cacheBridgeId,
 				masterEpoch: cached?.masterEpoch ?? 0,
 				stateRev: cached?.stateRev ?? 0,
 				domains: {},
@@ -809,7 +826,7 @@ export class MasterBridgeSyncClient {
 		}
 
 		const nowIso = this.now().toISOString();
-		const bridgeId = asString(raw.bridgeId, cached?.bridgeId ?? this.bridgeId);
+		const bridgeId = this.adoptCanonicalBridgeId(raw.bridgeId);
 		const masterEpoch = asNumber(raw.masterEpoch, cached?.masterEpoch ?? 0);
 		const stateRev = asNumber(raw.stateRev, cached?.stateRev ?? 0);
 		const updatedAt = asString(raw.updatedAt, cached?.updatedAt ?? nowIso);
@@ -838,7 +855,8 @@ export class MasterBridgeSyncClient {
 			};
 		}
 
-		const baseCached = latestCached ?? cached;
+		const baseCached =
+			latestCached ?? (cached && cached.bridgeId === bridgeId ? cached : null);
 		const sameEpochAsCache =
 			baseCached !== null && baseCached.masterEpoch === masterEpoch;
 		if (unchanged) {
@@ -860,6 +878,7 @@ export class MasterBridgeSyncClient {
 						updatedAt,
 					};
 				}
+				this.cacheBridgeId = bridgeId;
 				const refreshed: MasterStateCacheRecord = {
 					bridgeId,
 					masterEpoch,
@@ -897,6 +916,7 @@ export class MasterBridgeSyncClient {
 					updatedAt,
 				};
 			}
+			this.cacheBridgeId = bridgeId;
 			const emptyEpochRecord: MasterStateCacheRecord = {
 				bridgeId,
 				masterEpoch,
@@ -945,6 +965,7 @@ export class MasterBridgeSyncClient {
 			};
 		}
 
+		this.cacheBridgeId = bridgeId;
 		const nextRecord: MasterStateCacheRecord = {
 			bridgeId,
 			masterEpoch,
@@ -996,7 +1017,7 @@ export class MasterBridgeSyncClient {
 
 		const sanitizedPayload = stripSecretsForMasterSync(payload);
 		const startWriteSeq = this.cache.getGlobalWriteSeq();
-		const cached = this.cache.read(this.bridgeId);
+		const cached = this.cache.read(this.cacheBridgeId);
 		const baseRev = options?.baseRev ?? cached?.stateRev ?? 0;
 		const masterEpoch = options?.masterEpoch ?? cached?.masterEpoch ?? 0;
 		const conflictPolicy: MasterConflictPolicy =
@@ -1102,7 +1123,7 @@ export class MasterBridgeSyncClient {
 				? raw.conflictBackupPath
 				: undefined;
 
-		const nextBridgeId = asString(raw.bridgeId, cached?.bridgeId ?? this.bridgeId);
+		const nextBridgeId = this.adoptCanonicalBridgeId(raw.bridgeId);
 		const latestCached = this.cache.read(nextBridgeId);
 		const supersededByConcurrentWrite =
 			this.didCacheChangeDuringRequest(
@@ -1111,33 +1132,34 @@ export class MasterBridgeSyncClient {
 				latestCached,
 				startWriteSeq,
 			) && isMasterStateSuperseded(latestCached, nextEpoch, nextRev);
-		if (
-			(!this.shouldCommitCache || this.shouldCommitCache()) &&
-			!supersededByConcurrentWrite
-		) {
-			const sameEpochCached =
-				latestCached?.masterEpoch === nextEpoch
-					? latestCached
-					: cached?.masterEpoch === nextEpoch
-						? cached
-						: null;
-			const canMergePriorDomains =
-				sameEpochCached !== null &&
-				sameEpochCached.masterEpoch === nextEpoch &&
-				sameEpochCached.stateRev === baseRev &&
-				nextRev === baseRev + 1;
-			const nextRecord: MasterStateCacheRecord = {
-				bridgeId: nextBridgeId,
-				masterEpoch: nextEpoch,
-				stateRev: nextRev,
-				domains: {
-					...(canMergePriorDomains ? sameEpochCached.domains : {}),
-					[domain]: sanitizedPayload,
-				},
-				updatedAt,
-				cachedAt: nowIso,
-			};
-			this.cache.write(nextRecord);
+		if (!this.shouldCommitCache || this.shouldCommitCache()) {
+			this.cacheBridgeId = nextBridgeId;
+			if (!supersededByConcurrentWrite) {
+				const sameEpochCached =
+					latestCached?.masterEpoch === nextEpoch
+						? latestCached
+						: cached?.bridgeId === nextBridgeId &&
+								cached.masterEpoch === nextEpoch
+							? cached
+							: null;
+				const canMergePriorDomains =
+					sameEpochCached !== null &&
+					sameEpochCached.masterEpoch === nextEpoch &&
+					sameEpochCached.stateRev === baseRev &&
+					nextRev === baseRev + 1;
+				const nextRecord: MasterStateCacheRecord = {
+					bridgeId: nextBridgeId,
+					masterEpoch: nextEpoch,
+					stateRev: nextRev,
+					domains: {
+						...(canMergePriorDomains ? sameEpochCached.domains : {}),
+						[domain]: sanitizedPayload,
+					},
+					updatedAt,
+					cachedAt: nowIso,
+				};
+				this.cache.write(nextRecord);
+			}
 		}
 		this.status = "synced";
 		this.lastConflict = null;

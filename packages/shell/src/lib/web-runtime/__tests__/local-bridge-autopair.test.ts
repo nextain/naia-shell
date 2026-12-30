@@ -783,4 +783,47 @@ describe("runPendingLocalBridgeAutoPair adapter fallback", () => {
 			setSpyB.mockRestore();
 		}
 	});
+
+	it("R20 Neon #1: getLocalBridgeToken fails closed on mobile requireRemoteRelay for HTTP or unscoped targets while allowing complete relay targets", () => {
+		const win = window as unknown as {
+			Capacitor?: { isNativePlatform?: () => boolean };
+		};
+		const prevCapacitor = win.Capacitor;
+		win.Capacitor = { isNativePlatform: () => true };
+
+		try {
+			// (a) HTTP-scoped token must fail closed whether expectedTargetKey is http|... or omitted
+			localStorage.clear();
+			sessionStorage.clear();
+			expect(
+				setLocalBridgeToken("tok_http_only", true, "http|http://127.0.0.1:3940"),
+			).toBe(true);
+			expect(getLocalBridgeToken("http|http://127.0.0.1:3940")).toBeNull();
+			expect(getLocalBridgeToken()).toBeNull();
+			expect(
+				getLocalBridgeToken("relay|wss://relay.example.test|br_1"),
+			).toBeNull();
+
+			// (b) Legacy unscoped token must fail closed when expectedTargetKey is omitted or http|...
+			localStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok_legacy_unscoped");
+			localStorage.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
+			expect(getLocalBridgeToken()).toBeNull();
+			expect(getLocalBridgeToken("http|http://127.0.0.1:3940")).toBeNull();
+
+			// (c) Complete relay target succeeds with matching relay-scoped token
+			const relayTarget = "relay|wss://relay.example.test|br_1";
+			expect(setLocalBridgeToken("tok_relay_ok", true, relayTarget)).toBe(true);
+			expect(getLocalBridgeToken(relayTarget)).toBe("tok_relay_ok");
+			expect(getLocalBridgeToken()).toBe("tok_relay_ok");
+			expect(
+				getLocalBridgeToken("relay|wss://relay.example.test|br_other"),
+			).toBeNull();
+		} finally {
+			if (prevCapacitor === undefined) {
+				delete win.Capacitor;
+			} else {
+				win.Capacitor = prevCapacitor;
+			}
+		}
+	});
 });

@@ -18,7 +18,7 @@ import {
 } from "../local-bridge-client";
 import { syncWebChatEngineWithAuth } from "../web-chat-engine-choice";
 import { resetLocalBridgeReconnectForTests } from "../local-bridge-reconnect";
-import { setLocalBridgeWebFs } from "../web-fs";
+import { isLocalBridgeWebFsActive, setLocalBridgeWebFs } from "../web-fs";
 import { getLocalBridgeAgent, setLocalBridgeAgent } from "../web-engine-select";
 
 function jsonResponse(payload: unknown, status = 200): Response {
@@ -679,5 +679,84 @@ describe("reconnectPersistedLocalBridgeOnBoot", () => {
 			removeSpy.mockRestore();
 			setItemSpy.mockRestore();
 		}
+	});
+
+	it("R20 Neon #1: mobile requireRemoteRelay fails closed with incomplete relay config + HTTP or legacy unscoped token (zero network calls, never hydrates)", async () => {
+		const win = window as unknown as {
+			Capacitor?: { isNativePlatform?: () => boolean };
+		};
+		const prevCapacitor = win.Capacitor;
+		win.Capacitor = { isNativePlatform: () => true };
+
+		try {
+			const incompleteRelayCfg = {
+				baseUrl: "http://127.0.0.1:44910",
+				adapter: "agy" as const,
+				persistToken: true,
+				transportMode: "relay" as const,
+				relayUrl: "",
+				bridgeId: "",
+			};
+			saveLocalBridgeConfig(incompleteRelayCfg);
+
+			// (a) HTTP-scoped token
+			setLocalBridgeToken(
+				"tok_http_scoped",
+				true,
+				"http|http://127.0.0.1:44910",
+			);
+			const fetchMockA = vi.fn(async () => jsonResponse({ ok: true }));
+			expect(
+				await reconnect({ fetchImpl: fetchMockA as typeof fetch }),
+			).toBe(false);
+			expect(fetchMockA).not.toHaveBeenCalled();
+			expect(isLocalBridgeWebFsActive()).toBe(false);
+			expect(getLocalBridgeAgent()).toBeNull();
+
+			// (b) Legacy unscoped token
+			localStorage.setItem(LOCAL_BRIDGE_TOKEN_KEY, "tok_legacy_unscoped");
+			localStorage.removeItem(LOCAL_BRIDGE_TOKEN_TARGET_KEY);
+			resetLocalBridgeReconnectForTests();
+			const fetchMockB = vi.fn(async () => jsonResponse({ ok: true }));
+			expect(
+				await reconnect({ fetchImpl: fetchMockB as typeof fetch }),
+			).toBe(false);
+			expect(fetchMockB).not.toHaveBeenCalled();
+			expect(isLocalBridgeWebFsActive()).toBe(false);
+			expect(getLocalBridgeAgent()).toBeNull();
+		} finally {
+			if (prevCapacitor === undefined) {
+				delete win.Capacitor;
+			} else {
+				win.Capacitor = prevCapacitor;
+			}
+		}
+	});
+
+	it("R20 Neon #1: non-mobile incomplete relay config runs offline-safe /health probe instead of blindly hydrating", async () => {
+		const incompleteRelayCfg = {
+			baseUrl: "http://127.0.0.1:44911",
+			adapter: "agy" as const,
+			persistToken: true,
+			transportMode: "relay" as const,
+			relayUrl: "",
+			bridgeId: "",
+		};
+		saveLocalBridgeConfig(incompleteRelayCfg);
+		const targetKey = getLocalBridgeTargetKey(incompleteRelayCfg);
+		expect(targetKey).toBe("http|http://127.0.0.1:44911");
+		setLocalBridgeToken("tok_http_fallback", true, targetKey);
+
+		const calledUrls: string[] = [];
+		const offlineFetch = vi.fn(async (input: RequestInfo | URL) => {
+			calledUrls.push(String(input));
+			throw new TypeError("Failed to fetch");
+		});
+		expect(
+			await reconnect({ fetchImpl: offlineFetch as typeof fetch }),
+		).toBe(false);
+		expect(calledUrls).toEqual(["http://127.0.0.1:44911/health"]);
+		expect(isLocalBridgeWebFsActive()).toBe(false);
+		expect(getLocalBridgeAgent()).toBeNull();
 	});
 });

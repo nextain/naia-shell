@@ -1,4 +1,5 @@
 import { isKioskDemo } from "../kiosk-demo/flag";
+import { getMobileBridgeTransportPolicy } from "../mobile/capacitor-runtime";
 import { emitWebEvent } from "./event-bus";
 import {
 	clearLocalBridgeTokenIfCurrent,
@@ -55,12 +56,18 @@ async function reconnectPersistedLocalBridgeOnce(
 	if (isLocalBridgeExplicitlyDeactivated()) return false;
 	const cfg = loadLocalBridgeConfig();
 	const startTargetKey = getLocalBridgeTargetKey(cfg);
+	if (
+		getMobileBridgeTransportPolicy().requireRemoteRelay &&
+		!startTargetKey.startsWith("relay|")
+	) {
+		return false;
+	}
 	const startTokenGen = getLocalBridgeTokenGeneration();
 	const token = getLocalBridgeToken(startTargetKey);
 	if (!token) return false;
 	if (isLocalBridgeWebFsActive() && getLocalBridgeAgent()) return true;
 
-	if (cfg.transportMode === "relay") {
+	if (startTargetKey.startsWith("relay|")) {
 		hydrateLocalBridgeRuntime(emitWebEvent);
 		return true;
 	}

@@ -178,6 +178,7 @@ export async function runSetupWizard(deps: WizardDeps): Promise<{ saved: boolean
 
 export interface ConsoleDeps extends InteractiveIo {
  config: BridgeConfigV1; configPath: string; stateDir: string; baseUrl: string; version: string;
+ bridgeId?: string;
  updateRuntimeConfig: (patch: Partial<RuntimeConfigSnapshot>) => unknown;
  onConfigChange?: (config: BridgeConfigV1) => Promise<void> | void;
  onRelayConfigChange?: (config: BridgeConfigV1) => Promise<void> | void;
@@ -236,7 +237,7 @@ export function startLiveConsole(deps: ConsoleDeps): LiveConsoleHandle {
   deps.updateRuntimeConfig({ selectedModel: next.selectedModel?.id, voiceEnabled: next.voiceEnabled, localVoiceBaseUrl: next.localVoiceBaseUrl, allowLanVoice: next.allowLanVoice, allowLanOpenAi: next.allowLanOpenAi });
   config = next;
  };
- const status = () => output.write(`host: ${config.host}:${config.port} | uptime: ${deps.uptime?.() ?? process.uptime()}s | turns: ${deps.activeTurns?.() ?? 0} | relay: ${deps.relayClient?.getState() ?? "off"} | bridgeId: ${deps.relayClient?.bridgeId ?? "none"} | model: ${config.selectedModel?.id ?? "none"} | voice: ${config.voiceEnabled ? "on" : "off"} | workspaces: ${config.workspaceAllow.join(", ")} | lease: ${deps.leaseMode?.() ?? "none"}\n`);
+ const status = () => output.write(`host: ${config.host}:${config.port} | uptime: ${deps.uptime?.() ?? process.uptime()}s | turns: ${deps.activeTurns?.() ?? 0} | relay: ${deps.relayClient?.getState() ?? "off"} | bridgeId: ${deps.relayClient?.bridgeId ?? deps.bridgeId ?? "none"} | model: ${config.selectedModel?.id ?? "none"} | voice: ${config.voiceEnabled ? "on" : "off"} | workspaces: ${config.workspaceAllow.join(", ")} | lease: ${deps.leaseMode?.() ?? "none"}\n`);
  const action = async (key: string) => {
   switch (key) {
    case "s": { status(); const [gpu, voice] = await Promise.all([bounded(() => (deps.detectGpus ?? detectLocalGpus)(), []), bounded(() => (deps.probeVoice ?? probeLocalVoiceEngine)({ voiceBaseUrl: config.localVoiceBaseUrl, allowLanVoice: config.allowLanVoice }), { reachable: false, ttsReady: false, url: "" })]); output.write(`GPUs: ${gpu.map((g) => `${g.name} ${g.memoryTotalMb}/${g.memoryFreeMb} MiB`).join(", ") || "none"} | voice: ${config.voiceEnabled ? (voice.ttsReady ? "ready" : "down") : "off"}\n`); break; }
@@ -261,7 +262,18 @@ export function startLiveConsole(deps: ConsoleDeps): LiveConsoleHandle {
     if (selectedModel && !disposed) { await apply({ ...config, selectedModel, updatedAt: new Date().toISOString() }); if (!disposed) await save(); } break;
    }
    case "c": {
-    output.write("Fields: model, voiceEnabled, localVoiceBaseUrl, relayEnabled, relayUrl, workspaceAllow, requireApproval, allowExec, allowBrowser, allowAutoApprove, allowLanOpenAi, allowLanVoice, allowNonLoopbackBind, host, port, adaptersConfig. stateDir and --dev require restart.\n");
+    const supportedFields = [
+     "model",
+     "voiceEnabled",
+     "localVoiceBaseUrl",
+     "allowLanOpenAi",
+     "allowLanVoice",
+     ...(deps.onRelayConfigChange ? ["relayEnabled", "relayUrl"] : []),
+     ...(deps.onConfigChange ? ["workspaceAllow", "requireApproval", "allowExec", "allowBrowser", "allowAutoApprove"] : []),
+     ...(deps.onRebindListener ? ["allowNonLoopbackBind", "host", "port"] : []),
+     "adaptersConfig",
+    ];
+    output.write(`Fields: ${supportedFields.join(", ")}. Unlisted settings, stateDir, and --dev require restart.\n`);
     const field = (await ask("Field (Enter to cancel): ")).trim(); if (!field) break;
     if (field === "model") { output.write("Use [m] to change the model.\n"); break; }
     if ((field === "relayEnabled" || field === "relayUrl") && !deps.onRelayConfigChange) {
@@ -286,7 +298,7 @@ export function startLiveConsole(deps: ConsoleDeps): LiveConsoleHandle {
     const voice = await (deps.probeVoice ?? probeLocalVoiceEngine)({ voiceBaseUrl: next.localVoiceBaseUrl, allowLanVoice: next.allowLanVoice }); output.write(`Voice: ${next.voiceEnabled ? (voice.ttsReady ? "ready" : "down") : "off"}\n`); await save(); break;
    }
    case "p": output.write(`Connect: ${connectUrl}\nPairing code: ${pairingCode}\n`); if ((await ask("[n] New pairing code, Enter to return: ")).trim().toLowerCase() === "n") { pairingCode = deps.pairingStore.generateCode().code; deps.relayClient?.updatePairingCode(pairingCode); connectUrl = deps.buildConnectUrl ? deps.buildConnectUrl(pairingCode) : connectUrl.replace(/([?&#]code=)[^&#]*/i, `$1${encodeURIComponent(pairingCode)}`); output.write(`Connect: ${connectUrl}\nPairing code: ${pairingCode}\n`); } break;
-   case "h": output.write(`Keys: s status, m model, c config, r relay, v voice, p pairing, h help, q quit. Config: ${deps.configPath}; state: ${deps.stateDir}. Model and voice hot reload; host/port rebind; stateDir, adaptersConfig and --dev require restart.\n`); break;
+   case "h": output.write(`Keys: s status, m model, c config, r relay, v voice, p pairing, h help, q quit. Config: ${deps.configPath}; state: ${deps.stateDir}. Model and voice hot reload; ${deps.onRebindListener ? "host/port rebind; stateDir, adaptersConfig and --dev" : "host/port, stateDir, adaptersConfig and --dev"} require restart.\n`); break;
    case "q": try { await deps.onQuit(); } finally { dispose(); } break;
   }
  };

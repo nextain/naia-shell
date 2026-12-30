@@ -126,3 +126,6 @@ packages/shell/src/lib/kiosk-demo/slides/ir-deck-private.generated.json.partial
 # worktree's install; no network install). `node_modules/` alone does not
 # match a symlink, so anchor it explicitly.
 /node_modules
+
+# Harness deploy-guard audit log
+.claude/deploy/

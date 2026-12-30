@@ -1785,4 +1785,178 @@ describe("MasterBridgeSyncClient", () => {
 			domains: { settings: { v: 8 } },
 		});
 	});
+
+	it("R20 Neon #2 + Fable NB#3 & Nit #5: reconciles placeholder bridgeId to canonical cacheBridgeId across pull/offline/patch and never adopts cross-bridgeId cache on unchanged:true", async () => {
+		const canonicalBridgeId = "br_persistent_42";
+		const storage = createMemoryStorage();
+		const cache = new MasterStateLocalCache(storage);
+
+		let serverRev = 3;
+		const serverEpoch = 1;
+		let offline = false;
+		const snapshotPaths: string[] = [];
+		const patchBodies: Array<Record<string, unknown>> = [];
+
+		const transport: MasterBridgeRpcTransport = {
+			request: vi.fn(
+				async (req: MasterBridgeRpcRequest): Promise<MasterBridgeRpcResponse> => {
+					if (offline) {
+						throw new Error("bridge offline");
+					}
+					if (req.method === "GET" && req.path.startsWith("/v1/master-state/snapshot")) {
+						snapshotPaths.push(req.path);
+						const url = new URL(`http://127.0.0.1${req.path}`);
+						const sinceRev = url.searchParams.get("sinceRev");
+						const unchanged = sinceRev !== null && Number(sinceRev) >= serverRev;
+						return {
+							status: 200,
+							body: {
+								protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+								schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+								bridgeId: canonicalBridgeId,
+								masterEpoch: serverEpoch,
+								stateRev: serverRev,
+								unchanged,
+								data: unchanged
+									? {}
+									: { settings: { theme: "canonical-v3" } },
+								updatedAt: "2026-12-30T10:00:00Z",
+							},
+						};
+					}
+					if (req.method === "POST" && req.path === "/v1/master-state/patch") {
+						const body = req.body as Record<string, unknown>;
+						patchBodies.push(body);
+						serverRev += 1;
+						return {
+							status: 200,
+							body: {
+								ok: true,
+								bridgeId: canonicalBridgeId,
+								masterEpoch: serverEpoch,
+								stateRev: serverRev,
+								updatedAt: "2026-12-30T10:01:00Z",
+							},
+						};
+					}
+					return { status: 404, body: { error: "not_found" } };
+				},
+			),
+		};
+
+		const client = new MasterBridgeSyncClient({
+			transport,
+			bridgeId: "local-master-bridge",
+			deviceId: "dev-r20-canonical",
+			cache,
+		});
+
+		// 1. Initial pullSnapshot reconciles canonical cacheBridgeId -> getCachedState() returns it
+		const first = await client.pullSnapshot(["settings"]);
+		expect(first.status).toBe("synced");
+		expect(first.bridgeId).toBe(canonicalBridgeId);
+		expect(first.stateRev).toBe(3);
+		expect(client.getCachedState()).toMatchObject({
+			bridgeId: canonicalBridgeId,
+			masterEpoch: 1,
+			stateRev: 3,
+			domains: { settings: { theme: "canonical-v3" } },
+		});
+
+		// 2. Subsequent pullSnapshot sends sinceRev=3 and returns fromCache: true on unchanged: true
+		const second = await client.pullSnapshot(["settings"]);
+		expect(
+			new URL(`http://127.0.0.1${snapshotPaths[1]}`).searchParams.get("sinceRev"),
+		).toBe("3");
+		expect(second.status).toBe("synced");
+		expect(second.unchanged).toBe(true);
+		expect(second.fromCache).toBe(true);
+		expect(second.bridgeId).toBe(canonicalBridgeId);
+		expect(second.domains.settings).toEqual({ theme: "canonical-v3" });
+
+		// 3. Subsequent offline pullSnapshot returns status: "offline_cached" (does NOT throw)
+		offline = true;
+		const offlineSnap = await client.pullSnapshot(["settings"]);
+		expect(offlineSnap.status).toBe("offline_cached");
+		expect(offlineSnap.fromCache).toBe(true);
+		expect(offlineSnap.bridgeId).toBe(canonicalBridgeId);
+		expect(offlineSnap.stateRev).toBe(3);
+		expect(offlineSnap.domains.settings).toEqual({ theme: "canonical-v3" });
+
+		// 4. Subsequent pushDomainPatch without explicit baseRev sends cached baseRev (3, not 0)
+		offline = false;
+		const patchRes = await client.pushDomainPatch("settings", {
+			theme: "patched-v4",
+		});
+		expect(patchRes.ok).toBe(true);
+		expect(patchBodies).toHaveLength(1);
+		expect(patchBodies[0]?.baseRev).toBe(3);
+		expect(patchBodies[0]?.masterEpoch).toBe(1);
+		expect(client.getCachedState()).toMatchObject({
+			bridgeId: canonicalBridgeId,
+			stateRev: 4,
+			domains: { settings: { theme: "patched-v4" } },
+		});
+
+		// 5. Fable Nit #5: cached record under a DIFFERENT bridgeId with matching epoch/rev is NEVER adopted on unchanged:true
+		const crossStorage = createMemoryStorage();
+		const crossCache = new MasterStateLocalCache(crossStorage);
+		crossCache.write({
+			bridgeId: "br_old_other",
+			masterEpoch: 1,
+			stateRev: 7,
+			domains: { settings: { theme: "stale-other-bridge" } },
+			updatedAt: "2026-12-30T09:00:00Z",
+			cachedAt: "2026-12-30T09:00:00Z",
+		});
+		const crossPaths: string[] = [];
+		const crossTransport: MasterBridgeRpcTransport = {
+			request: vi.fn(
+				async (req: MasterBridgeRpcRequest): Promise<MasterBridgeRpcResponse> => {
+					crossPaths.push(req.path);
+					const url = new URL(`http://127.0.0.1${req.path}`);
+					const sinceRev = url.searchParams.get("sinceRev");
+					const unchanged = sinceRev !== null && Number(sinceRev) >= 7;
+					return {
+						status: 200,
+						body: {
+							protocolVersion: SUPPORTED_STATE_PROTOCOL_VERSION,
+							schemaVersion: SUPPORTED_STATE_SCHEMA_VERSION,
+							bridgeId: "br_new_distinct",
+							masterEpoch: 1,
+							stateRev: 7,
+							unchanged,
+							data: unchanged
+								? {}
+								: { settings: { theme: "fresh-new-bridge" } },
+							updatedAt: "2026-12-30T10:07:00Z",
+						},
+					};
+				},
+			),
+		};
+		const crossClient = new MasterBridgeSyncClient({
+			transport: crossTransport,
+			bridgeId: "br_old_other",
+			deviceId: "dev-r20-cross",
+			cache: crossCache,
+		});
+		const crossSnap = await crossClient.pullSnapshot(["settings"]);
+		// First call sent sinceRev=7 -> server returned unchanged:true for br_new_distinct -> must NOT adopt br_old_other's cache; triggers forceFull re-pull
+		expect(crossPaths).toHaveLength(2);
+		expect(
+			new URL(`http://127.0.0.1${crossPaths[0]}`).searchParams.get("sinceRev"),
+		).toBe("7");
+		expect(
+			new URL(`http://127.0.0.1${crossPaths[1]}`).searchParams.has("sinceRev"),
+		).toBe(false);
+		expect(crossSnap.fromCache).toBe(false);
+		expect(crossSnap.bridgeId).toBe("br_new_distinct");
+		expect(crossSnap.domains.settings).toEqual({ theme: "fresh-new-bridge" });
+		expect(crossClient.getCachedState()).toMatchObject({
+			bridgeId: "br_new_distinct",
+			stateRev: 7,
+			domains: { settings: { theme: "fresh-new-bridge" } },
+		});
+	});
 });

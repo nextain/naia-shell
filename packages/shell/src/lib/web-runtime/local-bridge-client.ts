@@ -1103,6 +1103,15 @@ export function getLocalBridgeTokenTargetKey(): string | null {
 export function getLocalBridgeToken(expectedTargetKey?: string): string | null {
 	const entry = readStoredLocalBridgeTokenEntry();
 	if (!entry) return null;
+	if (getMobileBridgeTransportPolicy().requireRemoteRelay) {
+		const effectiveTargetKey = expectedTargetKey ?? entry.targetKey;
+		if (
+			typeof effectiveTargetKey !== "string" ||
+			!effectiveTargetKey.startsWith("relay|")
+		) {
+			return null;
+		}
+	}
 	if (
 		expectedTargetKey !== undefined &&
 		entry.targetKey !== null &&
@@ -2836,6 +2845,34 @@ export function createLocalBridgeAgent(
 		retryAdapter?: string,
 	): Promise<void> {
 		let cfg = getConfig();
+		if (!isRelayModeConfig(cfg)) {
+			const root = normalizeBaseUrl(cfg.baseUrl);
+			try {
+				assertMobileBridgeHttpAllowed(root);
+			} catch (err) {
+				if (err instanceof MobileLoopbackBlockedError) {
+					const errMsg = formatLocalBridgeFetchError(err, root);
+					recordVivariSessionEvent({
+						kind: "error",
+						summary: t("localBridge.networkErrorSummary", { error: errMsg }),
+						detail: errMsg,
+					});
+					setVivariSessionState({
+						status: "error",
+						activeRequestId: null,
+						lastEventAt: Date.now(),
+					});
+					emitResponse({
+						type: "error",
+						requestId,
+						code: MOBILE_LOOPBACK_BLOCKED_CODE,
+						message: errMsg,
+					});
+					return;
+				}
+				throw err;
+			}
+		}
 		const token = getToken(cfg);
 		const startedAt = Date.now();
 		if (!token) {

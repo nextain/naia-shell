@@ -16,6 +16,7 @@ interface ReadyPayload {
 	host: string;
 	port: number;
 	pairingCode: string;
+	bridgeId?: string;
 }
 
 function spawnBridgeCli(args: string[]): {
@@ -193,6 +194,7 @@ describe("BG-C9 CLI default leaseManager & turnHooks wiring + R3-H1 public packa
 		expect(typeof identityRaw.bridgeId).toBe("string");
 		expect(identityRaw.bridgeId.length).toBeGreaterThan(0);
 		expect(identityRaw.bridgeId).not.toBe("local");
+		expect(ready.bridgeId).toBe(identityRaw.bridgeId);
 
 		const baseUrl = `http://${ready.host}:${ready.port}`;
 		const pairRes = await fetch(`${baseUrl}/v1/pair/exchange`, {

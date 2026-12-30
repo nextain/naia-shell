@@ -632,7 +632,7 @@ async function main() {
 					first: opts.workspaceAllow[0] ?? null,
 					source: ws.source,
 				},
-				...(relayClient ? { bridgeId: relayClient.bridgeId } : {}),
+				bridgeId: relayClient?.bridgeId ?? bridgeId,
 			})}\n`,
 		);
 	} else {
@@ -694,7 +694,7 @@ async function main() {
 	});
 	process.on("SIGTERM", () => void shutdown());
 	if (mode !== "non_interactive") {
-		consoleHandle = startLiveConsole({ config: effective, configPath: targetConfigPath, stateDir: opts.stateDir, baseUrl, version: BRIDGE_VERSION, updateRuntimeConfig: handle.updateRuntimeConfig, relayClient: relayClient ?? undefined, pairingStore: handle.pairingStore, pairingCode: handle.pairingCode, connectUrl, buildConnectUrl: buildCurrentConnectUrl, activeTurns: () => handle.executionManager.activeCount(), onQuit: shutdown, saveConfig: saveBridgeConfig });
+		consoleHandle = startLiveConsole({ config: effective, configPath: targetConfigPath, stateDir: opts.stateDir, baseUrl, version: BRIDGE_VERSION, bridgeId, updateRuntimeConfig: handle.updateRuntimeConfig, relayClient: relayClient ?? undefined, pairingStore: handle.pairingStore, pairingCode: handle.pairingCode, connectUrl, buildConnectUrl: buildCurrentConnectUrl, activeTurns: () => handle.executionManager.activeCount(), onQuit: shutdown, saveConfig: saveBridgeConfig });
 	}
 
 	// [M8] In sidecar mode (or piped stdin), exit cleanly when stdin reaches EOF
