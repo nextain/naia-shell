@@ -262,6 +262,7 @@ export function LocalBridgeSettingsSection({
 	const isUnmountedRef = useRef(false);
 	const refreshSeqRef = useRef(0);
 	const probeSeqRef = useRef(0);
+	const probeBusySeqRef = useRef<number | null>(null);
 	const stopRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
 		null,
 	);
@@ -464,9 +465,19 @@ export function LocalBridgeSettingsSection({
 		pending.resolve(null);
 	}, []);
 
+	const cancelPendingProbe = useCallback(() => {
+		probeSeqRef.current += 1;
+		if (probeBusySeqRef.current !== null) {
+			probeBusySeqRef.current = null;
+			if (!isUnmountedRef.current) {
+				setBusy(false);
+			}
+		}
+	}, []);
+
 	const invalidateLocalBridgeSession = useCallback(
 		(opts?: { errorHealth?: LocalBridgeHealth | null; targetKey?: string }) => {
-			probeSeqRef.current += 1;
+			cancelPendingProbe();
 			clearLocalBridgeToken();
 			resetLocalBridgeRelayTransport();
 			if (opts?.errorHealth) {
@@ -486,7 +497,7 @@ export function LocalBridgeSettingsSection({
 			setManagedStatus(null);
 			deactivateLocalBridgeEngine();
 		},
-		[],
+		[cancelPendingProbe],
 	);
 
 	const abortPendingQuickConnect = useCallback(() => {
@@ -949,7 +960,7 @@ export function LocalBridgeSettingsSection({
 	useEffect(() => {
 		const prevToken = prevAccountTokenForInvalidationRef.current;
 		prevAccountTokenForInvalidationRef.current = effectiveAccountToken;
-		probeSeqRef.current += 1;
+		cancelPendingProbe();
 		latestPromotionIntentRef.current += 1;
 		clearPendingQueuedPromotion();
 		activePromotionAbortRef.current?.abort();
@@ -989,7 +1000,7 @@ export function LocalBridgeSettingsSection({
 		}
 		void refreshAccountBridges();
 		return () => {
-			probeSeqRef.current += 1;
+			cancelPendingProbe();
 			latestPromotionIntentRef.current += 1;
 			clearPendingQueuedPromotion();
 			activePromotionAbortRef.current?.abort();
@@ -1013,6 +1024,7 @@ export function LocalBridgeSettingsSection({
 		abortPendingDiscovery,
 		abortPendingAccountBind,
 		clearPendingQueuedPromotion,
+		cancelPendingProbe,
 		invalidateLocalBridgeSession,
 	]);
 
@@ -1845,7 +1857,7 @@ export function LocalBridgeSettingsSection({
 				current.relayUrl !== resolved.relayUrl ||
 				current.bridgeId !== resolved.bridgeId
 			) {
-				probeSeqRef.current += 1;
+				cancelPendingProbe();
 				const wasPaired = pairedRef.current;
 				const wasEnabled = enabledRef.current;
 				const nextTargetKey = getLocalBridgeTargetKey({
@@ -1890,7 +1902,12 @@ export function LocalBridgeSettingsSection({
 				}
 			}
 		},
-		[autoPairAccountMaster, invalidateLocalBridgeSession, updateConfig],
+		[
+			autoPairAccountMaster,
+			cancelPendingProbe,
+			invalidateLocalBridgeSession,
+			updateConfig,
+		],
 	);
 
 	// Runs on every successful `/v1/adapters` answer (mount while paired, and
@@ -2091,6 +2108,8 @@ export function LocalBridgeSettingsSection({
 
 	const handleProbe = async () => {
 		const probeSeq = ++probeSeqRef.current;
+		probeBusySeqRef.current = probeSeq;
+		setBusy(true);
 		const probeAccountEpoch = accountEpochRef.current;
 		const currentCfg = configRef.current;
 		const currentTargetKey = getLocalBridgeTargetKey(currentCfg);
@@ -2101,12 +2120,9 @@ export function LocalBridgeSettingsSection({
 			accountEpochRef.current === probeAccountEpoch &&
 			getLocalBridgeTargetKey(configRef.current) === currentTargetKey &&
 			(!activeToken || getLocalBridgeToken(currentTargetKey) === activeToken);
-		let invalidatedBySelf = false;
-		setBusy(true);
 		setStatusMessage(null);
 		try {
 			if (paired && !activeToken) {
-				invalidatedBySelf = true;
 				invalidateLocalBridgeSession();
 				return;
 			}
@@ -2124,7 +2140,6 @@ export function LocalBridgeSettingsSection({
 				]);
 				if (!isProbeStillCurrent()) return;
 				if (adaptersRes.unauthorized) {
-					invalidatedBySelf = true;
 					invalidateLocalBridgeSession({
 						errorHealth: { ok: false, error: "unauthorized" },
 						targetKey: currentTargetKey,
@@ -2240,13 +2255,11 @@ export function LocalBridgeSettingsSection({
 				);
 			}
 		} finally {
-			if (
-				isProbeStillCurrent() ||
-				(invalidatedBySelf &&
-					!isUnmountedRef.current &&
-					accountEpochRef.current === probeAccountEpoch)
-			) {
-				setBusy(false);
+			if (probeBusySeqRef.current === probeSeq) {
+				probeBusySeqRef.current = null;
+				if (!isUnmountedRef.current) {
+					setBusy(false);
+				}
 			}
 		}
 	};
