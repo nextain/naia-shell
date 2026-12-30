@@ -551,7 +551,7 @@ export async function autoStartAndPairDesktopBridge(
 			baseUrl,
 			embeddedSidecar: true,
 			persistToken: effectivePersistToken,
-			...(activeSnapshot.bridgeId ? { bridgeId: activeSnapshot.bridgeId } : {}),
+			bridgeId: activeSnapshot.bridgeId?.trim() || undefined,
 		};
 		if (!canCommitPostReuse(false)) {
 			return {
@@ -695,7 +695,7 @@ export async function autoStartAndPairDesktopBridge(
 			baseUrl: freshBaseUrl,
 			embeddedSidecar: true,
 			persistToken: resolvePersistToken(),
-			...(freshSnapshot.bridgeId ? { bridgeId: freshSnapshot.bridgeId } : {}),
+			bridgeId: freshSnapshot.bridgeId?.trim() || undefined,
 		};
 		const commitTargetKey = getLocalBridgeTargetKey(commitCfg);
 		const pairedToken = getLocalBridgeToken(commitTargetKey);
@@ -874,7 +874,7 @@ export async function autoStartAndPairDesktopBridge(
 			baseUrl,
 			embeddedSidecar: true,
 			persistToken: resolvePersistToken(),
-			...(snapshot.bridgeId ? { bridgeId: snapshot.bridgeId } : {}),
+			bridgeId: snapshot.bridgeId?.trim() || undefined,
 		};
 		const commitTargetKey = getLocalBridgeTargetKey(commitCfg);
 		const pairedToken = getLocalBridgeToken(commitTargetKey);

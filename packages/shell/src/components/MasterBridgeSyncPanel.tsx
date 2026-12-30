@@ -1047,9 +1047,7 @@ export function MasterBridgeSyncPanel({
 			setStateRev(latestCached?.stateRev ?? null);
 			setLastSyncedAt(latestCached?.updatedAt || latestCached?.cachedAt || "");
 			if (isMasterSyncDeviceRevokedError(err)) {
-				if (latestCached === null) {
-					setSyncStatus("idle");
-				}
+				setSyncStatus(latestCached ? "offline_cached" : "idle");
 				Logger.warn("MasterBridgeSyncPanel", "device revoked by master bridge");
 				setErrorMessage(t("masterBridgeSync.deviceRevokedError"));
 				onDeviceRevoked?.();
@@ -1065,8 +1063,8 @@ export function MasterBridgeSyncPanel({
 					err.code === "stale_master_epoch"
 				) {
 					setSyncStatus("conflict");
-				} else if (latestCached === null) {
-					setSyncStatus("idle");
+				} else {
+					setSyncStatus(latestCached ? "offline_cached" : "idle");
 				}
 				Logger.warn("MasterBridgeSyncPanel", "master sync error", {
 					code: err.code,
@@ -1074,9 +1072,7 @@ export function MasterBridgeSyncPanel({
 				setErrorMessage(t("masterBridgeSync.syncFailed"));
 				return;
 			}
-			if (latestCached === null) {
-				setSyncStatus("idle");
-			}
+			setSyncStatus(latestCached ? "offline_cached" : "idle");
 			Logger.warn("MasterBridgeSyncPanel", "unexpected sync error");
 			setErrorMessage(t("masterBridgeSync.syncFailed"));
 		},

@@ -1674,6 +1674,9 @@ export function formatLocalBridgeFetchError(
 	err: unknown,
 	targetUrl: string,
 ): string {
+	if (err instanceof MobileLoopbackBlockedError) {
+		return t("localBridge.mobileRemoteWssRequired");
+	}
 	if (isWebLocalNetworkAccessError(err, targetUrl)) {
 		return t("localBridge.lnaErrorGuidance");
 	}
@@ -1715,10 +1718,6 @@ export async function probeLocalBridge(
 		};
 	}
 	const targetKey = getLocalBridgeTargetKey(effectiveCfg);
-	const effectiveFetch = resolveBridgeFetch(fetchImpl, {
-		config: effectiveCfg,
-		webSocketFactory: options?.webSocketFactory,
-	});
 	let timeoutController: AbortController | null = null;
 	let timer: ReturnType<typeof setTimeout> | null = null;
 	let signal = options?.signal;
@@ -1729,6 +1728,10 @@ export async function probeLocalBridge(
 		timer = setTimeout(() => timeoutController?.abort(), timeoutMs);
 	}
 	try {
+		const effectiveFetch = resolveBridgeFetch(fetchImpl, {
+			config: effectiveCfg,
+			webSocketFactory: options?.webSocketFactory,
+		});
 		const res = await effectiveFetch(`${root}/health`, { method: "GET", signal });
 		if (!res.ok) {
 			const failed: LocalBridgeHealth = { ok: false, error: `HTTP ${res.status}` };
@@ -2244,12 +2247,12 @@ export async function fetchLocalBridgeAdapters(
 	const activeToken =
 		options?.token !== undefined ? options.token : getLocalBridgeToken(targetKey);
 	if (!activeToken) return { ok: false, adapters: [] };
-	const fetchFn = resolveBridgeFetch(options?.fetchImpl ?? fetch, {
-		config: cfg,
-		token: activeToken,
-		webSocketFactory: options?.webSocketFactory,
-	});
 	try {
+		const fetchFn = resolveBridgeFetch(options?.fetchImpl ?? fetch, {
+			config: cfg,
+			token: activeToken,
+			webSocketFactory: options?.webSocketFactory,
+		});
 		const res = await fetchFn(`${root}/v1/adapters`, {
 			method: "GET",
 			headers: {
@@ -2856,15 +2859,15 @@ export async function fetchLocalBridgeModels(
 	const activeToken =
 		options?.token ?? getLocalBridgeToken(getLocalBridgeTargetKey(effectiveCfg));
 	if (!activeToken) return { ok: false, models: [] };
-	const fetchFn = resolveBridgeFetch(options?.fetchImpl ?? fetch, {
-		token: activeToken,
-	});
 	const params = new URLSearchParams({ adapter });
 	const normalizedEndpoint = normalizeLoopbackEndpointInput(options?.endpoint);
 	if (normalizedEndpoint) {
 		params.set("endpoint", normalizedEndpoint);
 	}
 	try {
+		const fetchFn = resolveBridgeFetch(options?.fetchImpl ?? fetch, {
+			token: activeToken,
+		});
 		const res = await fetchFn(`${root}/v1/models?${params.toString()}`, {
 			method: "GET",
 			headers: {
@@ -4355,8 +4358,8 @@ export async function fetchLocalBridgeHardware(
 	const targetKey = getLocalBridgeTargetKey({ ...cfg, baseUrl: root });
 	const token = getLocalBridgeToken(targetKey);
 	if (!token) return null;
-	const effectiveFetch = resolveBridgeFetch(fetchImpl, { config: cfg, token });
 	try {
+		const effectiveFetch = resolveBridgeFetch(fetchImpl, { config: cfg, token });
 		const res = await effectiveFetch(`${root}/v1/hardware`, {
 			method: "GET",
 			headers: {
@@ -4665,12 +4668,12 @@ export async function fetchManagedLocalLlmCatalog(
 		return { ok: false, supported: true, error: "local_bridge_unpaired" };
 	}
 	const root = normalizeBaseUrl(baseUrl ?? cfg.baseUrl);
-	const fetchFn = resolveBridgeFetch(opts?.fetchImpl ?? fetch, {
-		config: cfg,
-		token,
-	});
 	const suffix = opts?.refresh ? "?refresh=1" : "";
 	try {
+		const fetchFn = resolveBridgeFetch(opts?.fetchImpl ?? fetch, {
+			config: cfg,
+			token,
+		});
 		const res = await fetchFn(
 			`${root}/v1/local-llm/managed/catalog${suffix}`,
 			{
@@ -4731,11 +4734,11 @@ export async function fetchManagedLocalLlmStatus(
 		return { ok: false, supported: true, error: "local_bridge_unpaired" };
 	}
 	const root = normalizeBaseUrl(baseUrl ?? cfg.baseUrl);
-	const fetchFn = resolveBridgeFetch(opts?.fetchImpl ?? fetch, {
-		config: cfg,
-		token,
-	});
 	try {
+		const fetchFn = resolveBridgeFetch(opts?.fetchImpl ?? fetch, {
+			config: cfg,
+			token,
+		});
 		const res = await fetchFn(`${root}/v1/local-llm/managed/status`, {
 			method: "GET",
 			headers: {
@@ -4782,11 +4785,11 @@ async function postManagedLocalLlmAction(
 		return { ok: false, error: "local_bridge_unpaired" };
 	}
 	const root = normalizeBaseUrl(opts?.baseUrl ?? cfg.baseUrl);
-	const fetchFn = resolveBridgeFetch(opts?.fetchImpl ?? fetch, {
-		config: cfg,
-		token,
-	});
 	try {
+		const fetchFn = resolveBridgeFetch(opts?.fetchImpl ?? fetch, {
+			config: cfg,
+			token,
+		});
 		const res = await fetchFn(`${root}${path}`, {
 			method: "POST",
 			headers: {
@@ -4894,11 +4897,11 @@ export async function deleteManagedLocalLlmModel(
 		return { ok: false, supported: true, error: "local_bridge_unpaired" };
 	}
 	const root = normalizeBaseUrl(opts?.baseUrl ?? cfg.baseUrl);
-	const fetchFn = resolveBridgeFetch(opts?.fetchImpl ?? fetch, {
-		config: cfg,
-		token,
-	});
 	try {
+		const fetchFn = resolveBridgeFetch(opts?.fetchImpl ?? fetch, {
+			config: cfg,
+			token,
+		});
 		const res = await fetchFn(`${root}/v1/local-llm/managed/delete`, {
 			method: "POST",
 			headers: {

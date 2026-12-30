@@ -1644,4 +1644,136 @@ describe("Wave 2 B3 UI Components", () => {
 			expect(screen.getByTestId("master-sync-error")).toBeDefined();
 		});
 	});
+
+	it("R23 Fix2 (Astra NB1): transitions sync status badge from synced to offline_cached on generic sync error when cached record exists", async () => {
+		setLocale("en");
+		const storage = createMemoryStorage();
+		const cache = new MasterStateLocalCache(storage);
+		cache.write({
+			bridgeId: "br_B",
+			masterEpoch: 1,
+			stateRev: 9,
+			domains: { settings: { theme: "bridge-b" } },
+			updatedAt: "2026-12-30T07:00:00Z",
+			cachedAt: "2026-12-30T07:00:00Z",
+		});
+
+		let phase: "sync_a" | "fail_b" = "sync_a";
+		let failBSnapshotCalls = 0;
+		const transport: MasterBridgeRpcTransport = {
+			targetKey: "http|http://127.0.0.1:47222",
+			async request(req: MasterBridgeRpcRequest): Promise<MasterBridgeRpcResponse> {
+				if (req.path.startsWith("/v1/master-state/meta")) {
+					if (phase === "sync_a") {
+						return {
+							status: 200,
+							body: {
+								protocolVersion: 1,
+								schemaVersion: 1,
+								bridgeId: "br_A",
+								role: "master",
+								masterEpoch: 2,
+								stateRev: 42,
+								domains: {},
+								updatedAt: "2026-12-30T09:00:00Z",
+							},
+						};
+					}
+					return {
+						status: 200,
+						body: {
+							protocolVersion: 1,
+							schemaVersion: 1,
+							bridgeId: "br_B",
+							role: "master",
+							masterEpoch: 3,
+							stateRev: 42,
+							domains: {},
+							updatedAt: "2026-12-30T10:00:00Z",
+						},
+					};
+				}
+				if (req.path.startsWith("/v1/master-state/snapshot")) {
+					if (phase === "sync_a") {
+						return {
+							status: 200,
+							body: {
+								protocolVersion: 1,
+								schemaVersion: 1,
+								bridgeId: "br_A",
+								masterEpoch: 2,
+								stateRev: 42,
+								domains: { settings: { theme: "bridge-a" } },
+								updatedAt: "2026-12-30T09:00:00Z",
+							},
+						};
+					}
+					failBSnapshotCalls += 1;
+					if (failBSnapshotCalls === 1) {
+						return {
+							status: 200,
+							body: {
+								protocolVersion: 1,
+								schemaVersion: 1,
+								bridgeId: "br_B",
+								masterEpoch: 3,
+								stateRev: 42,
+								unchanged: true,
+								updatedAt: "2026-12-30T10:00:00Z",
+							},
+						};
+					}
+					return {
+						status: 500,
+						body: { error: "internal_error" },
+					};
+				}
+				return { status: 200, body: { devices: [] } };
+			},
+		};
+
+		const client = new MasterBridgeSyncClient({
+			transport,
+			bridgeId: "local-master-bridge",
+			deviceId: "dev-r23-nb1",
+			storage,
+		});
+
+		render(
+			<MasterBridgeSyncPanel
+				paired={true}
+				syncClient={client}
+				autoLoadDevices={false}
+			/>,
+		);
+
+		// First sync succeeds against br_A at v42 -> status badge is "synced"
+		fireEvent.click(screen.getByTestId("master-sync-now-btn"));
+		await waitFor(() => {
+			expect(
+				screen
+					.getByTestId("master-sync-status-badge")
+					.getAttribute("data-sync-status"),
+			).toBe("synced");
+		});
+		expect(screen.getByTestId("master-sync-state-rev").textContent).toContain(
+			"v42",
+		);
+
+		// Second sync switches to br_B (unchanged:true), then forced forceFull retry returns HTTP 500
+		phase = "fail_b";
+		fireEvent.click(screen.getByTestId("master-sync-now-btn"));
+
+		await waitFor(() => {
+			expect(
+				screen
+					.getByTestId("master-sync-status-badge")
+					.getAttribute("data-sync-status"),
+			).toBe("offline_cached");
+			expect(screen.getByTestId("master-sync-state-rev").textContent).toContain(
+				"v9",
+			);
+			expect(screen.getByTestId("master-sync-error")).toBeDefined();
+		});
+	});
 });

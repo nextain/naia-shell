@@ -1381,6 +1381,17 @@ export function LocalBridgeSettingsSection({
 	useEffect(() => {
 		const discovered = consumeLocalBridgeHashDiscovery();
 		if (!discovered) return;
+		if (
+			requireRemoteRelay &&
+			(Boolean(discovered.baseUrl) ||
+				(discovered.relayUrl && !isRemoteWssRelayUrl(discovered.relayUrl)) ||
+				(!discovered.relayUrl &&
+					discovered.bridgeId &&
+					!isRemoteWssRelayUrl(configRef.current.relayUrl)))
+		) {
+			setStatusMessage(t("localBridge.mobileRemoteWssRequired"));
+			return;
+		}
 		if (discovered.baseUrl) {
 			setConfig((prev) => {
 				const next: LocalBridgeConfig = {
@@ -3152,10 +3163,10 @@ export function LocalBridgeSettingsSection({
 					const bindController = new AbortController();
 					accountBindAbortRef.current = bindController;
 					void bindLocalBridgeAccount({
-						baseUrl: pairCfg.baseUrl,
-						transportMode: pairCfg.transportMode,
-						relayUrl: pairCfg.relayUrl,
-						bridgeId: pairCfg.bridgeId,
+						baseUrl: commitCfg.baseUrl,
+						transportMode: commitCfg.transportMode,
+						relayUrl: commitCfg.relayUrl,
+						bridgeId: commitCfg.bridgeId,
 						accountToken: startAccountToken,
 						platform: desktopAvailable ? "pc" : "web",
 						fetchImpl,

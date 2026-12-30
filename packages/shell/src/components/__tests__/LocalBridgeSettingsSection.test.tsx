@@ -10981,5 +10981,124 @@ describe("LocalBridgeSettingsSection", () => {
 				expect(screen.queryByText(/v87/)).toBeNull();
 			});
 		});
+
+		it("R23 Fix1 (Astra B1 / Neon NB#2): blocks loopback WS and HTTP hash-discovery prefills on mobile without clobbering paired WSS session or leaking unhandled rejections", async () => {
+			setLocale("en");
+			const win = window as unknown as {
+				Capacitor?: { isNativePlatform?: () => boolean };
+			};
+			const prevCapacitor = win.Capacitor;
+			const origWebSocket = globalThis.WebSocket;
+			const origHash = window.location.hash;
+			const unhandledRejections: unknown[] = [];
+			const onUnhandledRejection = (reason: unknown) => {
+				unhandledRejections.push(reason);
+			};
+			process.on("unhandledRejection", onUnhandledRejection);
+
+			const wsUrls: string[] = [];
+			const wsCtorSpy = vi.fn((url: string) => {
+				wsUrls.push(String(url));
+				return {
+					readyState: 0,
+					close: vi.fn(),
+					send: vi.fn(),
+					addEventListener: vi.fn(),
+					removeEventListener: vi.fn(),
+				};
+			});
+
+			try {
+				win.Capacitor = { isNativePlatform: () => true };
+				globalThis.WebSocket = wsCtorSpy as unknown as typeof WebSocket;
+
+				const goodRelayUrl = "wss://relay.example.test/relay/client";
+				const goodBridgeId = "br_good_1";
+				const goodTargetKey = `relay|${goodRelayUrl}|${goodBridgeId}`;
+
+				const seedGoodMobileSession = () => {
+					cleanup();
+					resetLocalBridgeRelayTransport();
+					localStorage.clear();
+					sessionStorage.clear();
+					saveLocalBridgeConfig({
+						baseUrl: "http://127.0.0.1:3940",
+						adapter: "agy",
+						persistToken: true,
+						transportMode: "relay",
+						relayUrl: goodRelayUrl,
+						bridgeId: goodBridgeId,
+					});
+					setLocalBridgeToken("tok_good_1", true, goodTargetKey);
+				};
+
+				const fetchImpl = vi.fn(async () => jsonResponse({ ok: true }));
+
+				// Case A: Pending hash discovery with loopback WebSocket relay (ws://localhost:3940, br_bad_ws, no pairing code)
+				seedGoodMobileSession();
+				wsUrls.length = 0;
+				wsCtorSpy.mockClear();
+				window.location.hash = `#naia-bridge?relay=${encodeURIComponent("ws://localhost:3940")}&bridge=br_bad_ws`;
+
+				render(
+					<LocalBridgeSettingsSection
+						viewMode="full"
+						fetchImpl={fetchImpl as unknown as typeof fetch}
+					/>,
+				);
+
+				await waitFor(() => {
+					expect(
+						screen.getByTestId("local-bridge-pair-status").textContent ?? "",
+					).toContain(t("localBridge.mobileRemoteWssRequired"));
+				});
+				await new Promise((r) => setTimeout(r, 30));
+
+				expect(loadLocalBridgeConfig().transportMode).toBe("relay");
+				expect(loadLocalBridgeConfig().relayUrl).toBe(goodRelayUrl);
+				expect(loadLocalBridgeConfig().bridgeId).toBe(goodBridgeId);
+				expect(getLocalBridgeToken(goodTargetKey)).toBe("tok_good_1");
+				expect(
+					wsUrls.some((url) => url.startsWith("ws://localhost:3940")),
+				).toBe(false);
+				expect(unhandledRejections).toEqual([]);
+
+				// Case B: Pending hash discovery with loopback HTTP URL (http://127.0.0.1:3940, no pairing code)
+				seedGoodMobileSession();
+				wsUrls.length = 0;
+				wsCtorSpy.mockClear();
+				window.location.hash = `#naia-bridge?url=${encodeURIComponent("http://127.0.0.1:3940")}`;
+
+				render(
+					<LocalBridgeSettingsSection
+						viewMode="full"
+						fetchImpl={fetchImpl as unknown as typeof fetch}
+					/>,
+				);
+
+				await waitFor(() => {
+					expect(
+						screen.getByTestId("local-bridge-pair-status").textContent ?? "",
+					).toContain(t("localBridge.mobileRemoteWssRequired"));
+				});
+				await new Promise((r) => setTimeout(r, 30));
+
+				expect(loadLocalBridgeConfig().transportMode).toBe("relay");
+				expect(loadLocalBridgeConfig().relayUrl).toBe(goodRelayUrl);
+				expect(loadLocalBridgeConfig().bridgeId).toBe(goodBridgeId);
+				expect(getLocalBridgeToken(goodTargetKey)).toBe("tok_good_1");
+				expect(unhandledRejections).toEqual([]);
+			} finally {
+				process.off("unhandledRejection", onUnhandledRejection);
+				resetLocalBridgeRelayTransport();
+				globalThis.WebSocket = origWebSocket;
+				window.location.hash = origHash;
+				if (prevCapacitor === undefined) {
+					delete win.Capacitor;
+				} else {
+					win.Capacitor = prevCapacitor;
+				}
+			}
+		});
 	});
 });
