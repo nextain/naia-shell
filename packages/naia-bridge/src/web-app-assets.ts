@@ -97,6 +97,9 @@ function getCacheControl(relPath: string): string {
 	if (lowerRel.startsWith("assets/")) {
 		return "public, max-age=31536000, immutable";
 	}
+	if (lowerRel.startsWith("brand/") || lowerRel.startsWith("backgrounds/")) {
+		return "public, max-age=86400";
+	}
 	return "no-cache";
 }
 
