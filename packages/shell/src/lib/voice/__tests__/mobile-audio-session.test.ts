@@ -37,6 +37,41 @@ describe("mobile-audio-session", () => {
 				}),
 			).toBe(false);
 		});
+
+		it("enforces strict boolean false check (true or omitted -> true, strict false -> false)", () => {
+			expect(
+				isHostVoiceEnabled({
+					Capacitor: {
+						config: { plugins: { NaiaBridge: { voiceEnabled: true } } },
+					},
+				}),
+			).toBe(true);
+			expect(
+				isHostVoiceEnabled({
+					Capacitor: {
+						config: { plugins: { NaiaBridge: { voiceEnabled: undefined } } },
+					},
+				}),
+			).toBe(true);
+			expect(
+				isHostVoiceEnabled({
+					Capacitor: {
+						config: {
+							plugins: {
+								NaiaBridge: { voiceEnabled: "false" as unknown as boolean },
+							},
+						},
+					},
+				}),
+			).toBe(true);
+			expect(
+				isHostVoiceEnabled({
+					Capacitor: {
+						config: { plugins: { NaiaBridge: { voiceEnabled: false } } },
+					},
+				}),
+			).toBe(false);
+		});
 	});
 
 	describe("buildMobileMicConstraints", () => {
