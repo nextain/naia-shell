@@ -271,6 +271,49 @@ describe("open-browser pure module", () => {
 			}),
 		).toThrow();
 	});
+
+	it("preserves buildBridgeConnectUrl #naia-bridge?url=...&code=... inside --app=... across darwin, win32, and linux", () => {
+		const connectUrl = buildBridgeConnectUrl({
+			appUrl: "https://www.naia.land/app",
+			baseUrl: "http://127.0.0.1:43940",
+			pairingCode: "654321",
+		});
+		expect(connectUrl).toBe(
+			"https://www.naia.land/app#naia-bridge?url=http%3A%2F%2F127.0.0.1%3A43940%2F&code=654321",
+		);
+
+		const cases = [
+			{
+				platform: "darwin" as const,
+				expectedCommand:
+					"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+			},
+			{
+				platform: "win32" as const,
+				expectedCommand:
+					"C:\\Users\\alice\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe",
+				env: { LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local" },
+			},
+			{
+				platform: "linux" as const,
+				expectedCommand: "/usr/bin/google-chrome-stable",
+			},
+		];
+
+		for (const c of cases) {
+			const resolved = resolveChromeAppCommand(connectUrl, {
+				platform: c.platform,
+				env: c.env,
+				existsSyncImpl: (p) => p === c.expectedCommand,
+			});
+			expect(resolved.usedAppMode).toBe(true);
+			expect(resolved.command).toBe(c.expectedCommand);
+			expect(resolved.args).toEqual([`--app=${connectUrl}`]);
+			expect(resolved.args[0]).toContain(
+				"#naia-bridge?url=http%3A%2F%2F127.0.0.1%3A43940%2F&code=654321",
+			);
+		}
+	});
 });
 
 describe("naia-bridge CLI connect URL options", () => {
