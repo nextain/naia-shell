@@ -14,6 +14,7 @@ import {
 	isCapacitorNativeRuntime,
 	MOBILE_OAUTH_REDIRECT_URL,
 } from "../mobile/capacitor-runtime";
+import { isBrowserOnline } from "../mobile/embedded-boot";
 import { isKioskDemo } from "../kiosk-demo/flag";
 import {
 	clearCachedLabCredits,
@@ -436,7 +437,7 @@ export async function completeWebNaiaLogin(
 			(main.provider === "webllm" ||
 				(main.provider === "nextain" && !previousUserId && !config.naiaUserId && !config.userName));
 	};
-	const models = !kiosk && usesCloudDefault(existing)
+	const models = !kiosk && usesCloudDefault(existing) && isBrowserOnline()
 		? await fetchNaiaChatModels(LAB_GATEWAY_URL)
 		: null;
 	if (getAdkPath() !== adkPath) {

@@ -54,24 +54,34 @@ export async function readWebBootSelection(fs: Pick<WebFs, "readText">): Promise
 export async function bootWebRuntimeAndModel(
 	deps?: BootWebRuntimeDeps,
 ): Promise<{ startedImmediately: boolean }> {
+	const checkOnline = deps?.isOnline ?? (() => isBrowserOnline());
+	const onlineAtBoot = checkOnline();
 	// Bridge-first boot: a loopback deep-link auto-pairs before any stale
 	// bridge probe, otherwise a persisted token reconnects offline-safely.
-	// Runs before checkAdk()/readWebBootSelection().
-	try {
-		const { hasPendingLocalBridgeHashDiscovery } = await import(
-			"./local-bridge-hash"
-		);
-		if (hasPendingLocalBridgeHashDiscovery()) {
-			const { runPendingLocalBridgeAutoPair } = await import(
-				"./local-bridge-autopair"
+	// Runs before checkAdk()/readWebBootSelection(). Skipped entirely while
+	// offline so airplane-mode boot fires zero bridge network requests.
+	if (onlineAtBoot) {
+		try {
+			const { hasPendingLocalBridgeHashDiscovery } = await import(
+				"./local-bridge-hash"
 			);
-			const paired = await runPendingLocalBridgeAutoPair();
-			if (paired) {
-				try {
-					const { useAppStore } = await import("../../stores/app");
-					useAppStore.getState().openSettingsTab("brain");
-				} catch {
-					// Never block boot if store unavailable in isolated unit tests
+			if (hasPendingLocalBridgeHashDiscovery()) {
+				const { runPendingLocalBridgeAutoPair } = await import(
+					"./local-bridge-autopair"
+				);
+				const paired = await runPendingLocalBridgeAutoPair();
+				if (paired) {
+					try {
+						const { useAppStore } = await import("../../stores/app");
+						useAppStore.getState().openSettingsTab("brain");
+					} catch {
+						// Never block boot if store unavailable in isolated unit tests
+					}
+				} else {
+					const { reconnectPersistedLocalBridgeOnBoot } = await import(
+						"./local-bridge-reconnect"
+					);
+					await reconnectPersistedLocalBridgeOnBoot();
 				}
 			} else {
 				const { reconnectPersistedLocalBridgeOnBoot } = await import(
@@ -79,14 +89,9 @@ export async function bootWebRuntimeAndModel(
 				);
 				await reconnectPersistedLocalBridgeOnBoot();
 			}
-		} else {
-			const { reconnectPersistedLocalBridgeOnBoot } = await import(
-				"./local-bridge-reconnect"
-			);
-			await reconnectPersistedLocalBridgeOnBoot();
+		} catch {
+			// Boot must never fail because the optional bridge path failed.
 		}
-	} catch {
-		// Boot must never fail because the optional bridge path failed.
 	}
 	const install = deps?.installRuntime ?? installWebRuntime;
 	const consumeCallback =
@@ -99,7 +104,6 @@ export async function bootWebRuntimeAndModel(
 			}));
 	const loginRequired = deps?.isLoginRequired ?? (() => isWebLoginRequired());
 	const authenticated = deps?.isAuthenticated ?? (() => isWebAuthenticated());
-	const checkOnline = deps?.isOnline ?? (() => isBrowserOnline());
 	const canRunOnDeviceLlm =
 		deps?.allowOnDeviceLlm ?? (() => isMobileOnDeviceLlmAllowed());
 	const launchModel =
@@ -145,7 +149,9 @@ export async function bootWebRuntimeAndModel(
 	if (!isDesktopWebCore()) {
 		install();
 	}
-	await consumeCallback();
+	if (onlineAtBoot) {
+		await consumeCallback();
+	}
 	if (!authenticated() && isWebMode() && !isKioskDemo() && checkOnline()) {
 		const syncPortal =
 			deps?.syncPortalSession ?? (() => syncWebAuthFromPortalSession());

@@ -82,6 +82,43 @@ describe("web-auth (item 5)", () => {
 		}
 	});
 
+	it("skips fetchNaiaChatModels while offline when consuming a valid auth callback", async () => {
+		const fetchMock = vi.mocked(globalThis.fetch);
+		fetchMock.mockClear();
+		const onLineDescriptor = Object.getOwnPropertyDescriptor(
+			navigator,
+			"onLine",
+		);
+		Object.defineProperty(navigator, "onLine", {
+			configurable: true,
+			value: false,
+		});
+		try {
+			startWebLoginRedirect({
+				origin: "https://web.naia.land",
+				lang: "ko",
+				state: "offline-callback-state",
+				navigate: () => {},
+			});
+			const res = await consumeWebAuthCallbackFromLocation(
+				{
+					pathname: "/auth/callback",
+					search:
+						"?key=naia_live_offline_key_123&user_id=usr_offline_1&state=offline-callback-state",
+					hash: "",
+				},
+				() => {},
+			);
+			expect(res.ok).toBe(true);
+			expect(fetchMock).not.toHaveBeenCalled();
+			expect(isWebAuthenticated()).toBe(true);
+		} finally {
+			if (onLineDescriptor)
+				Object.defineProperty(navigator, "onLine", onLineDescriptor);
+			else Reflect.deleteProperty(navigator, "onLine");
+		}
+	});
+
 	it("builds same-tab login redirect URL with desktop-compatible query parameters and stores state", () => {
 		const nav = vi.fn();
 		const built = startWebLoginRedirect({

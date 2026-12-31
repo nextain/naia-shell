@@ -100,7 +100,7 @@ describe("auto-install — Option 1 unauthenticated boot never auto-loads WebGPU
 		});
 	});
 
-	it("skips syncPortalSession on airplane-mode/offline boot and still starts immediately", async () => {
+	it("fires zero network requests on airplane-mode/offline boot even with a pending bridge hash", async () => {
 		setWebAssetsModeForTests(true);
 		const fs = createMemoryWebFs();
 		setWebFsForTests(fs);
@@ -108,27 +108,53 @@ describe("auto-install — Option 1 unauthenticated boot never auto-loads WebGPU
 			"naia-adk/naia-settings/config.json",
 			JSON.stringify(INITIAL_WEB_WORKSPACE_CONFIG),
 		);
-		const startModelSpy = vi.spyOn(modelStart, "startWebModel");
-		const syncPortalSpy = vi.fn(async () => {});
-
-		const res = await bootWebRuntimeAndModel({
-			consumeAuthCallback: async () => {},
-			syncPortalSession: syncPortalSpy,
-			checkAdkStartup: async () => {},
-			isLoginRequired: () => false,
-			isAuthenticated: () => false,
-			isOnline: () => false,
+		const fetchSpy = vi.spyOn(globalThis, "fetch");
+		const onLineDescriptor = Object.getOwnPropertyDescriptor(
+			navigator,
+			"onLine",
+		);
+		Object.defineProperty(navigator, "onLine", {
+			configurable: true,
+			value: false,
 		});
+		const {
+			bootstrapLocalBridgeHashDiscovery,
+			resetPendingLocalBridgeHashDiscoveryForTests,
+		} = await import("../local-bridge-hash");
+		window.history.replaceState(
+			{},
+			"",
+			"/#bridge=http://127.0.0.1:4177&code=123456",
+		);
+		bootstrapLocalBridgeHashDiscovery();
+		try {
+			const startModelSpy = vi.spyOn(modelStart, "startWebModel");
 
-		expect(res.startedImmediately).toBe(true);
-		expect(syncPortalSpy).not.toHaveBeenCalled();
-		await vi.waitFor(() => {
-			expect(postMessage).toHaveBeenCalledWith(
-				{ kind: "naia-agent-connect", model: null },
-				[expect.any(MessagePort)],
-			);
-		});
-		expect(startModelSpy).not.toHaveBeenCalled();
+			// NOTE: consumeAuthCallback and syncPortalSession are intentionally
+			// NOT mocked here so the real offline guards must hold on their own.
+			const res = await bootWebRuntimeAndModel({
+				checkAdkStartup: async () => {},
+				isLoginRequired: () => false,
+				isAuthenticated: () => false,
+				isOnline: () => false,
+			});
+
+			expect(res.startedImmediately).toBe(true);
+			expect(fetchSpy).not.toHaveBeenCalled();
+			await vi.waitFor(() => {
+				expect(postMessage).toHaveBeenCalledWith(
+					{ kind: "naia-agent-connect", model: null },
+					[expect.any(MessagePort)],
+				);
+			});
+			expect(startModelSpy).not.toHaveBeenCalled();
+		} finally {
+			if (onLineDescriptor)
+				Object.defineProperty(navigator, "onLine", onLineDescriptor);
+			else Reflect.deleteProperty(navigator, "onLine");
+			resetPendingLocalBridgeHashDiscoveryForTests();
+			window.history.replaceState({}, "", "/");
+		}
 	});
 
 	it("never invokes startWebModel on Capacitor mobile (allowOnDeviceLlm false) even when workspace selects provider=webllm", async () => {

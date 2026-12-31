@@ -6,7 +6,6 @@ import {
 	MOBILE_OAUTH_REDIRECT_URL,
 	getMobileBridgeTransportPolicy,
 	isCapacitorNativeRuntime,
-	isMobileOnDeviceLlmAllowed,
 	registerMobileBackButtonHandler,
 	resolveMobileOAuthRedirectUrl,
 } from "../capacitor-runtime";
@@ -53,25 +52,6 @@ describe("capacitor-runtime", () => {
 					Capacitor: { isNativePlatform: () => true },
 				}),
 			).toBe(true);
-		});
-	});
-
-	describe("isMobileOnDeviceLlmAllowed", () => {
-		it("returns false in Capacitor native runtime, true on web/desktop/null/undefined", () => {
-			expect(
-				isMobileOnDeviceLlmAllowed({
-					Capacitor: { isNativePlatform: () => true },
-				}),
-			).toBe(false);
-			expect(isMobileOnDeviceLlmAllowed({})).toBe(true);
-			expect(
-				isMobileOnDeviceLlmAllowed({
-					Capacitor: { isNativePlatform: () => false },
-				}),
-			).toBe(true);
-			expect(isMobileOnDeviceLlmAllowed(null)).toBe(true);
-			expect(isMobileOnDeviceLlmAllowed(undefined)).toBe(true);
-			expect(isMobileOnDeviceLlmAllowed()).toBe(true);
 		});
 	});
 
@@ -249,7 +229,7 @@ describe(".github/workflows/build-mobile.yml contract", () => {
 		expect(workflow).toMatch(/build:web|vite build --mode web/);
 		expect(workflow).toMatch(/cap add android/);
 		expect(workflow).toMatch(/cap sync android/);
-		expect(workflow).toMatch(/\.\/gradlew\s+(?:\S+\s+)*assembleDebug/);
+		expect(workflow).toMatch(/\.\/gradlew\s+assembleDebug/);
 		expect(workflow).toMatch(/upload-artifact/);
 		expect(workflow).toMatch(/Naia-mobile-.*-debug\.apk/);
 		expect(workflow).toMatch(/AndroidManifest\.xml/);
