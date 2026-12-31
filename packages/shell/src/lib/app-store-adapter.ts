@@ -19,6 +19,7 @@ import {
 import type { InstalledAppManifest } from "./app-loader";
 import type { NaiaTool } from "./app-registry";
 import { getStoreGatewayUrl } from "./app-store-client";
+import { purgeExtBridgeDraftsForApp } from "./ext-bridge-adapter";
 import { isBrowserOnline } from "./mobile/embedded-boot";
 import {
 	LEGACY_APP_TOOL_KEEP_LIST,
@@ -574,6 +575,7 @@ export class DesktopTauriAppStoreAdapter implements PlatformAppStoreAdapter {
 			throw new AppStoreHttpError("invalid_app_id", `Invalid app id: ${appId}`);
 		}
 		await invoke("app_remove_installed", { appId });
+		await purgeExtBridgeDraftsForApp(appId).catch(() => {});
 	}
 
 	async openStoreSurface(storeUrl: string): Promise<void> {
@@ -1135,18 +1137,19 @@ export class WebHttpAppStoreAdapter implements PlatformAppStoreAdapter {
 		const installed = this.stage1HostedCatalog
 			? this.configuredInstalledAppIds(cfg)
 			: cfg?.installedWebApps;
-		if (!Array.isArray(installed)) return;
-
-		const next = installed.filter(
-			(id) =>
-				(this.stage1HostedCatalog ? normalizeCanonicalWebAppId(id) : id) !== validId,
-		);
-		if (this.stage1HostedCatalog && next.length === installed.length) return;
-
-		saveConfig({
-			...(cfg ?? WEB_APP_STORE_CONFIG_FALLBACK),
-			installedWebApps: next,
-		});
+		if (Array.isArray(installed)) {
+			const next = installed.filter(
+				(id) =>
+					(this.stage1HostedCatalog ? normalizeCanonicalWebAppId(id) : id) !== validId,
+			);
+			if (!this.stage1HostedCatalog || next.length !== installed.length) {
+				saveConfig({
+					...(cfg ?? WEB_APP_STORE_CONFIG_FALLBACK),
+					installedWebApps: next,
+				});
+			}
+		}
+		await purgeExtBridgeDraftsForApp(validId).catch(() => {});
 	}
 
 	private configuredInstalledAppIds(
