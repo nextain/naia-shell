@@ -355,7 +355,9 @@ export function createInMemoryDocumentHostBridge(
 					return null;
 				}
 				const entry = drafts.get(docKey);
-				return entry ? { ...entry.payload } : null;
+				return entry
+					? { ...entry.payload, docRevision: entry.docRevision }
+					: null;
 			},
 
 			async put(entry) {
