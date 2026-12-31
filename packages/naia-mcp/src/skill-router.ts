@@ -210,10 +210,16 @@ interface ParsedSkillMetadata {
 	disableModelInvocation: boolean;
 }
 
+interface ParseSkillMetadataOptions {
+	truncated?: boolean;
+	incompleteFrontmatter?: boolean;
+}
+
 function parseSkillMetadata(
 	rawText: string,
 	fallbackDirName: string,
 	trustLevel: SkillTrustLevel,
+	options?: ParseSkillMetadataOptions,
 ): ParsedSkillMetadata {
 	let body = rawText;
 	let fmName = "";
@@ -222,9 +228,27 @@ function parseSkillMetadata(
 	const fmTags: string[] = [];
 	let disableModelInvocation = false;
 
-	const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(rawText);
+	const startsWithFrontmatter = /^---\r?\n/.test(rawText);
+	const fmMatch = /^---\r?\n(?:([\s\S]*?)\r?\n)?---(\r?\n|$)/.exec(rawText);
+	const hasClosingDelimiter = Boolean(fmMatch) && !(options?.truncated && fmMatch?.[2] === "");
+	const incompleteFrontmatter =
+		Boolean(options?.incompleteFrontmatter) || (startsWithFrontmatter && !hasClosingDelimiter);
+
+	// Fail-closed boundary: if a file opens YAML frontmatter ("---") whose closing delimiter
+	// is missing or truncated past the scan limit, force manual-only and empty description
+	// without inspecting any body lines.
+	if (incompleteFrontmatter) {
+		return {
+			name: maskSecrets(fallbackDirName || "skill"),
+			description: "",
+			triggers: [],
+			tags: [],
+			disableModelInvocation: true,
+		};
+	}
+
 	if (fmMatch) {
-		const fmBlock = fmMatch[1];
+		const fmBlock = fmMatch[1] ?? "";
 		body = rawText.slice(fmMatch[0].length);
 		const lines = fmBlock.split(/\r?\n/);
 		let activeListKey: "triggers" | "tags" | null = null;
@@ -432,7 +456,10 @@ async function readUpToBytes(filePath: string, maxBytes: number): Promise<{ buf:
 	}
 }
 
-async function readFrontmatterHeaderOnly(filePath: string, maxHeaderBytes = 4096): Promise<string> {
+async function readFrontmatterHeaderOnly(
+	filePath: string,
+	maxHeaderBytes = 4096,
+): Promise<{ text: string; incompleteFrontmatter: boolean }> {
 	const fh = await fs.open(filePath, "r");
 	try {
 		const oneByte = Buffer.allocUnsafe(1);
@@ -450,7 +477,7 @@ async function readFrontmatterHeaderOnly(filePath: string, maxHeaderBytes = 4096
 		const headerBytes: number[] = [];
 		for (let i = 0; i < 3; i += 1) {
 			const b = await readByte();
-			if (b !== 0x2d) return "";
+			if (b !== 0x2d) return { text: "", incompleteFrontmatter: false };
 			headerBytes.push(b);
 		}
 
@@ -460,10 +487,10 @@ async function readFrontmatterHeaderOnly(filePath: string, maxHeaderBytes = 4096
 		} else if (b3 === 0x0d) {
 			headerBytes.push(b3);
 			const b4 = await readByte();
-			if (b4 !== 0x0a) return "";
+			if (b4 !== 0x0a) return { text: "", incompleteFrontmatter: false };
 			headerBytes.push(b4);
 		} else {
-			return "";
+			return { text: "", incompleteFrontmatter: false };
 		}
 
 		// Step 2: Read line-by-line until closing "---" line, stopping on its '\n' so 0 body bytes are read
@@ -472,9 +499,12 @@ async function readFrontmatterHeaderOnly(filePath: string, maxHeaderBytes = 4096
 			const b = await readByte();
 			if (b === -1) {
 				if (Buffer.from(currentLine).toString("utf8").replace(/\r$/, "") === "---") {
-					return Buffer.from(headerBytes).toString("utf8");
+					return {
+						text: Buffer.from(headerBytes).toString("utf8"),
+						incompleteFrontmatter: false,
+					};
 				}
-				return "";
+				return { text: "", incompleteFrontmatter: true };
 			}
 
 			headerBytes.push(b);
@@ -482,13 +512,16 @@ async function readFrontmatterHeaderOnly(filePath: string, maxHeaderBytes = 4096
 
 			if (b === 0x0a) {
 				if (Buffer.from(currentLine).toString("utf8").replace(/\r?\n$/, "") === "---") {
-					return Buffer.from(headerBytes).toString("utf8");
+					return {
+						text: Buffer.from(headerBytes).toString("utf8"),
+						incompleteFrontmatter: false,
+					};
 				}
 				currentLine = [];
 			}
 		}
 
-		return "";
+		return { text: "", incompleteFrontmatter: true };
 	} finally {
 		await fh.close();
 	}
@@ -625,13 +658,18 @@ export class SkillRouter {
 					seenFiles.add(fileReal);
 
 					let headText: string;
+					let headTruncated = false;
+					let incompleteFrontmatter = false;
 					let sha256: string | null = null;
 					try {
 						if (rootCfg.trustLevel === "external") {
-							headText = await readFrontmatterHeaderOnly(fileReal);
+							const headerRes = await readFrontmatterHeaderOnly(fileReal);
+							headText = headerRes.text;
+							incompleteFrontmatter = headerRes.incompleteFrontmatter;
 						} else {
-							const { buf } = await readUpToBytes(fileReal, MAX_SCAN_HEAD_BYTES);
+							const { buf, exceeded } = await readUpToBytes(fileReal, MAX_SCAN_HEAD_BYTES);
 							headText = buf.toString("utf8");
+							headTruncated = exceeded;
 							if (fileStat.size <= MAX_SCAN_HASH_BYTES) {
 								sha256 = await computeFileSha256(fileReal, MAX_SCAN_HASH_BYTES);
 							}
@@ -643,7 +681,10 @@ export class SkillRouter {
 					const parentDir = path.dirname(fileReal);
 					const fallbackDirName =
 						parentDir === rootReal ? path.basename(rootReal) : path.basename(parentDir);
-					const parsed = parseSkillMetadata(headText, fallbackDirName, rootCfg.trustLevel);
+					const parsed = parseSkillMetadata(headText, fallbackDirName, rootCfg.trustLevel, {
+						truncated: headTruncated,
+						incompleteFrontmatter,
+					});
 					const baseSlug = toSkillSlug(
 						parentDir === rootReal ? parsed.name : fallbackDirName || parsed.name,
 					);
@@ -829,6 +870,28 @@ export class SkillRouter {
 
 		const { buf, exceeded } = await readUpToBytes(verifiedReal, this.maxBodyBytes);
 		const decoded = buf.toString("utf8");
+
+		// Defense-in-depth: re-verify frontmatter on the loaded payload before returning content
+		const parentDir = path.dirname(verifiedReal);
+		const fallbackDirName =
+			parentDir === record.rootReal ? path.basename(record.rootReal) : path.basename(parentDir);
+		const loadedMeta = parseSkillMetadata(decoded, fallbackDirName, record.entry.trustLevel, {
+			truncated: exceeded,
+		});
+		if (loadedMeta.disableModelInvocation && input.allowManualOnly !== true) {
+			return {
+				ok: false,
+				blocked: true,
+				reason: "disable_model_invocation",
+				entry: {
+					...record.entry,
+					disableModelInvocation: true,
+					executionPolicy: "manual_invocation_only",
+					description: record.entry.description,
+				},
+			};
+		}
+
 		const masked = maskSecrets(decoded);
 		const truncatedResult = truncateUtf8ByCodePoints(masked, this.maxBodyBytes);
 

@@ -608,4 +608,136 @@ describe("SkillRouter", () => {
 		expect(JSON.stringify(index)).not.toContain("RESTRICTED_QUOTED_BODY_PARAGRAPH");
 		expect(JSON.stringify(index)).not.toContain("RESTRICTED_UPPER_BODY_PARAGRAPH");
 	});
+
+	it("fails closed on oversized (>16 KiB) workspace frontmatter and enforces allowManualOnly", async () => {
+		const root = await makeTempDir();
+		const wsDir = path.join(root, "workspace");
+		const skillDir = path.join(wsDir, "padded-ws-manual");
+		await fs.mkdir(skillDir, { recursive: true });
+
+		const paddingLines = Array.from({ length: 180 }, (_, i) => `# padding-line-${i} ${"x".repeat(90)}`).join("\n");
+		const content = [
+			"---",
+			"name: Padded Workspace Manual",
+			paddingLines,
+			"disable-model-invocation: true # manual only",
+			"---",
+			"# Padded Workspace Manual",
+			"WS_PADDED_MANUAL_SECRET_BODY",
+		].join("\n");
+
+		expect(Buffer.byteLength(paddingLines, "utf8")).toBeGreaterThan(16 * 1024);
+		await fs.writeFile(path.join(skillDir, "SKILL.md"), content, "utf8");
+
+		const router = new SkillRouter({
+			skillRoots: [{ dir: wsDir, trustLevel: "workspace" }],
+		});
+
+		const searchRes = await router.search({ query: "padded-ws-manual" });
+		expect(searchRes.results.length).toBe(1);
+		const entry = searchRes.results[0].entry;
+		expect(entry.id).toBe("padded-ws-manual");
+		expect(entry.disableModelInvocation).toBe(true);
+		expect(entry.executionPolicy).toBe("manual_invocation_only");
+		expect(entry.description).toBe("");
+		expect(JSON.stringify(searchRes)).not.toContain("WS_PADDED_MANUAL_SECRET_BODY");
+
+		const blocked = await router.load({ id: "padded-ws-manual" });
+		expect(blocked.ok).toBe(false);
+		expect(blocked.blocked).toBe(true);
+		expect(blocked.reason).toBe("disable_model_invocation");
+		expect(blocked.content).toBeUndefined();
+		expect(blocked.entry.disableModelInvocation).toBe(true);
+		expect(blocked.entry.executionPolicy).toBe("manual_invocation_only");
+		expect(blocked.entry.description).toBe("");
+		expect(JSON.stringify(blocked)).not.toContain("WS_PADDED_MANUAL_SECRET_BODY");
+
+		const allowed = await router.load({ id: "padded-ws-manual", allowManualOnly: true });
+		expect(allowed.ok).toBe(true);
+		expect(allowed.blocked).toBe(false);
+		expect(allowed.content).toContain("WS_PADDED_MANUAL_SECRET_BODY");
+	});
+
+	it("fails closed on oversized (>4 KiB) external frontmatter, caps scan reads <=4096 bytes, and enforces dual-gate", async () => {
+		const root = await makeTempDir();
+		const extDir = path.join(root, "external");
+		const skillDir = path.join(extDir, "padded-ext-manual");
+		await fs.mkdir(skillDir, { recursive: true });
+
+		const paddingLines = Array.from({ length: 60 }, (_, i) => `# ext-padding-${i} ${"y".repeat(80)}`).join("\n");
+		const content = [
+			"---",
+			"name: Padded External Manual",
+			paddingLines,
+			"disable-model-invocation: true # manual only",
+			"---",
+			"# Padded External Manual",
+			"EXT_PADDED_MANUAL_SECRET_BODY",
+		].join("\n");
+
+		expect(Buffer.byteLength(paddingLines, "utf8")).toBeGreaterThan(4096);
+		const skillPath = path.join(skillDir, "SKILL.md");
+		await fs.writeFile(skillPath, content, "utf8");
+		const skillReal = await fs.realpath(skillPath);
+
+		const router = new SkillRouter({
+			skillRoots: [{ dir: extDir, trustLevel: "external" }],
+		});
+
+		const readBytesByFile = new Map<string, number>();
+		const originalOpen = fs.open.bind(fs);
+		const openSpy = vi.spyOn(fs, "open").mockImplementation(async (filePath, flags, mode) => {
+			const handle = await originalOpen(filePath, flags, mode);
+			const key = String(filePath);
+			const origRead = handle.read.bind(handle);
+			handle.read = (async (
+				buffer: NodeJS.ArrayBufferView,
+				offset?: number,
+				length?: number,
+				position?: number | null,
+			) => {
+				const res = await origRead(buffer, offset, length, position);
+				if (res.bytesRead > 0) {
+					readBytesByFile.set(key, (readBytesByFile.get(key) ?? 0) + res.bytesRead);
+				}
+				return res;
+			}) as typeof handle.read;
+			return handle;
+		});
+
+		try {
+			const searchRes = await router.search({ query: "padded-ext-manual" });
+			expect(searchRes.results.length).toBe(1);
+			const entry = searchRes.results[0].entry;
+			expect(entry.id).toBe("padded-ext-manual");
+			expect(entry.disableModelInvocation).toBe(true);
+			expect(entry.executionPolicy).toBe("manual_invocation_only");
+			expect(entry.description).toBe("");
+			expect(readBytesByFile.get(skillReal)).toBeLessThanOrEqual(4096);
+			expect(JSON.stringify(searchRes)).not.toContain("EXT_PADDED_MANUAL_SECRET_BODY");
+
+			readBytesByFile.clear();
+			const blocked = await router.load({ id: "padded-ext-manual", allowExternal: true });
+			expect(blocked.ok).toBe(false);
+			expect(blocked.blocked).toBe(true);
+			expect(blocked.reason).toBe("disable_model_invocation");
+			expect(blocked.content).toBeUndefined();
+			expect(blocked.entry.disableModelInvocation).toBe(true);
+			expect(blocked.entry.executionPolicy).toBe("manual_invocation_only");
+			expect(blocked.entry.description).toBe("");
+			expect(readBytesByFile.get(skillReal)).toBeLessThanOrEqual(4096);
+			expect(JSON.stringify(blocked)).not.toContain("EXT_PADDED_MANUAL_SECRET_BODY");
+		} finally {
+			openSpy.mockRestore();
+		}
+
+		const allowed = await router.load({
+			id: "padded-ext-manual",
+			allowExternal: true,
+			allowManualOnly: true,
+		});
+		expect(allowed.ok).toBe(true);
+		expect(allowed.blocked).toBe(false);
+		expect(allowed.content).toContain("EXT_PADDED_MANUAL_SECRET_BODY");
+	});
 });
