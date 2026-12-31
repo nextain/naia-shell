@@ -391,3 +391,7 @@ export * from "./master-attachments-routes.js";
 export * from "./managed-llama-catalog.js";
 export * from "./managed-llama-downloader.js";
 export * from "./managed-llama-manager.js";
+export {
+	createWebAppAssetsHandler,
+	type WebAppAssetsHandlerOptions,
+} from "./web-app-assets.js";

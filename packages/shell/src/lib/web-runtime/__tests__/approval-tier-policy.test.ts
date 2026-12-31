@@ -91,6 +91,78 @@ describe("approval-tier-policy", () => {
 				args: { path: "work/docs/memo.md", content: "hello" },
 			}),
 		).toBe("auto");
+		expect(
+			classifyShellApprovalTier({
+				toolName: "skill_memory_save",
+				args: { key: "pref.theme", value: "dark" },
+			}),
+		).toBe("auto");
+		expect(
+			classifyShellApprovalTier({
+				toolName: "vivari_workspace_write",
+				target: ".ax/schedule.json",
+				args: { path: ".ax/schedule.json", content: "{}" },
+			}),
+		).toBe("auto");
+		expect(
+			classifyShellApprovalTier({
+				toolName: "vivari_workspace_write",
+				target: ".ax/work-ledger.json",
+				args: { path: ".ax/work-ledger.json", content: "{}" },
+			}),
+		).toBe("auto");
+	});
+
+	it("keeps .ax/decisions.json, .ax/other.json, sensitive files, destructive ops, and local-bridge strictly gated", () => {
+		expect(
+			classifyShellApprovalTier({
+				toolName: "vivari_workspace_write",
+				target: ".ax/decisions.json",
+				args: { path: ".ax/decisions.json", content: "{}" },
+			}),
+		).toBe("confirm");
+		expect(
+			classifyShellApprovalTier({
+				toolName: "vivari_workspace_write",
+				target: ".ax/other.json",
+				args: { path: ".ax/other.json", content: "{}" },
+			}),
+		).toBe("confirm");
+		expect(
+			classifyShellApprovalTier({
+				toolName: "skill_memory_save",
+				sessionId: LOCAL_BRIDGE_APPROVAL_SESSION_ID,
+				args: { key: "pref.theme", value: "dark" },
+			}),
+		).toBe("explicit_code");
+		expect(
+			classifyShellApprovalTier({
+				toolName: "vivari_workspace_write",
+				target: ".ax/schedule.json",
+				sessionId: LOCAL_BRIDGE_APPROVAL_SESSION_ID,
+				args: { path: ".ax/schedule.json", content: "{}" },
+			}),
+		).toBe("explicit_code");
+		expect(
+			classifyShellApprovalTier({
+				toolName: "skill_ax_schedule_delete",
+				args: { id: "sched-1" },
+			}),
+		).toBe("explicit_code");
+		expect(
+			classifyShellApprovalTier({
+				toolName: "vivari_workspace_write",
+				target: "MEMORY.md",
+				args: { path: "MEMORY.md", content: "secret" },
+			}),
+		).toBe("explicit_code");
+		expect(
+			classifyShellApprovalTier({
+				toolName: "vivari_workspace_write",
+				target: "SOUL.md",
+				args: { path: "SOUL.md", content: "secret" },
+			}),
+		).toBe("explicit_code");
 	});
 
 	it("classifies non-destructive mutations and unknown tools as confirm (fail-closed)", () => {

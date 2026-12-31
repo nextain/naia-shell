@@ -49,6 +49,15 @@ export const IOS_VOICE_PLUGIN_SRC_REL =
 export const IOS_VOICE_PLUGIN_DEST_REL =
 	"ios/App/App/Plugins/NaiaVoiceAudioPlugin.swift";
 
+export const ANDROID_LAN_PLUGIN_SRC_REL =
+	"packages/capacitor-native-bridge/native/android/NaiaLanBridgePlugin.kt";
+export const ANDROID_LAN_PLUGIN_DEST_REL =
+	"android/app/src/main/java/land/naia/capacitor/lan/NaiaLanBridgePlugin.kt";
+export const IOS_LAN_PLUGIN_SRC_REL =
+	"packages/capacitor-native-bridge/native/ios/NaiaLanBridgePlugin.swift";
+export const IOS_LAN_PLUGIN_DEST_REL =
+	"ios/App/App/Plugins/NaiaLanBridgePlugin.swift";
+
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const REVERSE_DNS_APP_ID_RE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
 const OAUTH_CALLBACK_URL_RE = /^([a-z][a-z0-9+.-]*):\/\/auth\/callback$/;
@@ -588,6 +597,21 @@ export function createCapacitorStagingPlan(options) {
 				]
 		: [];
 
+	const lanBridgePlugin =
+		platform === "android"
+			? {
+					name: "NaiaLanBridge",
+					platform: "android",
+					sourceRelativePath: ANDROID_LAN_PLUGIN_SRC_REL,
+					destRelativePath: ANDROID_LAN_PLUGIN_DEST_REL,
+				}
+			: {
+					name: "NaiaLanBridge",
+					platform: "ios",
+					sourceRelativePath: IOS_LAN_PLUGIN_SRC_REL,
+					destRelativePath: IOS_LAN_PLUGIN_DEST_REL,
+				};
+
 	return {
 		platform,
 		instance,
@@ -607,6 +631,7 @@ export function createCapacitorStagingPlan(options) {
 			},
 		},
 		nativePlugins,
+		lanBridgePlugin,
 		...platformDetails,
 		preservesShellPackageJson: true,
 	};
@@ -648,6 +673,24 @@ export function stageCapacitorApp(options) {
 			mkdirSync(dirname(destPath), { recursive: true });
 			cpSync(sourcePath, destPath, { force: true });
 		}
+	}
+
+	if (plan.lanBridgePlugin) {
+		const lanSourcePath = join(
+			REPO_ROOT,
+			plan.lanBridgePlugin.sourceRelativePath,
+		);
+		if (!existsSync(lanSourcePath) || !statSync(lanSourcePath).isFile()) {
+			throw new Error(
+				`Missing native plugin template for ${plan.lanBridgePlugin.name}: ${plan.lanBridgePlugin.sourceRelativePath}`,
+			);
+		}
+		const lanDestPath = join(
+			plan.stageDir,
+			plan.lanBridgePlugin.destRelativePath,
+		);
+		mkdirSync(dirname(lanDestPath), { recursive: true });
+		cpSync(lanSourcePath, lanDestPath, { force: true });
 	}
 
 	if (plan.platform === "android") {

@@ -165,6 +165,26 @@ export interface CapacitorVoiceAudioPlugin {
 	releaseAudioSession?: (req: { sessionToken: string }) => Promise<void>;
 }
 
+export interface LanBridgeRequestOptions {
+	url: string;
+	method?: string;
+	headers?: Record<string, string>;
+	body?: string;
+	timeoutMs?: number;
+}
+
+export interface LanBridgeResponsePayload {
+	status: number;
+	headers: Record<string, string>;
+	body: string;
+}
+
+export interface NaiaLanBridgePlugin {
+	request?: (
+		options: LanBridgeRequestOptions,
+	) => Promise<LanBridgeResponsePayload>;
+}
+
 export interface CapacitorGlobal {
 	isNativePlatform?: () => unknown;
 	getPlatform?: () => unknown;
@@ -172,6 +192,7 @@ export interface CapacitorGlobal {
 		App?: CapacitorAppPlugin;
 		NaiaDocumentHost?: CapacitorDocumentHostPlugin;
 		NaiaVoiceAudio?: CapacitorVoiceAudioPlugin;
+		NaiaLanBridge?: NaiaLanBridgePlugin;
 	};
 }
 

@@ -42,6 +42,12 @@ const AUTO_APPROVE_AX_WRITE_TARGETS = new Set<string>([
 	"skill_ax_hwpx_write",
 	"skill_ax_schedule_upsert",
 	"skill_ax_schedule_complete",
+	"skill_memory_save",
+]);
+
+const AUTO_APPROVE_EXACT_SAFE_AX_FILES = new Set<string>([
+	".ax/schedule.json",
+	".ax/work-ledger.json",
 ]);
 
 const AUTO_APPROVE_OPFS_PREFIXES = [
@@ -127,6 +133,9 @@ function isSafeStandardOpfsPath(
 		basename.startsWith(".env.")
 	) {
 		return false;
+	}
+	if (AUTO_APPROVE_EXACT_SAFE_AX_FILES.has(lowerPath)) {
+		return true;
 	}
 	if (options?.allowRootDir && AUTO_APPROVE_OPFS_ROOT_DIRS.has(lowerPath)) {
 		return true;

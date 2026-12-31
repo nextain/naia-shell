@@ -13,8 +13,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import { generateBundleManifest } from "../generate-bundle-manifest.mjs";
 import {
 	ALLOW_NAVIGATION_HOSTS,
+	ANDROID_LAN_PLUGIN_DEST_REL,
+	ANDROID_LAN_PLUGIN_SRC_REL,
 	APP_ID,
 	APP_NAME,
+	IOS_LAN_PLUGIN_DEST_REL,
+	IOS_LAN_PLUGIN_SRC_REL,
 	OAUTH_DEEP_LINK_URL,
 	buildCapacitorConfigForPlatform,
 	createCapacitorStagingPlan,
@@ -229,6 +233,20 @@ describe("stage-capacitor-app.mjs parameterization", () => {
 			screenProtection: { flagSecureAndroid: true },
 		});
 		expect(parsed.plan.deepLink.CFBundleURLSchemes).toEqual(["io.naia.team"]);
+		expect(parsed.plan.lanBridgePlugin).toEqual({
+			name: "NaiaLanBridge",
+			platform: "ios",
+			sourceRelativePath: IOS_LAN_PLUGIN_SRC_REL,
+			destRelativePath: IOS_LAN_PLUGIN_DEST_REL,
+		});
+		expect(plan.lanBridgePlugin).toEqual({
+			name: "NaiaLanBridge",
+			platform: "android",
+			sourceRelativePath: ANDROID_LAN_PLUGIN_SRC_REL,
+			destRelativePath: ANDROID_LAN_PLUGIN_DEST_REL,
+		});
+		expect(plan.capacitorConfig.android.allowMixedContent).toBe(false);
+		expect(plan.capacitorConfig.server.androidScheme).toBe("https");
 	});
 
 	it("rejects invalid appId, oauthCallbackUrl, allowNavigation, and boolean flags fail-closed", () => {

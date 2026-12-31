@@ -57,6 +57,7 @@ import { createMasterAttachmentsRoutes } from "./master-attachments-routes.js";
 import { createControlApiHandler, type ControlApiOptions } from "./control-api.js";
 import { ControlSessionManager } from "./control-auth.js";
 import { createUiAssetsHandler } from "./ui-assets.js";
+import { createWebAppAssetsHandler } from "./web-app-assets.js";
 import {
 	BrowserCdpError,
 	isBrowserEnabled,
@@ -748,6 +749,7 @@ export interface BridgeServerOptions extends ExecutionManagerOptions {
 	browserCdpUrl?: string;
 	agentWorkspaceDir?: string;
 	adaptersConfigPath?: string;
+	webDistDir?: string;
 }
 
 export interface RuntimeConfigSnapshot {
@@ -1144,6 +1146,12 @@ export async function createBridgeServer(
 
 	let actualPort = requestedPort;
 	const uiAssetsHandler = createUiAssetsHandler({ getBoundPort: () => actualPort });
+	const webAppAssetsHandler = options.webDistDir
+		? createWebAppAssetsHandler({
+				webDistDir: options.webDistDir,
+				getBoundPort: () => actualPort,
+			})
+		: undefined;
 	const controlEnabled = Boolean(options.controlToken || options.controlApiOptions);
 	const controlSessions = controlEnabled ? (options.controlApiOptions?.sessions ?? new ControlSessionManager()) : undefined;
 	const controlApi = controlEnabled ? createControlApiHandler({
@@ -1219,6 +1227,10 @@ export async function createBridgeServer(
 			}
 			res.writeHead(204, { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
 			res.end();
+			return;
+		}
+		if (webAppAssetsHandler && /^\/app(?:\/|\?|$)/.test(req.url ?? "")) {
+			await webAppAssetsHandler(req, res);
 			return;
 		}
 		if (controlApi && /^\/ui(?:\/|\?|$)/.test(req.url ?? "")) {

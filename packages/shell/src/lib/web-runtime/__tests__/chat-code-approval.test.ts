@@ -604,4 +604,84 @@ describe("chat-code-approval (Fail-Closed)", () => {
 			expect(shouldAutoApproveWebOpfsWrite(input)).toBe(false);
 		}
 	});
+
+	it("auto-approves routine skill_memory_save and .ax/schedule.json & .ax/work-ledger.json while keeping .ax/decisions.json, .ax/other.json, sensitive files, and destructive ops fail-closed", () => {
+		const routineAutoCases = [
+			{
+				toolName: "skill_memory_save",
+				args: { key: "pref.theme", value: "dark" },
+			},
+			{
+				toolName: "vivari_workspace_write",
+				args: {
+					path: "skill_memory_save",
+					content: JSON.stringify({ key: "pref.lang", value: "ko" }),
+				},
+				description: "skill_memory_save",
+			},
+			{
+				toolName: "vivari_workspace_write",
+				args: { path: ".ax/schedule.json", content: "{}" },
+				description: ".ax/schedule.json",
+			},
+			{
+				toolName: "write_file",
+				args: { path: "opfs://naia-adk/.ax/work-ledger.json", content: "{}" },
+			},
+		];
+
+		for (const input of routineAutoCases) {
+			expect(shouldAutoApproveWebOpfsWrite(input)).toBe(true);
+		}
+
+		const strictlyGatedCases = [
+			{
+				toolName: "vivari_workspace_write",
+				args: { path: ".ax/decisions.json", content: "{}" },
+			},
+			{
+				toolName: "vivari_workspace_write",
+				args: { path: ".ax/other.json", content: "{}" },
+			},
+			{
+				toolName: "vivari_workspace_write",
+				args: { path: "AGENTS.md", content: "# hack" },
+			},
+			{
+				toolName: "vivari_workspace_write",
+				args: { path: "SOUL.md", content: "# hack" },
+			},
+			{
+				toolName: "vivari_workspace_write",
+				args: { path: "MEMORY.md", content: "# hack" },
+			},
+			{
+				toolName: "vivari_workspace_write",
+				args: { path: ".env", content: "SECRET=1" },
+			},
+			{
+				toolName: "vivari_workspace_write",
+				args: {
+					path: "skill_ax_schedule_delete",
+					content: JSON.stringify({ id: "sched-1" }),
+				},
+			},
+			{
+				toolName: "skill_memory_save",
+				args: { operation: "delete", key: "pref.theme" },
+			},
+			{
+				toolName: "vivari_workspace_write",
+				args: { operation: "remove", path: ".ax/schedule.json" },
+			},
+			{
+				toolName: "skill_memory_save",
+				args: { path: "MEMORY.md", value: "override" },
+			},
+		];
+
+		for (const input of strictlyGatedCases) {
+			expect(shouldAutoApproveWebOpfsWrite(input)).toBe(false);
+		}
+	});
 });

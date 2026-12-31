@@ -5,6 +5,12 @@ export {
 	type InMemoryDocumentHostBridgeOptions,
 } from "./document-bridge.js";
 export {
+	createPrivateLanFetch,
+	isPrivateLanHostname,
+	validatePrivateLanBridgeUrl,
+	type CreatePrivateLanFetchOptions,
+} from "./lan-bridge.js";
+export {
 	DEFAULT_MOBILE_OAUTH_CALLBACK_URL,
 	getCapacitorPlatform,
 	getMobileBridgeTransportPolicy,
@@ -31,7 +37,10 @@ export type {
 	DraftSyncCandidate,
 	HostBridgeFilePayload,
 	HostDocumentKey,
+	LanBridgeRequestOptions,
+	LanBridgeResponsePayload,
 	MobileBridgeTransportPolicy,
+	NaiaLanBridgePlugin,
 	SaveCopyRequest,
 	SaveCopyResult,
 	ShareFileRequest,

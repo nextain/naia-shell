@@ -73,6 +73,8 @@ export function formatHelpText() {
 		"  --browser-cdp-url <url>              Chrome/Chromium CDP endpoint URL",
 		"  --print-ready-json                   Print ready JSON line to stdout (sidecar mode)",
 		"  --app-url <url>                      Web app base URL for the Connect URL (default: https://www.naia.land/app)",
+		"  --web-dist-dir <dir>                 Serve local dist-web bundle on loopback /app (env: NAIA_BRIDGE_WEB_DIST_DIR)",
+		"  --offline                            Offline mode: disable outbound relay by default and prefer local /app URL",
 		"  --dev                                Dev mode: Connect URL defaults to https://dev.naia.land/app and",
 		"                                       state lives in a separate naia-bridge-dev directory",
 		"                                       (--app-url / --state-dir still win when given)",
@@ -107,6 +109,9 @@ export function parseArgs(argv, env = process.env) {
 		env?.NAIA_BRIDGE_NO_RELAY === "true";
 	const envAllowedHosts = parseAllowedHostsEnv(env?.NAIA_BRIDGE_ALLOWED_HOSTS);
 	const envOpenApp = env?.NAIA_BRIDGE_OPEN_APP === "1";
+	const envWebDistDir = typeof env?.NAIA_BRIDGE_WEB_DIST_DIR === "string"
+		? env.NAIA_BRIDGE_WEB_DIST_DIR.trim()
+		: "";
 	const opts = {
 		subcommand: ["start", "setup", "stop", "status", "restart", "logs", "service", "open"].includes(argv[0]) ? argv[0] : "",
 		explicitInteractive: false, explicitNoInteractive: false, configPath: "",
@@ -130,6 +135,9 @@ export function parseArgs(argv, env = process.env) {
 		browserCdpUrl: "",
 		printReadyJson: false,
 		appUrl: PROD_APP_URL,
+		appUrlExplicit: false,
+		webDistDir: envWebDistDir,
+		offline: false,
 		dev: false,
 		open: undefined,
 		appMode: envOpenApp,
@@ -149,6 +157,7 @@ export function parseArgs(argv, env = process.env) {
 	if (env?.NAIA_BRIDGE_ALLOWED_HOSTS !== undefined && env.NAIA_BRIDGE_ALLOWED_HOSTS !== "") opts.envOverrides.allowedHosts = [...envAllowedHosts];
 	let appUrlExplicit = false;
 	let relayUrlExplicit = false;
+	let relayExplicit = false;
 	if (opts.subcommand === "service") {
 		opts.serviceAction = argv[1];
 		if (!["install", "uninstall", "enable", "disable", "start", "stop", "status"].includes(opts.serviceAction) && !argv.includes("--help") && !argv.includes("-h")) throw new Error("Usage: naia-bridge service <install|uninstall|enable|disable|start|stop|status>");
@@ -300,7 +309,25 @@ export function parseArgs(argv, env = process.env) {
 				if (next !== undefined) {
 					opts.appUrl = validateHttpUrl(next);
 					appUrlExplicit = true;
+					opts.appUrlExplicit = true;
 					i += 1;
+				}
+				break;
+			case "--web-dist-dir":
+				if (!next || next.startsWith("-")) {
+					throw new Error("Missing --web-dist-dir value");
+				}
+				opts.webDistDir = next;
+				i += 1;
+				break;
+			case "--offline":
+				opts.offline = true;
+				break;
+			case "--relay":
+				if (!envNoRelay) {
+					opts.relayEnabled = true;
+					opts.explicitFlags.relayEnabled = true;
+					relayExplicit = true;
 				}
 				break;
 			case "--dev":
@@ -380,6 +407,11 @@ export function parseArgs(argv, env = process.env) {
 		}
 	}
 
+	if (opts.offline && !relayExplicit && !relayUrlExplicit) {
+		opts.relayEnabled = false;
+		opts.relayUrl = "";
+		opts.explicitFlags.relayEnabled = false;
+	}
 	if (opts.dev && !appUrlExplicit) {
 		opts.appUrl = DEV_APP_URL;
 	}
@@ -518,6 +550,23 @@ async function main() {
 	if (!effective.relayEnabled) opts.relayUrl = "";
 	if (opts.explicitFlags.autoOpenBrowser !== undefined) opts.open = opts.explicitFlags.autoOpenBrowser;
 	else if (savedConfig && (mode !== "non_interactive" || opts.configPath)) opts.open = effective.autoOpenBrowser;
+	if (opts.webDistDir) {
+		const resolvedWebDist = path.resolve(opts.webDistDir);
+		let st;
+		try {
+			st = fs.statSync(resolvedWebDist);
+		} catch {
+			throw new Error(`Invalid --web-dist-dir "${opts.webDistDir}": directory not found`);
+		}
+		if (!st.isDirectory()) {
+			throw new Error(`Invalid --web-dist-dir "${opts.webDistDir}": not a directory`);
+		}
+		const idxPath = path.join(resolvedWebDist, "index.html");
+		if (!fs.existsSync(idxPath) || !fs.statSync(idxPath).isFile()) {
+			throw new Error(`Invalid --web-dist-dir "${opts.webDistDir}": missing index.html`);
+		}
+		opts.webDistDir = resolvedWebDist;
+	}
 	const leaseManager = await LeaseManager.create({
 		stateDir: opts.stateDir,
 		fileName: "lease.json",
@@ -571,6 +620,7 @@ async function main() {
 			...(opts.browserCdpUrl ? { browserCdpUrl: opts.browserCdpUrl } : {}),
 			...(opts.adaptersConfig ? { adaptersConfigPath: opts.adaptersConfig } : {}),
 			...(opts.catalogUrl ? { managedCatalogUrl: opts.catalogUrl } : {}),
+			...(opts.webDistDir ? { webDistDir: opts.webDistDir } : {}),
 		},
 		{ explicitPort: opts.explicitFlags.port !== undefined },
 	);
@@ -613,17 +663,22 @@ async function main() {
 		}
 	}
 
+	const effectiveAppUrl =
+		opts.webDistDir && (!opts.appUrlExplicit || opts.offline)
+			? `http://127.0.0.1:${handle.port}/app`
+			: opts.appUrl;
+
 	const buildCurrentConnectUrl = (code) =>
 		buildBridgeConnectUrl(
 			relayClient
 				? {
-						appUrl: opts.appUrl,
+						appUrl: effectiveAppUrl,
 						relayUrl: opts.relayUrl,
 						bridgeId: relayClient.bridgeId,
 						pairingCode: code,
 					}
 				: {
-						appUrl: opts.appUrl,
+						appUrl: effectiveAppUrl,
 						baseUrl: getCurrentBaseUrl(),
 						pairingCode: code,
 					},

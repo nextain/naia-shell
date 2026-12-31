@@ -24,17 +24,31 @@ interface StageCapacitorModule {
 	ANDROID_VOICE_PLUGIN_DEST_REL: string;
 	IOS_VOICE_PLUGIN_SRC_REL: string;
 	IOS_VOICE_PLUGIN_DEST_REL: string;
+	ANDROID_LAN_PLUGIN_SRC_REL: string;
+	ANDROID_LAN_PLUGIN_DEST_REL: string;
+	IOS_LAN_PLUGIN_SRC_REL: string;
+	IOS_LAN_PLUGIN_DEST_REL: string;
 	createCapacitorStagingPlan: (options: Record<string, unknown>) => {
 		preservesShellPackageJson: boolean;
+		capacitorConfig: {
+			server?: { androidScheme?: string; iosScheme?: string };
+			android?: { allowMixedContent?: boolean };
+		};
 		bridgeConfig: { voiceEnabled: boolean };
 		nativePlugins: StagedNativePlugin[];
+		lanBridgePlugin: StagedNativePlugin;
 	};
 	stageCapacitorApp: (options: Record<string, unknown>) => {
 		applied: boolean;
 		plan: {
 			preservesShellPackageJson: boolean;
+			capacitorConfig: {
+				server?: { androidScheme?: string; iosScheme?: string };
+				android?: { allowMixedContent?: boolean };
+			};
 			bridgeConfig: { voiceEnabled: boolean };
 			nativePlugins: StagedNativePlugin[];
+			lanBridgePlugin: StagedNativePlugin;
 		};
 	};
 }
@@ -325,5 +339,69 @@ describe("stage-capacitor-app native voice plugin staging", () => {
 		expect(iosTeamResult.plan.bridgeConfig.voiceEnabled).toBe(false);
 		expect(iosTeamResult.plan.nativePlugins).toEqual([]);
 		expect(existsSync(iosPluginPath)).toBe(false);
+	});
+
+	it("stages NaiaLanBridgePlugin for Android and iOS while preserving androidScheme=https and allowMixedContent=false", async () => {
+		const {
+			ANDROID_LAN_PLUGIN_DEST_REL,
+			ANDROID_LAN_PLUGIN_SRC_REL,
+			IOS_LAN_PLUGIN_DEST_REL,
+			IOS_LAN_PLUGIN_SRC_REL,
+			stageCapacitorApp,
+		} = await loadStageModule();
+		const distDir = createDistWithManifest();
+		const androidStageDir = createTempDir("naia-stage-lan-android-");
+		const iosStageDir = createTempDir("naia-stage-lan-ios-");
+
+		const androidResult = stageCapacitorApp({
+			platform: "android",
+			distDir,
+			stageDir: androidStageDir,
+			releaseTag: "v0.1.0-slice3b-test",
+			appId: "land.naia.app",
+			appName: "Naia",
+		});
+
+		expect(androidResult.applied).toBe(true);
+		expect(androidResult.plan.capacitorConfig.server?.androidScheme).toBe(
+			"https",
+		);
+		expect(androidResult.plan.capacitorConfig.android?.allowMixedContent).toBe(
+			false,
+		);
+		expect(androidResult.plan.lanBridgePlugin).toEqual({
+			name: "NaiaLanBridge",
+			platform: "android",
+			sourceRelativePath: ANDROID_LAN_PLUGIN_SRC_REL,
+			destRelativePath: ANDROID_LAN_PLUGIN_DEST_REL,
+		});
+		const androidLanPath = join(androidStageDir, ANDROID_LAN_PLUGIN_DEST_REL);
+		expect(existsSync(androidLanPath)).toBe(true);
+		expect(readFileSync(androidLanPath, "utf8")).toContain(
+			'@CapacitorPlugin(name = "NaiaLanBridge")',
+		);
+
+		const iosResult = stageCapacitorApp({
+			platform: "ios",
+			distDir,
+			stageDir: iosStageDir,
+			releaseTag: "v0.1.0-slice3b-test",
+			appId: "io.naia.team",
+			appName: "Naia Team",
+			voiceEnabled: false,
+		});
+
+		expect(iosResult.applied).toBe(true);
+		expect(iosResult.plan.lanBridgePlugin).toEqual({
+			name: "NaiaLanBridge",
+			platform: "ios",
+			sourceRelativePath: IOS_LAN_PLUGIN_SRC_REL,
+			destRelativePath: IOS_LAN_PLUGIN_DEST_REL,
+		});
+		const iosLanPath = join(iosStageDir, IOS_LAN_PLUGIN_DEST_REL);
+		expect(existsSync(iosLanPath)).toBe(true);
+		expect(readFileSync(iosLanPath, "utf8")).toContain(
+			'public let jsName = "NaiaLanBridge"',
+		);
 	});
 });
