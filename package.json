@@ -11,7 +11,9 @@
     "build": "tsc -p src/tsconfig.build.json && pnpm -C packages/naia-mcp run build && pnpm -C packages/naia-bridge run build",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:report": "vitest run --reporter=verbose"
+    "test:report": "vitest run --reporter=verbose",
+    "bench:local": "node scripts/naia-local-bench.mjs",
+    "test:bench": "node --test scripts/naia-local-bench.test.mjs"
   },
   "devDependencies": {
     "typescript": "^5.7.2",

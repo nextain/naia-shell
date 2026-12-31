@@ -131,6 +131,11 @@ function round2(value) {
 	return Math.round(value * 100) / 100;
 }
 
+export function isZipBombLimitError(err) {
+	const msg = err instanceof Error ? err.message : String(err ?? "");
+	return /exceeds\s+2\s*MiB\s+uncompressed\s+limit/i.test(msg);
+}
+
 export function computeStats(samplesMs) {
 	if (!Array.isArray(samplesMs) || samplesMs.length === 0) {
 		return { count: 0, minMs: 0, p50Ms: 0, p95Ms: 0, maxMs: 0, avgMs: 0 };
@@ -215,6 +220,8 @@ export function parseCliArgs(argv = []) {
 	for (let i = 0; i < argv.length; i++) {
 		const arg = argv[i];
 		switch (arg) {
+			case "--":
+				break;
 			case "--help":
 			case "-h":
 				help = true;
@@ -649,10 +656,12 @@ async function runMcpLocalKbMemorySuite(iterations) {
 		}
 
 		let zipBombBlocked = false;
+		let zipBombError = null;
 		try {
 			await kbStore.readDocument(bombPath);
-		} catch {
-			zipBombBlocked = true;
+		} catch (err) {
+			zipBombError = err instanceof Error ? err.message : String(err);
+			zipBombBlocked = isZipBombLimitError(err);
 		}
 
 		const memoryStore = await MemoryStore.create({ stateDir: memDir });
@@ -687,6 +696,7 @@ async function runMcpLocalKbMemorySuite(iterations) {
 			docxLatency: computeStats(docxSamples),
 			hwpxLatency: computeStats(hwpxSamples),
 			zipBombBlocked,
+			zipBombError,
 			memoryCrudPass,
 			memoryCrudLatency: computeStats(memorySamples),
 		};

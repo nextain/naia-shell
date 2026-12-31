@@ -17,7 +17,7 @@ Local agent harnesses are bounded by more than raw model tokens/sec. `naia-local
    - Verifies the fail-closed `external` trust gate (`allowExternal: false` must block with `external_skill_requires_approval` and return no content).
 3. **`mcp_local_kb_memory`**
    - Measures native `KbStore.readDocument` latency across `.md`, compressed `.docx`, and compressed `.hwpx` fixtures.
-   - Verifies ZIP-bomb rejection when an archive entry inflates beyond the 2 MiB uncompressed XML safety cap (`zipBombBlocked`).
+   - Verifies ZIP-bomb rejection when an archive entry inflates beyond the 2 MiB uncompressed XML safety cap (`zipBombBlocked`, with the exact enforced error string captured in `zipBombError`).
    - Measures `MemoryStore` end-to-end `saveMemory` -> `searchMemory` -> `deleteMemory` CRUD cycle latency and deletion integrity.
 4. **`edge_clock_and_local_llm`**
    - Pairs an `edge` client (`edge:clock` scope) and verifies scope isolation (`POST /v1/exec` and `GET /v1/browser/status` must return HTTP `403`).
@@ -40,6 +40,10 @@ pnpm --filter @nextain/naia-mcp build && pnpm --filter @nextain/naia-bridge buil
 Runs the full 4-suite benchmark without requiring a GPU, local model weights, or network access:
 
 ```bash
+# Via pnpm script
+pnpm run bench:local -- --mock --iterations 10 --skill-count 32 --format markdown
+
+# Or directly with Node
 node scripts/naia-local-bench.mjs --mock --iterations 10 --skill-count 32 --format markdown
 ```
 
@@ -76,6 +80,10 @@ node scripts/naia-local-bench.mjs \
 ### 4. Running Automated Tests
 
 ```bash
+# Via pnpm script
+pnpm run test:bench
+
+# Or directly with Node
 node --test scripts/naia-local-bench.test.mjs
 ```
 
@@ -114,7 +122,12 @@ node --test scripts/naia-local-bench.test.mjs
   "suites": {
     "bridge_control_plane": { "passed": true, "coldStartMs": 0, "healthLatency": { "p50Ms": 0, "p95Ms": 0 } },
     "mcp_skill_router": { "passed": true, "top1AccuracyPct": 100, "promptBytesSavedPct": 90.0, "externalTrustGatePass": true },
-    "mcp_local_kb_memory": { "passed": true, "zipBombBlocked": true, "memoryCrudPass": true },
+    "mcp_local_kb_memory": {
+      "passed": true,
+      "zipBombBlocked": true,
+      "zipBombError": "ZIP XML content exceeds 2 MiB uncompressed limit",
+      "memoryCrudPass": true
+    },
     "edge_clock_and_local_llm": { "passed": true, "edgeScopeIsolationPass": true, "payloadBytesMax": 220, "tagStripClean": true }
   },
   "summary": {

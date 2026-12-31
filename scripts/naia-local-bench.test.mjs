@@ -9,6 +9,7 @@ import {
 	BENCH_SCHEMA_VERSION,
 	computeStats,
 	formatMarkdownReport,
+	isZipBombLimitError,
 	parseCliArgs,
 	runLocalHarnessBench,
 } from "./naia-local-bench.mjs";
@@ -61,9 +62,12 @@ describe("parseCliArgs", () => {
 		assert.equal(cfg.model, "llama3.2:3b");
 	});
 
-	it("supports --help and -h", () => {
+	it("supports --help, -h, and pnpm standalone -- arg separator", () => {
 		assert.equal(parseCliArgs(["--help"]).help, true);
 		assert.equal(parseCliArgs(["-h"]).help, true);
+		const passthrough = parseCliArgs(["--", "--mock", "--iterations", "5"]);
+		assert.equal(passthrough.mode, "mock");
+		assert.equal(passthrough.iterations, 5);
 	});
 
 	it("rejects invalid iterations, skill-count, format, URL, and unknown flags", () => {
@@ -106,6 +110,18 @@ describe("computeStats", () => {
 	});
 });
 
+describe("isZipBombLimitError", () => {
+	it("matches only the 2 MiB uncompressed-limit error and rejects arbitrary failures", () => {
+		assert.equal(
+			isZipBombLimitError(new Error("ZIP XML content exceeds 2 MiB uncompressed limit")),
+			true,
+		);
+		assert.equal(isZipBombLimitError(new Error("ZIP entry CRC-32 mismatch")), false);
+		assert.equal(isZipBombLimitError(new Error("invalid stored block lengths")), false);
+		assert.equal(isZipBombLimitError(new Error("ENOENT: no such file or directory")), false);
+	});
+});
+
 describe("runLocalHarnessBench (mock mode integration)", () => {
 	it("runs all 4 suites with real bridge + mcp modules and satisfies all invariants", async () => {
 		const report = await runLocalHarnessBench({
@@ -140,6 +156,7 @@ describe("runLocalHarnessBench (mock mode integration)", () => {
 		assert.equal(kb.docxOk, true);
 		assert.equal(kb.hwpxOk, true);
 		assert.equal(kb.zipBombBlocked, true);
+		assert.match(kb.zipBombError ?? "", /exceeds\s+2\s*MiB\s+uncompressed\s+limit/i);
 		assert.equal(kb.memoryCrudPass, true);
 
 		const edge = report.suites.edge_clock_and_local_llm;
