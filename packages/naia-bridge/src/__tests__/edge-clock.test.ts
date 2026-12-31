@@ -15,6 +15,7 @@ import {
 	MAX_EDGE_TURN_BODY_BYTES,
 	validateEdgeClockTurnRequest,
 } from "../edge-clock-protocol.js";
+import { LocalLlmError, requestLocalLlmChatCompletion } from "../local-llm.js";
 import { PairingStore } from "../pairing.js";
 import { validateModelName } from "../security.js";
 import { type BridgeServerHandle, createBridgeServer } from "../server.js";
@@ -526,5 +527,62 @@ describe("naia-bridge loopback mock-ESP32 HTTP integration", () => {
 		expect(res.status).toBe(502);
 		const json = (await res.json()) as { error?: string };
 		expect(json.error).toBe("upstream_response_too_large");
+	});
+
+	it("blocks 3xx redirects with 403 redirect_blocked and cancels the upstream body stream", async () => {
+		let directBodyCancelled = false;
+		const makeRedirectResponse = (onCancel: () => void) =>
+			new Response(
+				new ReadableStream<Uint8Array>({
+					pull() {
+						// Body must not be consumed on redirect
+					},
+					cancel() {
+						onCancel();
+					},
+				}),
+				{
+					status: 302,
+					headers: { Location: "http://169.254.169.254/latest/meta-data/" },
+				},
+			);
+
+		let caught: unknown;
+		try {
+			await requestLocalLlmChatCompletion(
+				{ messages: [{ role: "user", content: "hello" }] },
+				{
+					fetchImpl: async () => makeRedirectResponse(() => {
+						directBodyCancelled = true;
+					}),
+				},
+			);
+		} catch (err) {
+			caught = err;
+		}
+		expect(caught).toBeInstanceOf(LocalLlmError);
+		expect((caught as LocalLlmError).status).toBe(403);
+		expect((caught as LocalLlmError).code).toBe("redirect_blocked");
+		expect(directBodyCancelled).toBe(true);
+
+		let routeBodyCancelled = false;
+		const { baseUrl, token } = await startEdgeServer({
+			llmResponse: () =>
+				makeRedirectResponse(() => {
+					routeBodyCancelled = true;
+				}),
+		});
+		const res = await fetch(`${baseUrl}/v1/edge/clock/turn`, {
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${token}`,
+				"Content-Type": "application/json",
+			},
+			body: JSON.stringify({ text: "hello" }),
+		});
+		expect(res.status).toBe(403);
+		const json = (await res.json()) as { error?: string };
+		expect(json.error).toBe("redirect_blocked");
+		expect(routeBodyCancelled).toBe(true);
 	});
 });
