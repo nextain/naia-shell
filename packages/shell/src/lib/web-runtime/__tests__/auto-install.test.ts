@@ -3,8 +3,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as agentBridge from "../agent-bridge";
 import { bootWebRuntimeAndModel } from "../auto-install";
 import * as modelStart from "../model-start";
+import { webAdkOpfsPath } from "../web-adk-path";
+import {
+	getWebAdkStatus,
+	resetWebAdkStatusForTests,
+} from "../web-adk-status";
 import { setWebAssetsModeForTests } from "../web-assets";
 import { createMemoryWebFs, setWebFsForTests } from "../web-fs";
+import {
+	clearLocalBridgeToken,
+	getLocalBridgeToken,
+	loadLocalBridgeConfig,
+} from "../local-bridge-client";
+import { resetLocalBridgeAutoPairForTests } from "../local-bridge-autopair";
+import { useAppStore } from "../../../stores/app";
 import { resetWebModelStatusForTests } from "../web-model-status";
 import { INITIAL_WEB_WORKSPACE_CONFIG } from "../web-workspace-commands";
 import { WEB_LLM_FALLBACK_F32 } from "../webllm-model";
@@ -39,7 +51,11 @@ describe("auto-install — Option 1 unauthenticated boot never auto-loads WebGPU
 		setWebAssetsModeForTests(null);
 		delete (window as unknown as { Capacitor?: unknown }).Capacitor;
 		resetWebModelStatusForTests();
+		resetWebAdkStatusForTests();
+		resetLocalBridgeAutoPairForTests();
+		useAppStore.setState({ activeApp: null, requestedSettingsTab: null });
 		localStorage.clear();
+		sessionStorage.clear();
 		vi.restoreAllMocks();
 	});
 
@@ -102,6 +118,7 @@ describe("auto-install — Option 1 unauthenticated boot never auto-loads WebGPU
 
 	it("fires zero network requests on airplane-mode/offline boot even with a pending bridge hash, then auto-pairs on online", async () => {
 		setWebAssetsModeForTests(true);
+		resetWebAdkStatusForTests();
 		const fs = createMemoryWebFs();
 		setWebFsForTests(fs);
 		await fs.writeBytes(
@@ -109,17 +126,41 @@ describe("auto-install — Option 1 unauthenticated boot never auto-loads WebGPU
 			JSON.stringify(INITIAL_WEB_WORKSPACE_CONFIG),
 		);
 		await fs.writeBytes(
-			"naia-adk/.naia-adk-bundle.json",
+			webAdkOpfsPath("naia-settings/.web-adk-source.json"),
 			JSON.stringify({ source: "bundle", commit: "outdated-offline-commit" }),
 		);
 		const fetchSpy = vi
 			.spyOn(globalThis, "fetch")
-			.mockResolvedValue(
-				new Response(
-					JSON.stringify({ token: "tok_test_123456", bridgeId: "brg_test" }),
-					{ status: 200, headers: { "Content-Type": "application/json" } },
-				),
-			);
+			.mockImplementation(async (input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.endsWith("/v1/pair/exchange")) {
+					return new Response(
+						JSON.stringify({
+							token: "tok_test_123456",
+							bridgeId: "brg_test",
+						}),
+						{
+							status: 200,
+							headers: { "Content-Type": "application/json" },
+						},
+					);
+				}
+				if (url.endsWith("/v1/adapters")) {
+					return new Response(
+						JSON.stringify({
+							adapters: [{ id: "agy", available: true }],
+						}),
+						{
+							status: 200,
+							headers: { "Content-Type": "application/json" },
+						},
+					);
+				}
+				return new Response(JSON.stringify({ ok: true }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			});
 		const onLineDescriptor = Object.getOwnPropertyDescriptor(
 			navigator,
 			"onLine",
@@ -161,11 +202,19 @@ describe("auto-install — Option 1 unauthenticated boot never auto-loads WebGPU
 				);
 			});
 			expect(fetchSpy).not.toHaveBeenCalled();
+			await vi.waitFor(() => {
+				expect(getWebAdkStatus().phase).toBe("ready");
+			});
+			expect(getWebAdkStatus().phase).toBe("ready");
 			expect(hasPendingLocalBridgeHashDiscovery()).toBe(true);
 			expect(startModelSpy).not.toHaveBeenCalled();
 
 			// Simulate connectivity returning: the deferred one-shot
 			// "online" listener must auto-pair the preserved discovery.
+			const openSettingsTabSpy = vi.spyOn(
+				useAppStore.getState(),
+				"openSettingsTab",
+			);
 			Object.defineProperty(navigator, "onLine", {
 				configurable: true,
 				value: true,
@@ -182,12 +231,29 @@ describe("auto-install — Option 1 unauthenticated boot never auto-loads WebGPU
 			await vi.waitFor(() => {
 				expect(hasPendingLocalBridgeHashDiscovery()).toBe(false);
 			});
+			// 1. Pairing succeeded and persisted/activated the bridge state.
+			await vi.waitFor(() => {
+				expect(getLocalBridgeToken()).toBe("tok_test_123456");
+			});
+			expect(loadLocalBridgeConfig().baseUrl).toBe("http://127.0.0.1:4177");
+			expect(loadLocalBridgeConfig().transportMode).toBe("http");
+			// 2. The paired boot opened the "brain" settings tab.
+			await vi.waitFor(() => {
+				expect(openSettingsTabSpy).toHaveBeenCalledWith("brain");
+			});
+			expect(useAppStore.getState().requestedSettingsTab).toBe("brain");
 		} finally {
 			if (onLineDescriptor)
 				Object.defineProperty(navigator, "onLine", onLineDescriptor);
 			else Reflect.deleteProperty(navigator, "onLine");
 			resetDeferredOnlineBridgeListenerForTests();
 			resetPendingLocalBridgeHashDiscoveryForTests();
+			resetLocalBridgeAutoPairForTests();
+			resetWebAdkStatusForTests();
+			clearLocalBridgeToken();
+			localStorage.clear();
+			sessionStorage.clear();
+			useAppStore.setState({ activeApp: null, requestedSettingsTab: null });
 			window.location.hash = "";
 			window.history.replaceState({}, "", "/");
 		}
