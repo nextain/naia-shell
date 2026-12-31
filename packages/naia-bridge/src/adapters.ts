@@ -150,6 +150,7 @@ export interface ExecutionManagerOptions {
 	spawnImpl?: typeof spawn;
 	mcpEntrypoint?: string | null;
 	mcpStateDir?: string;
+	mcpSkillDirs?: string[];
 	/**
 	 * Claude permission-prompt bridge (alpha-bridge-cli-approval-1211).
 	 * allowExec gates Write/Edit/Bash delegation; allowBrowser gates
@@ -203,6 +204,80 @@ export async function resolveNaiaMcpEntrypoint(options?: {
 		}
 	}
 	return null;
+}
+
+const BLOCKED_SKILL_PATH_SEGMENTS = new Set(["data-private", ".ssh", "keys"]);
+
+function hasBlockedSkillPathSegment(targetPath: string): boolean {
+	const normalized = targetPath.replaceAll("\\", "/");
+	const segments = normalized.split("/").filter(Boolean);
+	return segments.some((seg) => BLOCKED_SKILL_PATH_SEGMENTS.has(seg.toLowerCase()));
+}
+
+function isContainedInWorkspaceRoot(candReal: string, wsReal: string): boolean {
+	const prefix = wsReal.endsWith(path.sep) ? wsReal : `${wsReal}${path.sep}`;
+	return candReal === wsReal || candReal.startsWith(prefix);
+}
+
+/**
+ * Discovers containment-verified `<workspace>/.agents/skills` directories across
+ * `workspaceAllow` and validates any explicit `extraSkillDirs`, rejecting symlink
+ * escapes outside `workspaceAllow` and blocked path segments (`data-private`, `.ssh`, `keys`).
+ */
+export async function resolveWorkspaceSkillDirs(
+	workspaceAllow: string[],
+	extraSkillDirs?: string[],
+): Promise<string[]> {
+	const resolved: string[] = [];
+	const seen = new Set<string>();
+
+	for (const ws of workspaceAllow) {
+		if (typeof ws !== "string" || ws.trim().length === 0) continue;
+		let wsReal: string;
+		try {
+			wsReal = await fs.realpath(ws);
+		} catch {
+			continue;
+		}
+		const candidate = path.join(wsReal, ".agents", "skills");
+		try {
+			const lstat = await fs.lstat(candidate);
+			const stat = lstat.isSymbolicLink() ? await fs.stat(candidate) : lstat;
+			if (!stat.isDirectory()) continue;
+			const candReal = await fs.realpath(candidate);
+			if (!isContainedInWorkspaceRoot(candReal, wsReal)) continue;
+			if (hasBlockedSkillPathSegment(candidate) || hasBlockedSkillPathSegment(candReal)) {
+				continue;
+			}
+			if (!seen.has(candReal)) {
+				seen.add(candReal);
+				resolved.push(candReal);
+			}
+		} catch {
+			// missing or unreadable .agents/skills — skip
+		}
+	}
+
+	if (Array.isArray(extraSkillDirs)) {
+		for (const extra of extraSkillDirs) {
+			if (typeof extra !== "string" || extra.trim().length === 0) continue;
+			if (hasBlockedSkillPathSegment(extra)) continue;
+			try {
+				const candReal = await fs.realpath(extra);
+				const stat = await fs.stat(candReal);
+				if (!stat.isDirectory()) continue;
+				if (hasBlockedSkillPathSegment(candReal)) continue;
+				if (!seen.has(candReal)) {
+					seen.add(candReal);
+					resolved.push(candReal);
+				}
+			} catch {
+				// missing or unreadable extra skill dir — skip
+			}
+		}
+	}
+
+	return resolved;
 }
 
 const SESSION_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
@@ -1491,6 +1566,7 @@ export class ExecutionManager {
 	private readonly spawnImpl?: typeof spawn;
 	private readonly mcpEntrypoint?: string | null;
 	private readonly mcpStateDir?: string;
+	private readonly mcpSkillDirs: string[];
 	private readonly allowExec: boolean;
 	private readonly allowBrowser: boolean;
 	private readonly browserCdpUrl?: string;
@@ -1547,6 +1623,7 @@ export class ExecutionManager {
 		this.spawnImpl = options.spawnImpl;
 		this.mcpEntrypoint = options.mcpEntrypoint;
 		this.mcpStateDir = options.mcpStateDir;
+		this.mcpSkillDirs = options.mcpSkillDirs ?? [];
 		// Same precedence as isExecEnabled/isBrowserEnabled (explicit flag, else env).
 		this.allowExec =
 			typeof options.allowExec === "boolean"
@@ -1849,6 +1926,13 @@ export class ExecutionManager {
 				}
 				for (const ws of this.workspaceAllow) {
 					mcpServerArgs.push("--workspace-allow", ws);
+				}
+				const resolvedSkillDirs = await resolveWorkspaceSkillDirs(
+					this.workspaceAllow,
+					this.mcpSkillDirs,
+				);
+				for (const skillDir of resolvedSkillDirs) {
+					mcpServerArgs.push("--skills-dir", skillDir);
 				}
 				// Item 3: expose the visible-browser tool only with --allow-browser.
 				if (this.allowBrowser) {

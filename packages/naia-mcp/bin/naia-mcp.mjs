@@ -11,7 +11,7 @@ function formatHelpText() {
 		"Options:",
 		"  --state-dir <dir>            State directory path",
 		"  --workspace-allow <dir>      Allowed workspace directory (repeatable)",
-		"  --skill-dir <dir>            Workspace-trust skill directory (repeatable)",
+		"  --skill-dir, --skills-dir <dir>  Workspace-trust skill directory (repeatable)",
 		"  --official-skill-dir <dir>   Official-trust skill directory (repeatable)",
 		"  --external-skill-dir <dir>   External-trust skill directory (repeatable)",
 		"  --default-namespace <name>   Default memory namespace (default: personal)",
@@ -50,7 +50,8 @@ function parseArgs(argv) {
 				i += 1;
 				break;
 			case "--skill-dir":
-				if (next === undefined) throw new Error("--skill-dir requires a value");
+			case "--skills-dir":
+				if (next === undefined) throw new Error(`${arg} requires a value`);
 				opts.skillRoots.push({ dir: next, trustLevel: "workspace" });
 				i += 1;
 				break;

@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -327,5 +328,193 @@ describe("SkillRouter", () => {
 		expect(loaded.content).not.toContain("sk-test_fake_1234567890");
 		expect(Buffer.byteLength(loaded.content ?? "", "utf8")).toBeLessThanOrEqual(300);
 		expect(loaded.content).not.toContain("\uFFFD");
+	});
+
+	it("parses disable-model-invocation, enforces allowManualOnly & dual-gate with external (0 body bytes when blocked)", async () => {
+		const root = await makeTempDir();
+		const wsDir = path.join(root, "workspace");
+		const extDir = path.join(root, "external");
+		await fs.mkdir(path.join(wsDir, "manual-only"), { recursive: true });
+		await fs.mkdir(path.join(wsDir, "manual-snake"), { recursive: true });
+		await fs.mkdir(path.join(extDir, "ext-manual"), { recursive: true });
+
+		await fs.writeFile(
+			path.join(wsDir, "manual-only", "SKILL.md"),
+			[
+				"---",
+				"name: Manual Only",
+				"description: Requires explicit user invocation",
+				"disable-model-invocation: true",
+				"---",
+				"# Manual Only",
+				"DANGEROUS_MANUAL_BODY",
+			].join("\n"),
+			"utf8",
+		);
+		await fs.writeFile(
+			path.join(wsDir, "manual-snake", "SKILL.md"),
+			[
+				"---",
+				"name: Manual Snake",
+				"disable_model_invocation: TRUE",
+				"---",
+				"# Manual Snake",
+				"SNAKE_MANUAL_BODY",
+			].join("\n"),
+			"utf8",
+		);
+		const extFrontmatter = "---\nname: Ext Manual\ndisable-model-invocation: true\n---\n";
+		const extBody = "EXT_MANUAL_SECRET_BODY_NEVER_READ_WHEN_BLOCKED\n";
+		const extPath = path.join(extDir, "ext-manual", "SKILL.md");
+		await fs.writeFile(extPath, `${extFrontmatter}${extBody}`, "utf8");
+		const extReal = await fs.realpath(extPath);
+
+		const router = new SkillRouter({
+			skillRoots: [
+				{ dir: wsDir, trustLevel: "workspace" },
+				{ dir: extDir, trustLevel: "external" },
+			],
+		});
+
+		const index = await router.listIndex();
+		const wsManual = index.find((e) => e.id === "manual-only")!;
+		const wsSnake = index.find((e) => e.id === "manual-snake")!;
+		const extManual = index.find((e) => e.id === "ext-manual")!;
+
+		expect(wsManual.disableModelInvocation).toBe(true);
+		expect(wsManual.executionPolicy).toBe("manual_invocation_only");
+		expect(wsSnake.disableModelInvocation).toBe(true);
+		expect(wsSnake.executionPolicy).toBe("manual_invocation_only");
+		expect(extManual.disableModelInvocation).toBe(true);
+		expect(extManual.executionPolicy).toBe("manual_invocation_only");
+		expect(extManual.sha256).toBeNull();
+
+		// Workspace manual-only blocked without allowManualOnly
+		const blockedWs = await router.load({ id: "manual-only" });
+		expect(blockedWs.ok).toBe(false);
+		expect(blockedWs.blocked).toBe(true);
+		expect(blockedWs.reason).toBe("disable_model_invocation");
+		expect(blockedWs.content).toBeUndefined();
+		expect(JSON.stringify(blockedWs)).not.toContain("DANGEROUS_MANUAL_BODY");
+
+		// Workspace manual-only succeeds with allowManualOnly: true
+		const allowedWs = await router.load({ id: "manual-only", allowManualOnly: true });
+		expect(allowedWs.ok).toBe(true);
+		expect(allowedWs.blocked).toBe(false);
+		expect(allowedWs.content).toContain("DANGEROUS_MANUAL_BODY");
+
+		// Dual-gate: external + disable-model-invocation requires BOTH flags, and reads 0 body bytes when blocked
+		const readBytesByFile = new Map<string, number>();
+		const originalOpen = fs.open.bind(fs);
+		const openSpy = vi.spyOn(fs, "open").mockImplementation(async (filePath, flags, mode) => {
+			const handle = await originalOpen(filePath, flags, mode);
+			const key = String(filePath);
+			const origRead = handle.read.bind(handle);
+			handle.read = (async (
+				buffer: NodeJS.ArrayBufferView,
+				offset?: number,
+				length?: number,
+				position?: number | null,
+			) => {
+				const res = await origRead(buffer, offset, length, position);
+				if (res.bytesRead > 0) {
+					readBytesByFile.set(key, (readBytesByFile.get(key) ?? 0) + res.bytesRead);
+				}
+				return res;
+			}) as typeof handle.read;
+			return handle;
+		});
+
+		try {
+			// Only allowExternal: true -> still blocked by disable_model_invocation
+			const onlyExt = await router.load({ id: "ext-manual", allowExternal: true });
+			expect(onlyExt.ok).toBe(false);
+			expect(onlyExt.blocked).toBe(true);
+			expect(onlyExt.reason).toBe("disable_model_invocation");
+			expect(readBytesByFile.get(extReal)).toBe(Buffer.byteLength(extFrontmatter, "utf8"));
+
+			// Only allowManualOnly: true -> still blocked by external_skill_requires_approval
+			readBytesByFile.clear();
+			const onlyManual = await router.load({ id: "ext-manual", allowManualOnly: true });
+			expect(onlyManual.ok).toBe(false);
+			expect(onlyManual.blocked).toBe(true);
+			expect(onlyManual.reason).toBe("external_skill_requires_approval");
+			expect(readBytesByFile.get(extReal)).toBe(Buffer.byteLength(extFrontmatter, "utf8"));
+		} finally {
+			openSpy.mockRestore();
+		}
+
+		// Both flags true -> succeeds
+		const bothApproved = await router.load({
+			id: "ext-manual",
+			allowExternal: true,
+			allowManualOnly: true,
+		});
+		expect(bothApproved.ok).toBe(true);
+		expect(bothApproved.blocked).toBe(false);
+		expect(bothApproved.content).toContain("EXT_MANUAL_SECRET_BODY_NEVER_READ_WHEN_BLOCKED");
+	});
+
+	it("computes sha256 for official/workspace skills, keeps external sha256 null, and verifies expectedSha256", async () => {
+		const root = await makeTempDir();
+		const officialDir = path.join(root, "official");
+		const workspaceDir = path.join(root, "workspace");
+		const externalDir = path.join(root, "external");
+		await fs.mkdir(path.join(officialDir, "off-skill"), { recursive: true });
+		await fs.mkdir(path.join(workspaceDir, "ws-skill"), { recursive: true });
+		await fs.mkdir(path.join(externalDir, "ext-skill"), { recursive: true });
+
+		const offContent = "---\nname: Off Skill\n---\n# Official\nTrusted body.\n";
+		const wsContent = "---\nname: WS Skill\n---\n# Workspace\nWorkspace body.\n";
+		const extContent = "---\nname: Ext Skill\n---\n# External\nExternal body.\n";
+
+		const offPath = path.join(officialDir, "off-skill", "SKILL.md");
+		const wsPath = path.join(workspaceDir, "ws-skill", "SKILL.md");
+		const extPath = path.join(externalDir, "ext-skill", "SKILL.md");
+		await fs.writeFile(offPath, offContent, "utf8");
+		await fs.writeFile(wsPath, wsContent, "utf8");
+		await fs.writeFile(extPath, extContent, "utf8");
+
+		const offSha = crypto.createHash("sha256").update(offContent, "utf8").digest("hex");
+		const wsSha = crypto.createHash("sha256").update(wsContent, "utf8").digest("hex");
+
+		const router = new SkillRouter({
+			skillRoots: [
+				{ dir: officialDir, trustLevel: "official" },
+				{ dir: workspaceDir, trustLevel: "workspace" },
+				{ dir: externalDir, trustLevel: "external" },
+			],
+		});
+
+		const index = await router.listIndex();
+		const offEntry = index.find((e) => e.id === "off-skill")!;
+		const wsEntry = index.find((e) => e.id === "ws-skill")!;
+		const extEntry = index.find((e) => e.id === "ext-skill")!;
+
+		expect(offEntry.sha256).toBe(offSha);
+		expect(offEntry.executionPolicy).toBe("auto_allowed");
+		expect(wsEntry.sha256).toBe(wsSha);
+		expect(wsEntry.executionPolicy).toBe("auto_allowed");
+		expect(extEntry.sha256).toBeNull();
+		expect(extEntry.executionPolicy).toBe("external_approval_required");
+
+		// Matching expectedSha256 (even uppercase) succeeds
+		const verified = await router.load({
+			id: "ws-skill",
+			expectedSha256: wsSha.toUpperCase(),
+		});
+		expect(verified.ok).toBe(true);
+		expect(verified.content).toContain("Workspace body.");
+
+		// Invalid expectedSha256 format throws
+		await expect(
+			router.load({ id: "ws-skill", expectedSha256: "not-a-valid-sha256" }),
+		).rejects.toThrow(/Invalid expectedSha256/i);
+
+		// Tamper mismatch throws integrity error
+		await fs.writeFile(wsPath, `${wsContent}TAMPERED\n`, "utf8");
+		await expect(
+			router.load({ id: "ws-skill", expectedSha256: wsSha }),
+		).rejects.toThrow('Skill integrity mismatch for "ws-skill"');
 	});
 });

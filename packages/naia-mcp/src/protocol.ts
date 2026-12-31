@@ -151,9 +151,20 @@ const TOOL_DEFINITIONS = [
 			properties: {
 				query: { type: "string" },
 				topK: { type: "number" },
+				top_k: { type: "number" },
 				trustLevels: {
 					type: "array",
-					items: { type: "string", enum: ["official", "workspace", "external"] },
+					items: {
+						type: "string",
+						enum: ["official", "workspace", "external", "internal-signed", "external-untrusted"],
+					},
+				},
+				trust_levels: {
+					type: "array",
+					items: {
+						type: "string",
+						enum: ["official", "workspace", "external", "internal-signed", "external-untrusted"],
+					},
 				},
 			},
 			required: ["query"],
@@ -162,14 +173,19 @@ const TOOL_DEFINITIONS = [
 	{
 		name: "skill_load",
 		description:
-			"Load a discovered skill body by id (external skills are blocked fail-closed unless allowExternal is true)",
+			"Load a discovered skill body by id (external and manual-only skills are blocked fail-closed unless explicitly approved)",
 		inputSchema: {
 			type: "object",
 			properties: {
 				id: { type: "string" },
+				skill_id: { type: "string" },
 				allowExternal: { type: "boolean" },
+				allow_external: { type: "boolean" },
+				allowManualOnly: { type: "boolean" },
+				allow_manual_only: { type: "boolean" },
+				expectedSha256: { type: "string" },
+				expected_sha256: { type: "string" },
 			},
-			required: ["id"],
 		},
 	},
 	{
@@ -593,20 +609,51 @@ export class McpProtocolServer {
 				}
 				case "skill_search": {
 					const query = typeof args.query === "string" ? args.query : "";
-					const topK = typeof args.topK === "number" ? args.topK : undefined;
-					const trustLevels = Array.isArray(args.trustLevels)
-						? args.trustLevels.filter(
-								(t): t is SkillTrustLevel =>
-									t === "official" || t === "workspace" || t === "external",
-							)
+					const topK =
+						typeof args.topK === "number"
+							? args.topK
+							: typeof args.top_k === "number"
+								? args.top_k
+								: undefined;
+					const rawTrustLevels = Array.isArray(args.trustLevels)
+						? args.trustLevels
+						: Array.isArray(args.trust_levels)
+							? args.trust_levels
+							: undefined;
+					const trustLevels = rawTrustLevels
+						? rawTrustLevels
+								.map((t): SkillTrustLevel | null => {
+									if (t === "official") return "official";
+									if (t === "workspace" || t === "internal-signed") return "workspace";
+									if (t === "external" || t === "external-untrusted") return "external";
+									return null;
+								})
+								.filter((t): t is SkillTrustLevel => t !== null)
 						: undefined;
 					const res = await this.skillRouter.search({ query, topK, trustLevels });
 					return toolSuccess(res);
 				}
 				case "skill_load": {
-					const id = typeof args.id === "string" ? args.id : "";
-					const allowExternal = args.allowExternal === true;
-					const res = await this.skillRouter.load({ id, allowExternal });
+					const id =
+						typeof args.id === "string" && args.id.trim().length > 0
+							? args.id
+							: typeof args.skill_id === "string"
+								? args.skill_id
+								: "";
+					const allowExternal = args.allowExternal === true || args.allow_external === true;
+					const allowManualOnly = args.allowManualOnly === true || args.allow_manual_only === true;
+					const expectedSha256 =
+						typeof args.expectedSha256 === "string"
+							? args.expectedSha256
+							: typeof args.expected_sha256 === "string"
+								? args.expected_sha256
+								: undefined;
+					const res = await this.skillRouter.load({
+						id,
+						allowExternal,
+						allowManualOnly,
+						expectedSha256,
+					});
 					return toolSuccess(res);
 				}
 				case "skill_ax_work_list": {
@@ -673,6 +720,16 @@ export class McpProtocolServer {
 			mimeType: "application/json",
 		});
 
+		const skills = await this.skillRouter.listIndex();
+		for (const skill of skills.slice(0, 50)) {
+			resources.push({
+				uri: `naia://skills/${encodeURIComponent(skill.id)}`,
+				name: skill.name,
+				description: skill.description || `Skill (${skill.trustLevel}, ${skill.executionPolicy})`,
+				mimeType: skill.executionPolicy === "auto_allowed" ? "text/markdown" : "application/json",
+			});
+		}
+
 		const docs = await this.deps.kbStore.listAllowedDocuments(50);
 		for (const doc of docs) {
 			const encodedRelPath = doc.relPath
@@ -716,6 +773,45 @@ export class McpProtocolServer {
 					uri,
 					mimeType: "application/json",
 					text: JSON.stringify({ version: 1, entries }),
+				},
+			];
+		}
+
+		if (uri.startsWith("naia://skills/")) {
+			const rawId = uri.slice("naia://skills/".length);
+			let decodedId: string;
+			try {
+				decodedId = decodeURIComponent(rawId);
+			} catch {
+				throw new Error(`Malformed percent-encoding in skill URI: ${uri}`);
+			}
+			const id = decodedId.trim();
+			if (!id || id.includes("/")) {
+				throw new Error(`Invalid skill resource URI: ${uri}`);
+			}
+			const res = await this.skillRouter.load({
+				id,
+				allowExternal: false,
+				allowManualOnly: false,
+			});
+			if (res.blocked || !res.ok) {
+				return [
+					{
+						uri,
+						mimeType: "application/json",
+						text: JSON.stringify({
+							blocked: true,
+							reason: res.reason,
+							entry: res.entry,
+						}),
+					},
+				];
+			}
+			return [
+				{
+					uri,
+					mimeType: "text/markdown",
+					text: res.content ?? "",
 				},
 			];
 		}

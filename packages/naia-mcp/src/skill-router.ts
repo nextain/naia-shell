@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { maskSecrets } from "./memory-store.js";
@@ -8,8 +9,16 @@ const DEFAULT_MAX_DEPTH = 6;
 const DEFAULT_MAX_SKILLS = 512;
 const DEFAULT_MAX_BODY_BYTES = 64 * 1024;
 const MAX_SCAN_HEAD_BYTES = 16 * 1024;
+const MAX_SCAN_HASH_BYTES = 1 * 1024 * 1024;
+const MAX_LOAD_HASH_BYTES = 10 * 1024 * 1024;
+const HASH_CHUNK_BYTES = 64 * 1024;
 
 export type SkillTrustLevel = "official" | "workspace" | "external";
+
+export type SkillExecutionPolicy =
+	| "auto_allowed"
+	| "manual_invocation_only"
+	| "external_approval_required";
 
 export interface SkillRootConfig {
 	dir: string;
@@ -24,6 +33,9 @@ export interface SkillIndexEntry {
 	triggers: string[];
 	tags: string[];
 	trustLevel: SkillTrustLevel;
+	disableModelInvocation: boolean;
+	executionPolicy: SkillExecutionPolicy;
+	sha256: string | null;
 	relPath: string;
 	bodyBytes: number;
 }
@@ -50,12 +62,14 @@ export interface SkillSearchResponse {
 export interface SkillLoadInput {
 	id: string;
 	allowExternal?: boolean;
+	allowManualOnly?: boolean;
+	expectedSha256?: string;
 }
 
 export interface SkillLoadResult {
 	ok: boolean;
 	blocked: boolean;
-	reason?: "external_skill_requires_approval";
+	reason?: "external_skill_requires_approval" | "disable_model_invocation";
 	entry: SkillIndexEntry;
 	content?: string;
 	truncated?: boolean;
@@ -136,6 +150,7 @@ interface ParsedSkillMetadata {
 	description: string;
 	triggers: string[];
 	tags: string[];
+	disableModelInvocation: boolean;
 }
 
 function parseSkillMetadata(
@@ -148,6 +163,7 @@ function parseSkillMetadata(
 	let fmDescription = "";
 	const fmTriggers: string[] = [];
 	const fmTags: string[] = [];
+	let disableModelInvocation = false;
 
 	const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(rawText);
 	if (fmMatch) {
@@ -183,6 +199,9 @@ function parseSkillMetadata(
 			} else if (key === "description") {
 				fmDescription = stripQuotes(val);
 				activeListKey = null;
+			} else if (key === "disable-model-invocation" || key === "disable_model_invocation") {
+				disableModelInvocation = stripQuotes(val).toLowerCase() === "true";
+				activeListKey = null;
 			} else if (key === "triggers" || key === "tags") {
 				if (val.length > 0) {
 					const items = parseInlineList(val);
@@ -206,7 +225,7 @@ function parseSkillMetadata(
 	if (trustLevel === "external") {
 		const name = maskSecrets(fmName || fallbackDirName || "skill");
 		const description = maskSecrets(fmDescription.trim());
-		return { name, description, triggers, tags };
+		return { name, description, triggers, tags, disableModelInvocation };
 	}
 
 	const bodyLines = body.split(/\r?\n/);
@@ -236,7 +255,7 @@ function parseSkillMetadata(
 	const rawDesc = fmDescription || paragraphLines.join(" ").slice(0, 240);
 	const description = maskSecrets(rawDesc.trim());
 
-	return { name, description, triggers, tags };
+	return { name, description, triggers, tags, disableModelInvocation };
 }
 
 function toSkillSlug(candidate: string): string {
@@ -308,6 +327,28 @@ function trimIncompleteTrailingUtf8(buf: Buffer): Buffer {
 
 	const actualLen = buf.length - i;
 	return actualLen < expectedLen ? buf.subarray(0, i) : buf;
+}
+
+async function computeFileSha256(filePath: string, maxBytes: number): Promise<string | null> {
+	const fh = await fs.open(filePath, "r");
+	try {
+		const hash = crypto.createHash("sha256");
+		const chunk = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
+		let total = 0;
+		for (;;) {
+			const remaining = maxBytes - total + 1;
+			if (remaining <= 0) return null;
+			const toRead = Math.min(chunk.length, remaining);
+			const { bytesRead } = await fh.read(chunk, 0, toRead, total);
+			if (bytesRead === 0) break;
+			total += bytesRead;
+			if (total > maxBytes) return null;
+			hash.update(chunk.subarray(0, bytesRead));
+		}
+		return hash.digest("hex");
+	} finally {
+		await fh.close();
+	}
 }
 
 async function readUpToBytes(filePath: string, maxBytes: number): Promise<{ buf: Buffer; exceeded: boolean }> {
@@ -524,12 +565,16 @@ export class SkillRouter {
 					seenFiles.add(fileReal);
 
 					let headText: string;
+					let sha256: string | null = null;
 					try {
 						if (rootCfg.trustLevel === "external") {
 							headText = await readFrontmatterHeaderOnly(fileReal);
 						} else {
 							const { buf } = await readUpToBytes(fileReal, MAX_SCAN_HEAD_BYTES);
 							headText = buf.toString("utf8");
+							if (fileStat.size <= MAX_SCAN_HASH_BYTES) {
+								sha256 = await computeFileSha256(fileReal, MAX_SCAN_HASH_BYTES);
+							}
 						}
 					} catch {
 						continue;
@@ -544,6 +589,11 @@ export class SkillRouter {
 					);
 					const id = allocateUniqueId(baseSlug, usedIds);
 					const relPath = path.relative(rootReal, fileReal).replaceAll("\\", "/");
+					const executionPolicy: SkillExecutionPolicy = parsed.disableModelInvocation
+						? "manual_invocation_only"
+						: rootCfg.trustLevel === "external"
+							? "external_approval_required"
+							: "auto_allowed";
 
 					records.push({
 						entry: {
@@ -554,6 +604,9 @@ export class SkillRouter {
 							triggers: parsed.triggers,
 							tags: parsed.tags,
 							trustLevel: rootCfg.trustLevel,
+							disableModelInvocation: parsed.disableModelInvocation,
+							executionPolicy,
+							sha256,
 							relPath,
 							bodyBytes: fileStat.size,
 						},
@@ -679,7 +732,16 @@ export class SkillRouter {
 			throw new Error(`Skill not found: ${id}`);
 		}
 
-		// Fail-closed external trust boundary: never read body unless explicitly approved
+		// Dual fail-closed gates: never read body bytes unless all required approvals are granted
+		if (record.entry.disableModelInvocation && input.allowManualOnly !== true) {
+			return {
+				ok: false,
+				blocked: true,
+				reason: "disable_model_invocation",
+				entry: record.entry,
+			};
+		}
+
 		if (record.entry.trustLevel === "external" && input.allowExternal !== true) {
 			return {
 				ok: false,
@@ -692,6 +754,17 @@ export class SkillRouter {
 		const verifiedReal = await fs.realpath(record.fileReal);
 		if (hasBlockedSegment(verifiedReal) || !isWithinRoot(verifiedReal, record.rootReal)) {
 			throw new Error(`Skill path escapes allowed root: ${id}`);
+		}
+
+		if (input.expectedSha256 !== undefined) {
+			const expected = typeof input.expectedSha256 === "string" ? input.expectedSha256.trim() : "";
+			if (!/^[0-9a-f]{64}$/i.test(expected)) {
+				throw new Error("Invalid expectedSha256 format: must be a 64-character hex SHA-256 digest");
+			}
+			const actual = await computeFileSha256(verifiedReal, MAX_LOAD_HASH_BYTES);
+			if (!actual || actual !== expected.toLowerCase()) {
+				throw new Error(`Skill integrity mismatch for "${id}"`);
+			}
 		}
 
 		const { buf, exceeded } = await readUpToBytes(verifiedReal, this.maxBodyBytes);

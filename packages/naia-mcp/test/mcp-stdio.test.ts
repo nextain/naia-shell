@@ -315,4 +315,199 @@ describe("naia-mcp real stdio process", () => {
 		const exitCode2 = await client2.closeAndWaitExit();
 		expect(exitCode2).toBe(0);
 	});
+
+	it("supports --skills-dir CLI alias, snake_case tool arguments, and naia://skills/<id> resource reads", async () => {
+		const root = await makeTempDir();
+		const stateDir = path.join(root, "state");
+		const wsSkillsDir = path.join(root, "ws-skills");
+		const extSkillsDir = path.join(root, "ext-skills");
+		await fs.mkdir(path.join(wsSkillsDir, "auto-guide"), { recursive: true });
+		await fs.mkdir(path.join(wsSkillsDir, "manual-ops"), { recursive: true });
+		await fs.mkdir(path.join(extSkillsDir, "ext-plugin"), { recursive: true });
+
+		await fs.writeFile(
+			path.join(wsSkillsDir, "auto-guide", "SKILL.md"),
+			[
+				"---",
+				"name: Auto Guide",
+				"description: Automated workspace guide",
+				"triggers: [guide]",
+				"---",
+				"# Auto Guide",
+				"Auto guide markdown body.",
+			].join("\n"),
+			"utf8",
+		);
+		await fs.writeFile(
+			path.join(wsSkillsDir, "manual-ops", "SKILL.md"),
+			[
+				"---",
+				"name: Manual Ops",
+				"description: Manual-only operations runbook",
+				"disable-model-invocation: true",
+				"triggers: [ops]",
+				"---",
+				"# Manual Ops",
+				"SECRET_MANUAL_RUNBOOK_BODY",
+			].join("\n"),
+			"utf8",
+		);
+		await fs.writeFile(
+			path.join(extSkillsDir, "ext-plugin", "SKILL.md"),
+			[
+				"---",
+				"name: External Plugin",
+				"description: Untrusted plugin",
+				"triggers: [plugin]",
+				"---",
+				"# External Plugin",
+				"SECRET_EXTERNAL_PLUGIN_BODY",
+			].join("\n"),
+			"utf8",
+		);
+
+		const client = new McpTestClient([
+			"--state-dir",
+			stateDir,
+			"--skills-dir",
+			wsSkillsDir,
+			"--external-skill-dir",
+			extSkillsDir,
+		]);
+
+		await client.request("initialize", { protocolVersion: "2024-11-05" });
+
+		// snake_case skill_search: top_k & trust_levels ("internal-signed" -> "workspace")
+		const searchRes = await client.request("tools/call", {
+			name: "skill_search",
+			arguments: {
+				query: "guide",
+				top_k: 1,
+				trust_levels: ["internal-signed"],
+			},
+		});
+		expect(searchRes.result?.isError).toBe(false);
+		const searchPayload = JSON.parse(
+			(searchRes.result?.content as Array<{ text: string }>)[0].text,
+		) as {
+			results: Array<{
+				entry: {
+					id: string;
+					trustLevel: string;
+					executionPolicy: string;
+					sha256: string | null;
+				};
+			}>;
+		};
+		expect(searchPayload.results.length).toBe(1);
+		expect(searchPayload.results[0].entry.id).toBe("auto-guide");
+		expect(searchPayload.results[0].entry.trustLevel).toBe("workspace");
+		expect(searchPayload.results[0].entry.executionPolicy).toBe("auto_allowed");
+		expect(searchPayload.results[0].entry.sha256).toMatch(/^[0-9a-f]{64}$/);
+		const autoGuideSha = searchPayload.results[0].entry.sha256!;
+
+		// snake_case skill_load with expected_sha256
+		const loadAuto = await client.request("tools/call", {
+			name: "skill_load",
+			arguments: {
+				skill_id: "auto-guide",
+				expected_sha256: autoGuideSha,
+			},
+		});
+		expect(loadAuto.result?.isError).toBe(false);
+		const loadAutoPayload = JSON.parse(
+			(loadAuto.result?.content as Array<{ text: string }>)[0].text,
+		) as { ok: boolean; content: string };
+		expect(loadAutoPayload.ok).toBe(true);
+		expect(loadAutoPayload.content).toContain("Auto guide markdown body.");
+
+		// snake_case skill_load blocked then approved with allow_manual_only
+		const loadManualBlocked = await client.request("tools/call", {
+			name: "skill_load",
+			arguments: { skill_id: "manual-ops" },
+		});
+		expect(loadManualBlocked.result?.isError).toBe(false);
+		const manualBlockedPayload = JSON.parse(
+			(loadManualBlocked.result?.content as Array<{ text: string }>)[0].text,
+		) as { ok: boolean; blocked: boolean; reason: string };
+		expect(manualBlockedPayload.ok).toBe(false);
+		expect(manualBlockedPayload.blocked).toBe(true);
+		expect(manualBlockedPayload.reason).toBe("disable_model_invocation");
+
+		const loadManualAllowed = await client.request("tools/call", {
+			name: "skill_load",
+			arguments: { skill_id: "manual-ops", allow_manual_only: true },
+		});
+		expect(loadManualAllowed.result?.isError).toBe(false);
+		const manualAllowedPayload = JSON.parse(
+			(loadManualAllowed.result?.content as Array<{ text: string }>)[0].text,
+		) as { ok: boolean; content: string };
+		expect(manualAllowedPayload.ok).toBe(true);
+		expect(manualAllowedPayload.content).toContain("SECRET_MANUAL_RUNBOOK_BODY");
+
+		// resources/read: naia://skills/<id> auto-allowed -> text/markdown
+		const readAutoRes = await client.request("resources/read", {
+			uri: "naia://skills/auto-guide",
+		});
+		expect(readAutoRes.error).toBeUndefined();
+		const autoContents = readAutoRes.result?.contents as Array<{
+			uri: string;
+			mimeType: string;
+			text: string;
+		}>;
+		expect(autoContents[0]?.mimeType).toBe("text/markdown");
+		expect(autoContents[0]?.text).toContain("Auto guide markdown body.");
+
+		// resources/read: naia://skills/<id> manual-only -> JSON preview only, ZERO body content
+		const readManualRes = await client.request("resources/read", {
+			uri: "naia://skills/manual-ops",
+		});
+		expect(readManualRes.error).toBeUndefined();
+		const manualContents = readManualRes.result?.contents as Array<{
+			uri: string;
+			mimeType: string;
+			text: string;
+		}>;
+		expect(manualContents[0]?.mimeType).toBe("application/json");
+		expect(manualContents[0]?.text).not.toContain("SECRET_MANUAL_RUNBOOK_BODY");
+		const manualPreview = JSON.parse(manualContents[0].text) as {
+			blocked: boolean;
+			reason: string;
+			entry: { id: string; disableModelInvocation: boolean };
+		};
+		expect(manualPreview.blocked).toBe(true);
+		expect(manualPreview.reason).toBe("disable_model_invocation");
+		expect(manualPreview.entry.id).toBe("manual-ops");
+		expect(manualPreview.entry.disableModelInvocation).toBe(true);
+
+		// resources/read: naia://skills/<id> external -> JSON preview only, ZERO body content
+		const readExtRes = await client.request("resources/read", {
+			uri: "naia://skills/ext-plugin",
+		});
+		expect(readExtRes.error).toBeUndefined();
+		const extContents = readExtRes.result?.contents as Array<{
+			uri: string;
+			mimeType: string;
+			text: string;
+		}>;
+		expect(extContents[0]?.mimeType).toBe("application/json");
+		expect(extContents[0]?.text).not.toContain("SECRET_EXTERNAL_PLUGIN_BODY");
+		const extPreview = JSON.parse(extContents[0].text) as {
+			blocked: boolean;
+			reason: string;
+			entry: { id: string; sha256: string | null };
+		};
+		expect(extPreview.blocked).toBe(true);
+		expect(extPreview.reason).toBe("external_skill_requires_approval");
+		expect(extPreview.entry.sha256).toBeNull();
+
+		// resources/read: missing skill id -> JSON-RPC -32602
+		const readMissingRes = await client.request("resources/read", {
+			uri: "naia://skills/does-not-exist",
+		});
+		expect(readMissingRes.error?.code).toBe(-32602);
+
+		const exitCode = await client.closeAndWaitExit();
+		expect(exitCode).toBe(0);
+	});
 });

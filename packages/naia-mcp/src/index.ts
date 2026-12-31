@@ -51,6 +51,7 @@ export {
 	type McpServerDeps,
 } from "./protocol.js";
 export {
+	type SkillExecutionPolicy,
 	type SkillIndexEntry,
 	type SkillLoadInput,
 	type SkillLoadResult,
