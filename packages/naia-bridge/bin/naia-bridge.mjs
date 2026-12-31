@@ -39,7 +39,7 @@ export function formatHelpText() {
 	return [
 		"Usage: naia-bridge [start|stop|restart|status|logs|setup|service|open] [options]",
 		"  tool <list|invoke>                   Discover or invoke Shell tools for the active turn",
-		"  open [--print-url] [--dev] [--state-dir <dir>] Open the local dashboard",
+		"  open [--app] [--print-url] [--dev] [--state-dir <dir>] Open the local dashboard",
 		"  setup                                Run interactive setup",
 		"  service <install|uninstall|enable|disable|start|stop|status> Manage OS service",
 		"  --print / --enable / --start / --purge Service action options",
@@ -78,6 +78,8 @@ export function formatHelpText() {
 		"                                       (--app-url / --state-dir still win when given)",
 		"  --open                               Open the Connect URL in the browser",
 		"  --no-open                            Never open the browser automatically",
+		"  --app                                Launch browser in Chrome/Edge --app window mode (env: NAIA_BRIDGE_OPEN_APP=1)",
+		"  --no-app                             Disable --app window mode (use default browser tab)",
 		"  --relay-url <url>                    Outbound relay WebSocket URL (default: wss://api.naia.land; --dev: wss://api-dev.naia.land)",
 		"  --no-relay                           Disable default outbound WSS relay (listener settings unchanged; env: NAIA_BRIDGE_NO_RELAY=1)",
 		"  --account-token <token>              Naia account Bearer token for automatic Account Master registration",
@@ -104,6 +106,7 @@ export function parseArgs(argv, env = process.env) {
 		env?.NAIA_BRIDGE_NO_RELAY === "1" ||
 		env?.NAIA_BRIDGE_NO_RELAY === "true";
 	const envAllowedHosts = parseAllowedHostsEnv(env?.NAIA_BRIDGE_ALLOWED_HOSTS);
+	const envOpenApp = env?.NAIA_BRIDGE_OPEN_APP === "1";
 	const opts = {
 		subcommand: ["start", "setup", "stop", "status", "restart", "logs", "service", "open"].includes(argv[0]) ? argv[0] : "",
 		explicitInteractive: false, explicitNoInteractive: false, configPath: "",
@@ -129,6 +132,7 @@ export function parseArgs(argv, env = process.env) {
 		appUrl: PROD_APP_URL,
 		dev: false,
 		open: undefined,
+		appMode: envOpenApp,
 		relayEnabled: !envNoRelay,
 		relayUrl: "",
 		accountToken: env?.NAIA_BRIDGE_ACCOUNT_TOKEN || "",
@@ -308,6 +312,12 @@ export function parseArgs(argv, env = process.env) {
 			case "--no-open":
 				opts.open = false;
 				break;
+			case "--app":
+				opts.appMode = true;
+				break;
+			case "--no-app":
+				opts.appMode = false;
+				break;
 			case "--relay-url":
 				if (next !== undefined) {
 					if (!envNoRelay) {
@@ -456,7 +466,7 @@ async function main() {
 		if (!res.ok) { if (!opts.json) console.error(res.error); process.exitCode = 1; } return;
 	}
 	const managed = isManagedBackgroundMode(opts, process.env);
-	if (opts.subcommand === "open") { await openDashboard(opts.stateDir, { printUrl: opts.printUrl }); return; }
+	if (opts.subcommand === "open") { await openDashboard(opts.stateDir, { printUrl: opts.printUrl, appMode: opts.appMode }); return; }
 	if (opts.subcommand === "status") { const s = await status(opts.stateDir); console.log(opts.json ? JSON.stringify(publicStatus(s)) : JSON.stringify(publicStatus(s), null, 2)); process.exitCode = s.running ? 0 : 3; return; }
 	if (opts.subcommand === "logs") { await logs(opts.stateDir, opts.lines, opts.follow); return; }
 	if (opts.subcommand === "stop" || opts.subcommand === "restart") { await stop(opts.stateDir, opts.force, opts.timeoutMs); if (opts.subcommand === "stop") return; }
@@ -665,7 +675,7 @@ async function main() {
 			!process.env.CI));
 	if (shouldAutoOpen) {
 		try {
-			openUrlInBrowser(connectUrl);
+			openUrlInBrowser(connectUrl, { appMode: opts.appMode });
 		} catch {
 			// Best-effort: never crash the daemon when no browser is available.
 		}

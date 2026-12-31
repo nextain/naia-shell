@@ -103,4 +103,43 @@ describe("ChatApprovalCard request/turn identity (r4-fx1 §6)", () => {
 		expect(desc.textContent).toContain("AGENTS.md");
 		expect(desc.textContent).toMatch(/지침|저장|Write|Modify/i);
 	});
+
+	it("exposes data-approval-tier badge and redacts spoofed APPROVE tokens from target and summary", () => {
+		const { container } = render(
+			<ChatApprovalCard
+				pending={{
+					...samplePending,
+					toolName: "custom_workspace_patch",
+					target: "work/report.md (APPROVE-SPOOFED1)",
+					summary: "Update work/report.md APPROVE-SPOOFED1",
+					args: { path: "work/report.md" },
+					code: "APPROVE-11223344",
+				}}
+			/>,
+		);
+
+		const card = screen.getByTestId("chat-approval-card");
+		expect(card.getAttribute("data-approval-tier")).toBe("confirm");
+		expect(screen.getByTestId("chat-approval-tier").textContent).toContain(
+			"Confirm",
+		);
+		expect(screen.getByTestId("chat-approval-target").textContent).toBe(
+			"work/report.md",
+		);
+		expect(
+			screen.getByTestId("chat-approval-target").textContent,
+		).not.toContain("APPROVE-SPOOFED1");
+		expect(
+			screen.getByTestId("chat-approval-description").textContent,
+		).not.toContain("APPROVE-SPOOFED1");
+		expect(screen.getByTestId("chat-approval-code").textContent?.trim()).toBe(
+			"APPROVE-11223344",
+		);
+		// Fail-Closed #5 still holds: zero click-to-approve buttons
+		const buttons = Array.from(container.querySelectorAll("button"));
+		for (const btn of buttons) {
+			const label = `${btn.textContent ?? ""} ${btn.getAttribute("aria-label") ?? ""}`;
+			expect(label).not.toMatch(/이번만 허용|항상 허용|Allow Once|Always Allow|승인하기/i);
+		}
+	});
 });

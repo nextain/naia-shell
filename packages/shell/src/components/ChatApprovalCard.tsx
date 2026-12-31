@@ -1,4 +1,9 @@
 import { useState } from "react";
+import {
+	classifyShellApprovalTier,
+	getShellApprovalTierLabel,
+	redactApprovalCodeTokens,
+} from "../lib/web-runtime/approval-tier-policy";
 import type { PendingChatApproval } from "../lib/web-runtime/chat-code-approval";
 
 interface Props {
@@ -20,7 +25,9 @@ function formatExpiresAt(ms: number): string {
 }
 
 function describeApprovalAction(pending: PendingChatApproval): string {
-	const target = pending.target?.trim() || pending.toolName;
+	const target =
+		redactApprovalCodeTokens(pending.target?.trim() || "") || pending.toolName;
+	const safeSummary = redactApprovalCodeTokens(pending.summary?.trim() || "");
 	const leaf = target.split("/").pop()?.toLowerCase() ?? "";
 	switch (pending.toolName) {
 		case "skill_ax_doc_write":
@@ -37,8 +44,8 @@ function describeApprovalAction(pending: PendingChatApproval): string {
 		case "execute_command":
 			return `명령 실행 (Run command): ${target}`;
 		default:
-			if (pending.summary?.trim() && pending.summary.trim() !== pending.toolName) {
-				return `작업 실행 요청 (Action request): ${pending.summary.trim()}`;
+			if (safeSummary && safeSummary !== pending.toolName) {
+				return `작업 실행 요청 (Action request): ${safeSummary}`;
 			}
 			return `도구 실행 요청 (Tool execution: ${pending.toolName}): ${target}`;
 	}
@@ -52,6 +59,15 @@ function describeApprovalAction(pending: PendingChatApproval): string {
 export function ChatApprovalCard({ pending, onAllowSession }: Props) {
 	const [copied, setCopied] = useState(false);
 	const actionDescription = describeApprovalAction(pending);
+	const safeTarget = redactApprovalCodeTokens(pending.target);
+	const tier = classifyShellApprovalTier({
+		toolName: pending.toolName,
+		target: pending.target,
+		sessionId: pending.sessionId,
+		args: pending.args,
+		description: pending.summary,
+	});
+	const tierLabel = getShellApprovalTierLabel(tier);
 
 	const handleCopyCode = () => {
 		if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
@@ -72,11 +88,18 @@ export function ChatApprovalCard({ pending, onAllowSession }: Props) {
 		<div
 			className="chat-message system chat-approval-card"
 			data-testid="chat-approval-card"
+			data-approval-tier={tier}
 			role="status"
 			aria-live="polite"
 		>
 			<div className="chat-approval-card__header">
 				<strong>실행 승인 코드 입력 필요</strong>
+				<span
+					className="chat-approval-card__tier"
+					data-testid="chat-approval-tier"
+				>
+					{tierLabel.badge}
+				</span>
 				<span className="chat-approval-card__expiry">
 					만료: {formatExpiresAt(pending.expiresAt)}
 				</span>
@@ -104,7 +127,7 @@ export function ChatApprovalCard({ pending, onAllowSession }: Props) {
 				</div>
 				<div>
 					<dt>대상</dt>
-					<dd data-testid="chat-approval-target">{pending.target}</dd>
+					<dd data-testid="chat-approval-target">{safeTarget}</dd>
 				</div>
 				<div>
 					<dt>변경 크기</dt>

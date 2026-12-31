@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import {
 	buildBridgeConnectUrl,
 	openUrlInBrowser,
+	resolveChromeAppCommand,
 	validateHttpUrl,
 } from "../src/open-browser.js";
 import { parseArgs } from "../bin/naia-bridge.mjs";
@@ -101,16 +102,195 @@ describe("open-browser pure module", () => {
 			openUrlInBrowser("http://127.0.0.1:3940/", { platform: "linux", spawnImpl: failing }),
 		).not.toThrow();
 	});
+
+	it("resolves Chrome --app commands across darwin, win32, and linux with graceful fallback", () => {
+		const deepLink =
+			"https://www.naia.land/app#naia-bridge?url=http%3A%2F%2F127.0.0.1%3A3940%2F&code=123456";
+
+		// darwin: system Chrome exists
+		expect(
+			resolveChromeAppCommand(deepLink, {
+				platform: "darwin",
+				existsSyncImpl: (p) =>
+					p === "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+			}),
+		).toEqual({
+			command: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+			args: [`--app=${deepLink}`],
+			usedAppMode: true,
+		});
+
+		// darwin: user-level Chrome via HOME
+		expect(
+			resolveChromeAppCommand(deepLink, {
+				platform: "darwin",
+				env: { HOME: "/Users/alice" },
+				existsSyncImpl: (p) =>
+					p ===
+					"/Users/alice/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+			}),
+		).toEqual({
+			command:
+				"/Users/alice/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+			args: [`--app=${deepLink}`],
+			usedAppMode: true,
+		});
+
+		// darwin: fallback to open when missing
+		expect(
+			resolveChromeAppCommand(deepLink, {
+				platform: "darwin",
+				existsSyncImpl: () => false,
+			}),
+		).toEqual({
+			command: "open",
+			args: [deepLink],
+			usedAppMode: false,
+		});
+
+		// win32: Edge/Chrome via LOCALAPPDATA
+		expect(
+			resolveChromeAppCommand(deepLink, {
+				platform: "win32",
+				env: { LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local" },
+				existsSyncImpl: (p) =>
+					p ===
+					"C:\\Users\\alice\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe",
+			}),
+		).toEqual({
+			command:
+				"C:\\Users\\alice\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe",
+			args: [`--app=${deepLink}`],
+			usedAppMode: true,
+		});
+
+		// win32: fallback to rundll32.exe when missing
+		expect(
+			resolveChromeAppCommand(deepLink, {
+				platform: "win32",
+				existsSyncImpl: () => false,
+			}),
+		).toEqual({
+			command: "rundll32.exe",
+			args: ["url.dll,FileProtocolHandler", deepLink],
+			usedAppMode: false,
+		});
+
+		// linux: google-chrome-stable exists
+		expect(
+			resolveChromeAppCommand(deepLink, {
+				platform: "linux",
+				existsSyncImpl: (p) => p === "/usr/bin/google-chrome-stable",
+			}),
+		).toEqual({
+			command: "/usr/bin/google-chrome-stable",
+			args: [`--app=${deepLink}`],
+			usedAppMode: true,
+		});
+
+		// linux: fallback to xdg-open when missing
+		expect(
+			resolveChromeAppCommand(deepLink, {
+				platform: "linux",
+				existsSyncImpl: () => false,
+			}),
+		).toEqual({
+			command: "xdg-open",
+			args: [deepLink],
+			usedAppMode: false,
+		});
+
+		// custom chromePath takes precedence and rejects control chars
+		expect(
+			resolveChromeAppCommand(deepLink, {
+				platform: "linux",
+				chromePath: "/opt/custom/chrome",
+				existsSyncImpl: (p) => p === "/opt/custom/chrome",
+			}),
+		).toEqual({
+			command: "/opt/custom/chrome",
+			args: [`--app=${deepLink}`],
+			usedAppMode: true,
+		});
+		expect(
+			resolveChromeAppCommand(deepLink, {
+				platform: "linux",
+				chromePath: "/opt/bad\nchrome",
+				existsSyncImpl: (p) => p === "/opt/bad\nchrome",
+			}),
+		).toEqual({
+			command: "xdg-open",
+			args: [deepLink],
+			usedAppMode: false,
+		});
+	});
+
+	it("preserves #fragment in openUrlInBrowser appMode and rejects whitespace/control/non-http(s)", () => {
+		const calls: Array<{ command: string; args: string[] }> = [];
+		const fakeSpawn = (command: string, args: string[]) => {
+			calls.push({ command, args });
+			return { on: () => {}, unref: () => {} };
+		};
+		const deepLink =
+			"https://www.naia.land/app#naia-bridge?url=http%3A%2F%2F127.0.0.1%3A3940%2F&code=123456";
+		openUrlInBrowser(deepLink, {
+			platform: "darwin",
+			appMode: true,
+			existsSyncImpl: (p) =>
+				p === "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+			spawnImpl: fakeSpawn,
+		});
+		expect(calls[0]).toEqual({
+			command: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+			args: [`--app=${deepLink}`],
+		});
+
+		expect(() =>
+			resolveChromeAppCommand("https://www.naia.land/app --bad", {
+				platform: "linux",
+				existsSyncImpl: () => true,
+			}),
+		).toThrow();
+		expect(() =>
+			resolveChromeAppCommand("https://www.naia.land/app\n", {
+				platform: "linux",
+				existsSyncImpl: () => true,
+			}),
+		).toThrow();
+		expect(() =>
+			resolveChromeAppCommand("file:///etc/passwd", {
+				platform: "linux",
+				existsSyncImpl: () => true,
+			}),
+		).toThrow();
+		expect(() =>
+			openUrlInBrowser("https://www.naia.land/app\r\n", {
+				platform: "linux",
+				appMode: true,
+				spawnImpl: fakeSpawn,
+			}),
+		).toThrow();
+	});
 });
 
 describe("naia-bridge CLI connect URL options", () => {
-	it("parses --app-url/--open/--no-open with safe defaults", () => {
+	it("parses --app-url/--open/--no-open/--app/--no-app with safe defaults", () => {
 		const defaults = parseArgs([], {});
 		expect(defaults.appUrl).toBe("https://www.naia.land/app");
 		expect(defaults.open).toBeUndefined();
+		expect(defaults.appMode).toBe(false);
 		expect(parseArgs(["--open"], {}).open).toBe(true);
 		expect(parseArgs(["--no-open", "--open"], {}).open).toBe(true);
 		expect(parseArgs(["--open", "--no-open"], {}).open).toBe(false);
+		expect(parseArgs(["--app"], {}).appMode).toBe(true);
+		expect(parseArgs(["--no-app"], {}).appMode).toBe(false);
+		expect(parseArgs(["--app", "--no-app"], {}).appMode).toBe(false);
+		expect(parseArgs(["--no-app", "--app"], {}).appMode).toBe(true);
+		expect(parseArgs([], { NAIA_BRIDGE_OPEN_APP: "1" }).appMode).toBe(true);
+		expect(parseArgs(["--no-app"], { NAIA_BRIDGE_OPEN_APP: "1" }).appMode).toBe(false);
+		const openApp = parseArgs(["open", "--app"], {});
+		expect(openApp.subcommand).toBe("open");
+		expect(openApp.appMode).toBe(true);
 		expect(parseArgs(["--app-url", "https://app.example/w"], {}).appUrl).toBe(
 			"https://app.example/w",
 		);

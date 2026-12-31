@@ -17,7 +17,7 @@ export async function drainAndRelease(handle, relayClient, release, graceMs = 50
 }
 const read = async (file) => { try { return JSON.parse(await fs.promises.readFile(file, 'utf8')); } catch { return null; } };
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-export async function openDashboard(dir, { printUrl = false } = {}) {
+export async function openDashboard(dir, { printUrl = false, appMode = false } = {}) {
  try {
   if (!(await status(dir)).running) throw new Error('Daemon is not running');
   const runtime = await read(path.join(dir, 'runtime.json'));
@@ -28,7 +28,7 @@ export async function openDashboard(dir, { printUrl = false } = {}) {
   const response = await fetch(new URL('/v1/control/session/bootstrap', base), { method: 'POST', headers: { 'x-naia-control-token': token }, redirect: 'error', signal: AbortSignal.timeout(5000) });
   if (!response.ok) throw new Error(`Dashboard bootstrap failed (${response.status})`);
   const { dashboardUrl } = await response.json();
-  if (printUrl) process.stdout.write(`${dashboardUrl}\n`); else openUrlInBrowser(dashboardUrl);
+  if (printUrl) process.stdout.write(`${dashboardUrl}\n`); else openUrlInBrowser(dashboardUrl, { appMode });
  } catch (error) { process.stderr.write(`Cannot open dashboard: ${error.message}\n`); process.exitCode = 1; }
 }
 export async function status(dir) {
