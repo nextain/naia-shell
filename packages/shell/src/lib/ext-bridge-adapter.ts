@@ -1273,66 +1273,64 @@ function createCapacitorPlatformAdapter(
 	plugin: CapacitorNaiaExtBridgePlugin,
 	fallbackStore: ExtBridgeDraftStore,
 ): ExtBridgePlatformAdapter {
-	const draftStore: ExtBridgeDraftStore = {
-		probe: (accountScopeHash, appId) =>
-			typeof plugin.draftProbe === "function"
-				? plugin.draftProbe({ accountScopeHash, appId })
-				: fallbackStore.probe(accountScopeHash, appId),
-		get: async (accountScopeHash, appId, docKey) => {
-			if (typeof plugin.draftGet !== "function") {
-				return fallbackStore.get(accountScopeHash, appId, docKey);
-			}
-			const res = await plugin.draftGet({ accountScopeHash, appId, docKey });
-			if (!res.record) {
-				return { record: null };
-			}
-			if (res.bytesBase64 === undefined) {
-				return { record: res.record };
-			}
-			try {
-				return {
-					record: res.record,
-					bytes: base64ToUint8Array(res.bytesBase64),
-				};
-			} catch (err) {
-				throw new ExtBridgeDraftStoreError(
-					"IO_ERROR",
-					`Invalid base64 payload from native draftGet: ${err instanceof Error ? err.message : String(err)}`,
-				);
-			}
-		},
-		list: (accountScopeHash, appId, keyPrefix) =>
-			typeof plugin.draftList === "function"
-				? plugin.draftList({ accountScopeHash, appId, keyPrefix })
-				: fallbackStore.list(accountScopeHash, appId, keyPrefix),
-		put: (accountScopeHash, appId, record, bytes) =>
-			typeof plugin.draftPut === "function"
-				? plugin.draftPut({
+	const hasCompleteNativeDraftStore =
+		typeof plugin.draftProbe === "function" &&
+		typeof plugin.draftGet === "function" &&
+		typeof plugin.draftList === "function" &&
+		typeof plugin.draftPut === "function" &&
+		typeof plugin.draftDiscard === "function" &&
+		typeof plugin.purgeApp === "function" &&
+		typeof plugin.purgeAccount === "function";
+
+	const draftStore: ExtBridgeDraftStore = hasCompleteNativeDraftStore
+		? {
+				probe: (accountScopeHash, appId) =>
+					plugin.draftProbe!({ accountScopeHash, appId }),
+				get: async (accountScopeHash, appId, docKey) => {
+					const res = await plugin.draftGet!({
+						accountScopeHash,
+						appId,
+						docKey,
+					});
+					if (!res.record) {
+						return { record: null };
+					}
+					if (res.bytesBase64 === undefined) {
+						return { record: res.record };
+					}
+					try {
+						return {
+							record: res.record,
+							bytes: base64ToUint8Array(res.bytesBase64),
+						};
+					} catch (err) {
+						throw new ExtBridgeDraftStoreError(
+							"IO_ERROR",
+							`Invalid base64 payload from native draftGet: ${err instanceof Error ? err.message : String(err)}`,
+						);
+					}
+				},
+				list: (accountScopeHash, appId, keyPrefix) =>
+					plugin.draftList!({ accountScopeHash, appId, keyPrefix }),
+				put: (accountScopeHash, appId, record, bytes) =>
+					plugin.draftPut!({
 						accountScopeHash,
 						appId,
 						record,
 						bytesBase64: uint8ArrayToBase64(bytes),
-					})
-				: fallbackStore.put(accountScopeHash, appId, record, bytes),
-		discard: (accountScopeHash, appId, docKey) =>
-			typeof plugin.draftDiscard === "function"
-				? plugin.draftDiscard({ accountScopeHash, appId, docKey })
-				: fallbackStore.discard(accountScopeHash, appId, docKey),
-		purgeApp: async (accountScopeHash, appId) => {
-			if (typeof plugin.purgeApp === "function") {
-				const res = await plugin.purgeApp({ accountScopeHash, appId });
-				return typeof res === "number" ? res : (res?.removed ?? 0);
+					}),
+				discard: (accountScopeHash, appId, docKey) =>
+					plugin.draftDiscard!({ accountScopeHash, appId, docKey }),
+				purgeApp: async (accountScopeHash, appId) => {
+					const res = await plugin.purgeApp!({ accountScopeHash, appId });
+					return typeof res === "number" ? res : (res?.removed ?? 0);
+				},
+				purgeAccount: async (accountScopeHash) => {
+					const res = await plugin.purgeAccount!({ accountScopeHash });
+					return typeof res === "number" ? res : (res?.removed ?? 0);
+				},
 			}
-			return fallbackStore.purgeApp(accountScopeHash, appId);
-		},
-		purgeAccount: async (accountScopeHash) => {
-			if (typeof plugin.purgeAccount === "function") {
-				const res = await plugin.purgeAccount({ accountScopeHash });
-				return typeof res === "number" ? res : (res?.removed ?? 0);
-			}
-			return fallbackStore.purgeAccount(accountScopeHash);
-		},
-	};
+		: fallbackStore;
 
 	const hasTwoPhase =
 		typeof plugin.prepareTwoPhaseSave === "function" &&

@@ -2113,13 +2113,22 @@ describe("naia-ext-bridge:v1 (v1.2) host security & contract suite", () => {
 			};
 		};
 
-		// (a) atomic_export full commit + pre-present cancel + openFile/shareFile/draftSync byte-exact base64 round-trip
+		// (a) atomic_export full commit + pre-present cancel + openFile/shareFile + all 7 cohesive native draft methods
 		const stagedFiles = new Map<string, { fileName: string; bytesBase64: string; docRevision?: number }>();
-		const nativeDrafts = new Map<string, { record: TempRecoveryMetadata; bytesBase64: string }>();
+		const nativeDrafts = new Map<
+			string,
+			{
+				accountScopeHash: string;
+				appId: string;
+				record: TempRecoveryMetadata;
+				bytesBase64: string;
+			}
+		>();
 		let stageCounter = 0;
 		const presentedStageIds: string[] = [];
 		const cleanedStageIds: string[] = [];
 		const sharedFiles: Array<{ fileName: string; bytesBase64: string }> = [];
+		const nativeDraftCalls: string[] = [];
 
 		const sampleOpenBytes = makeZipBytes("native-opened-binary-\x00\xff\x7f");
 		const atomicPlugin: CapacitorNaiaExtBridgePlugin = {
@@ -2166,19 +2175,85 @@ describe("naia-ext-bridge:v1 (v1.2) host security & contract suite", () => {
 					completionStatus: "completed" as const,
 				};
 			}),
+			draftProbe: wrapJsonRpc(async () => {
+				nativeDraftCalls.push("draftProbe");
+				return {
+					available: true,
+					maxBytesPerSnapshot: 26_214_400,
+					maxSnapshots: 5,
+					ttlDays: 7,
+				};
+			}),
 			draftPut: wrapJsonRpc(async (args) => {
+				nativeDraftCalls.push("draftPut");
 				nativeDrafts.set(
 					`${args.accountScopeHash}:${args.appId}:${args.record.docKey}`,
-					{ record: args.record, bytesBase64: args.bytesBase64 },
+					{
+						accountScopeHash: args.accountScopeHash,
+						appId: args.appId,
+						record: args.record,
+						bytesBase64: args.bytesBase64,
+					},
 				);
 				return { savedAtMs: args.record.savedAtMs };
 			}),
 			draftGet: wrapJsonRpc(async (args) => {
+				nativeDraftCalls.push("draftGet");
 				const hit = nativeDrafts.get(
 					`${args.accountScopeHash}:${args.appId}:${args.docKey}`,
 				);
 				if (!hit) return { record: null };
 				return { record: hit.record, bytesBase64: hit.bytesBase64 };
+			}),
+			draftList: wrapJsonRpc(async (args) => {
+				nativeDraftCalls.push("draftList");
+				const records: TempRecoveryMetadata[] = [];
+				for (const entry of nativeDrafts.values()) {
+					if (
+						entry.accountScopeHash !== args.accountScopeHash ||
+						entry.appId !== args.appId
+					) {
+						continue;
+					}
+					if (
+						args.keyPrefix !== undefined &&
+						!entry.record.docKey.startsWith(args.keyPrefix)
+					) {
+						continue;
+					}
+					records.push(entry.record);
+				}
+				return { records };
+			}),
+			draftDiscard: wrapJsonRpc(async (args) => {
+				nativeDraftCalls.push("draftDiscard");
+				const key = `${args.accountScopeHash}:${args.appId}:${args.docKey}`;
+				return { discarded: nativeDrafts.delete(key) };
+			}),
+			purgeApp: wrapJsonRpc(async (args) => {
+				nativeDraftCalls.push("purgeApp");
+				let removed = 0;
+				for (const [k, entry] of nativeDrafts) {
+					if (
+						entry.accountScopeHash === args.accountScopeHash &&
+						entry.appId === args.appId
+					) {
+						nativeDrafts.delete(k);
+						removed += 1;
+					}
+				}
+				return { removed };
+			}),
+			purgeAccount: wrapJsonRpc(async (args) => {
+				nativeDraftCalls.push("purgeAccount");
+				let removed = 0;
+				for (const [k, entry] of nativeDrafts) {
+					if (entry.accountScopeHash === args.accountScopeHash) {
+						nativeDrafts.delete(k);
+						removed += 1;
+					}
+				}
+				return { removed };
 			}),
 		};
 
@@ -2192,6 +2267,9 @@ describe("naia-ext-bridge:v1 (v1.2) host security & contract suite", () => {
 			writable: true,
 		});
 
+		localStorage.setItem(WEB_REMOTE_USER_ID_STORAGE_KEY, "ios-user");
+		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "gw-ios-key-123456");
+
 		const iosAdapter = createDefaultExtBridgePlatformAdapter();
 		expect(iosAdapter.saveCommitMode).toBe("atomic_export");
 
@@ -2204,8 +2282,6 @@ describe("naia-ext-bridge:v1 (v1.2) host security & contract suite", () => {
 				["files.pick", "downloads", "files.share", "storage"],
 				{
 					adapter: iosAdapter,
-					accountId: "ios-user",
-					getAccountId: () => "ios-user",
 				},
 			),
 		);
@@ -2316,6 +2392,24 @@ describe("naia-ext-bridge:v1 (v1.2) host security & contract suite", () => {
 		for (let i = 0; i < draftPayloadBytes.length; i++) {
 			draftPayloadBytes[i] = i & 0xff;
 		}
+
+		// probe -> put -> get (byte-exact) -> list (contains saved draft) -> discard -> list (empty)
+		iosFrame.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "cap-draft-probe",
+			action: "draftSync",
+			payload: { op: "probe" },
+		});
+		expect(
+			await iosFrame.waitForMessage((m) => m.requestId === "cap-draft-probe"),
+		).toMatchObject({
+			ok: true,
+			available: true,
+			maxBytesPerSnapshot: 26_214_400,
+			maxSnapshots: 5,
+			ttlDays: 7,
+		});
+
 		iosFrame.dispatchFromFrame({
 			channel: EXT_BRIDGE_CHANNEL,
 			requestId: "cap-draft-put",
@@ -2343,6 +2437,102 @@ describe("naia-ext-bridge:v1 (v1.2) host security & contract suite", () => {
 		expect(capDraftGet).toMatchObject({ ok: true });
 		expect(Array.from(capDraftGet.bytes as Uint8Array)).toEqual(
 			Array.from(draftPayloadBytes),
+		);
+
+		iosFrame.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "cap-draft-list-1",
+			action: "draftSync",
+			payload: { op: "list" },
+		});
+		const capDraftList1 = await iosFrame.waitForMessage(
+			(m) => m.requestId === "cap-draft-list-1",
+		);
+		expect(capDraftList1).toMatchObject({ ok: true });
+		expect(
+			(capDraftList1.records as TempRecoveryMetadata[]).map((r) => r.docKey),
+		).toEqual([capDocKey]);
+
+		iosFrame.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "cap-draft-discard",
+			action: "draftSync",
+			payload: { op: "discard", docKey: capDocKey },
+		});
+		expect(
+			await iosFrame.waitForMessage((m) => m.requestId === "cap-draft-discard"),
+		).toMatchObject({ ok: true, discarded: true });
+
+		iosFrame.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "cap-draft-list-empty",
+			action: "draftSync",
+			payload: { op: "list" },
+		});
+		expect(
+			await iosFrame.waitForMessage(
+				(m) => m.requestId === "cap-draft-list-empty",
+			),
+		).toMatchObject({ ok: true, records: [] });
+
+		// put again -> purgeApp removes native draft
+		iosFrame.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "cap-draft-put-2",
+			action: "draftSync",
+			payload: {
+				op: "put",
+				record: makeDraftRecord(capDocKey, { savedAtMs: 55_556, docRevision: 2 }),
+				bytes: makeZipBytes("for-purge-app"),
+				docRevision: 2,
+			},
+		});
+		expect(
+			await iosFrame.waitForMessage((m) => m.requestId === "cap-draft-put-2"),
+		).toMatchObject({ ok: true });
+		expect(nativeDrafts.size).toBe(1);
+
+		const removedByAppPurge = await purgeExtBridgeDraftsForApp(
+			APP_ID,
+			"ios-user",
+		);
+		expect(removedByAppPurge).toBe(1);
+		expect(nativeDrafts.size).toBe(0);
+
+		// put again -> logout/account-switch triggers plugin.purgeAccount and clears native drafts (0 remaining)
+		iosFrame.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "cap-draft-put-3",
+			action: "draftSync",
+			payload: {
+				op: "put",
+				record: makeDraftRecord(capDocKey, { savedAtMs: 55_557, docRevision: 3 }),
+				bytes: makeZipBytes("for-logout-purge"),
+				docRevision: 3,
+			},
+		});
+		expect(
+			await iosFrame.waitForMessage((m) => m.requestId === "cap-draft-put-3"),
+		).toMatchObject({ ok: true });
+		expect(nativeDrafts.size).toBe(1);
+
+		// Simulate logout / account switch
+		localStorage.removeItem(WEB_REMOTE_USER_ID_STORAGE_KEY);
+		localStorage.removeItem(WEB_REMOTE_KEY_STORAGE_KEY);
+		window.dispatchEvent(new CustomEvent("naia-web-auth-changed"));
+		await flushMicrotasks();
+
+		expect(nativeDrafts.size).toBe(0);
+		expect(nativeDraftCalls).toEqual(
+			expect.arrayContaining([
+				"draftProbe",
+				"draftPut",
+				"draftGet",
+				"draftList",
+				"draftDiscard",
+				"purgeApp",
+				"purgeAccount",
+			]),
 		);
 
 		// (b) two_phase full commit + pre-commit cancel
@@ -2520,5 +2710,189 @@ describe("naia-ext-bridge:v1 (v1.2) host security & contract suite", () => {
 				(m) => m.requestId === "cap-partial-save",
 			),
 		).toMatchObject({ ok: false, errorCode: "UNSUPPORTED_HOST" });
+	});
+
+	// -------------------------------------------------------------------------
+	// Case 18: Partial native draft plugin cohesively falls back to fallbackStore
+	// -------------------------------------------------------------------------
+	it("18. routes ALL 7 draft operations cohesively to fallbackStore with 0 native calls when Capacitor plugin implements only a partial draft subset", async () => {
+		const fallbackStore = createInMemoryExtBridgeDraftStore();
+		const spyProbe = vi.spyOn(fallbackStore, "probe");
+		const spyPut = vi.spyOn(fallbackStore, "put");
+		const spyGet = vi.spyOn(fallbackStore, "get");
+		const spyList = vi.spyOn(fallbackStore, "list");
+		const spyDiscard = vi.spyOn(fallbackStore, "discard");
+		const spyPurgeApp = vi.spyOn(fallbackStore, "purgeApp");
+		const spyPurgeAccount = vi.spyOn(fallbackStore, "purgeAccount");
+
+		const nativeDraftPutSpy = vi.fn(async () => ({ savedAtMs: 99_999 }));
+		const nativeDraftGetSpy = vi.fn(async () => ({ record: null }));
+
+		// Partial plugin: exposes ONLY draftPut + draftGet, omitting draftProbe/draftList/draftDiscard/purgeApp/purgeAccount
+		const partialDraftPlugin: CapacitorNaiaExtBridgePlugin = {
+			saveCommitMode: "unsupported",
+			draftPut: nativeDraftPutSpy,
+			draftGet: nativeDraftGetSpy,
+		};
+
+		Object.defineProperty(window, "Capacitor", {
+			value: {
+				isNativePlatform: () => true,
+				getPlatform: () => "ios",
+				Plugins: { NaiaExtBridge: partialDraftPlugin },
+			},
+			configurable: true,
+			writable: true,
+		});
+
+		localStorage.setItem(WEB_REMOTE_USER_ID_STORAGE_KEY, "partial-user");
+		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "gw-partial-key-123456");
+
+		const adapter = createDefaultExtBridgePlatformAdapter(fallbackStore);
+		expect(adapter.draftStore).toBe(fallbackStore);
+
+		const harness = createMockFrame();
+		disposers.push(
+			installExtBridgeHost(harness.frame, FRAME_SRC, APP_ID, ["storage"], {
+				adapter,
+			}),
+		);
+
+		const docKey = "new:18181818-2222-3333-4444-555555555555";
+		const payloadBytes = makeZipBytes("cohesive-fallback-payload");
+		const baseNowMs = Date.now();
+
+		// 1. probe
+		harness.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "partial-probe",
+			action: "draftSync",
+			payload: { op: "probe" },
+		});
+		expect(
+			await harness.waitForMessage((m) => m.requestId === "partial-probe"),
+		).toMatchObject({ ok: true, available: true });
+
+		// 2. put
+		harness.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "partial-put-1",
+			action: "draftSync",
+			payload: {
+				op: "put",
+				record: makeDraftRecord(docKey, { savedAtMs: baseNowMs }),
+				bytes: payloadBytes,
+				docRevision: 1,
+			},
+		});
+		expect(
+			await harness.waitForMessage((m) => m.requestId === "partial-put-1"),
+		).toMatchObject({ ok: true, savedAtMs: baseNowMs });
+
+		// 3. get (byte-exact from fallbackStore)
+		harness.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "partial-get-1",
+			action: "draftSync",
+			payload: { op: "get", docKey },
+		});
+		const getRes = await harness.waitForMessage(
+			(m) => m.requestId === "partial-get-1",
+		);
+		expect(getRes).toMatchObject({ ok: true });
+		expect(Array.from(getRes.bytes as Uint8Array)).toEqual(
+			Array.from(payloadBytes),
+		);
+
+		// 4. list (must see the saved draft — no split-brain disappearance!)
+		harness.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "partial-list-1",
+			action: "draftSync",
+			payload: { op: "list" },
+		});
+		const listRes = await harness.waitForMessage(
+			(m) => m.requestId === "partial-list-1",
+		);
+		expect(listRes).toMatchObject({ ok: true });
+		expect(
+			(listRes.records as TempRecoveryMetadata[]).map((r) => r.docKey),
+		).toEqual([docKey]);
+
+		// 5. discard + list (empty)
+		harness.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "partial-discard",
+			action: "draftSync",
+			payload: { op: "discard", docKey },
+		});
+		expect(
+			await harness.waitForMessage((m) => m.requestId === "partial-discard"),
+		).toMatchObject({ ok: true, discarded: true });
+
+		harness.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "partial-list-empty",
+			action: "draftSync",
+			payload: { op: "list" },
+		});
+		expect(
+			await harness.waitForMessage((m) => m.requestId === "partial-list-empty"),
+		).toMatchObject({ ok: true, records: [] });
+
+		// 6. put again + purgeApp
+		harness.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "partial-put-2",
+			action: "draftSync",
+			payload: {
+				op: "put",
+				record: makeDraftRecord(docKey, { savedAtMs: baseNowMs + 1, docRevision: 2 }),
+				bytes: payloadBytes,
+				docRevision: 2,
+			},
+		});
+		expect(
+			await harness.waitForMessage((m) => m.requestId === "partial-put-2"),
+		).toMatchObject({ ok: true });
+
+		const scope = await computeAccountScopeHash("partial-user");
+		expect(await adapter.purgeApp(scope, APP_ID)).toBe(1);
+		expect((await fallbackStore.list(scope, APP_ID)).records).toHaveLength(0);
+
+		// 7. put again + logout/account-switch purges from fallbackStore
+		harness.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "partial-put-3",
+			action: "draftSync",
+			payload: {
+				op: "put",
+				record: makeDraftRecord(docKey, { savedAtMs: baseNowMs + 2, docRevision: 3 }),
+				bytes: payloadBytes,
+				docRevision: 3,
+			},
+		});
+		expect(
+			await harness.waitForMessage((m) => m.requestId === "partial-put-3"),
+		).toMatchObject({ ok: true });
+		expect((await fallbackStore.list(scope, APP_ID)).records).toHaveLength(1);
+
+		localStorage.removeItem(WEB_REMOTE_USER_ID_STORAGE_KEY);
+		localStorage.removeItem(WEB_REMOTE_KEY_STORAGE_KEY);
+		window.dispatchEvent(new CustomEvent("naia-web-auth-changed"));
+		await flushMicrotasks();
+
+		expect((await fallbackStore.list(scope, APP_ID)).records).toHaveLength(0);
+
+		// Assert ALL 7 operations routed cohesively to fallbackStore and 0 calls hit partial native methods
+		expect(spyProbe).toHaveBeenCalledTimes(1);
+		expect(spyPut).toHaveBeenCalledTimes(3);
+		expect(spyGet).toHaveBeenCalledTimes(1);
+		expect(spyList).toHaveBeenCalled();
+		expect(spyDiscard).toHaveBeenCalledTimes(1);
+		expect(spyPurgeApp).toHaveBeenCalledTimes(1);
+		expect(spyPurgeAccount).toHaveBeenCalledTimes(1);
+		expect(nativeDraftPutSpy).toHaveBeenCalledTimes(0);
+		expect(nativeDraftGetSpy).toHaveBeenCalledTimes(0);
 	});
 });
