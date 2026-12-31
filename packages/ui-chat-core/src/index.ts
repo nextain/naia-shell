@@ -30,6 +30,7 @@ export { evaluateDlpGuards } from "./dlp-policy.js";
 export {
 	applyChatStreamEvent,
 	createInitialChatTurnState,
+	reconcileResolvedApprovals,
 	runChatTurnWithTransport,
 	type ApplyChatStreamEventOptions,
 	type RunChatTurnParams,

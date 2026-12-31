@@ -35,10 +35,33 @@ export function ChatCore({
 	const activeTurnRef = useRef<ChatTurnState | null>(null);
 	const abortControllerRef = useRef<AbortController | null>(null);
 	const turnCounterRef = useRef(0);
+	const streamFinishedRef = useRef<boolean>(false);
+	const resolvedApprovalIdsRef = useRef<Set<string>>(new Set());
 
 	const updateActiveTurn = (next: ChatTurnState | null) => {
 		activeTurnRef.current = next;
 		setActiveTurn(next);
+	};
+
+	const commitTurnToMessages = (turn: ChatTurnState) => {
+		const hasContent =
+			turn.assistantText.length > 0 ||
+			turn.toolCalls.length > 0 ||
+			turn.thinkingText.length > 0;
+		updateActiveTurn(null);
+		if (hasContent) {
+			const assistantMessage: ChatMessageItem = {
+				id: `${turn.requestId}-assistant`,
+				role: "assistant",
+				text: turn.assistantText,
+				...(turn.thinkingText.length > 0
+					? { thinking: turn.thinkingText }
+					: {}),
+				...(turn.toolCalls.length > 0 ? { toolCalls: turn.toolCalls } : {}),
+				createdAtIso: new Date().toISOString(),
+			};
+			setMessages((prev) => [...prev, assistantMessage]);
+		}
 	};
 
 	const dlpGuards = evaluateDlpGuards(dlpPolicy, features);
@@ -71,6 +94,8 @@ export function ChatCore({
 		const turnSeq = turnCounterRef.current;
 		const requestId = `${sessionId}-req-${turnSeq}`;
 		const turnAttachments = features.attachmentsEnabled ? [...attachments] : [];
+		streamFinishedRef.current = false;
+		resolvedApprovalIdsRef.current.clear();
 
 		const userMessage: ChatMessageItem = {
 			id: `${requestId}-user`,
@@ -92,7 +117,9 @@ export function ChatCore({
 			transport,
 			features: { approvalCardsEnabled: features.approvalCardsEnabled },
 			signal: controller.signal,
+			isApprovalResolved: (id) => resolvedApprovalIdsRef.current.has(id),
 			onStateChange: (nextState) => {
+				if (turnCounterRef.current !== turnSeq) return;
 				updateActiveTurn(nextState);
 			},
 			onError,
@@ -100,29 +127,35 @@ export function ChatCore({
 			if (abortControllerRef.current === controller) {
 				abortControllerRef.current = null;
 			}
-			const hasPendingApprovals =
-				features.approvalCardsEnabled && finalState.pendingApprovals.length > 0;
+			if (turnCounterRef.current !== turnSeq) {
+				return;
+			}
+			streamFinishedRef.current = true;
+
+			const unresolvedApprovals = features.approvalCardsEnabled
+				? finalState.pendingApprovals.filter(
+						(item) => !resolvedApprovalIdsRef.current.has(item.requestId),
+					)
+				: [];
+
 			if (
-				finalState.status === "completed" &&
-				!hasPendingApprovals &&
-				(finalState.assistantText.length > 0 ||
-					finalState.toolCalls.length > 0 ||
-					finalState.thinkingText.length > 0)
+				unresolvedApprovals.length === 0 &&
+				finalState.status !== "error" &&
+				finalState.status !== "cancelled"
 			) {
-				const assistantMessage: ChatMessageItem = {
-					id: `${requestId}-assistant`,
-					role: "assistant",
-					text: finalState.assistantText,
-					...(finalState.thinkingText.length > 0
-						? { thinking: finalState.thinkingText }
-						: {}),
-					...(finalState.toolCalls.length > 0
-						? { toolCalls: finalState.toolCalls }
-						: {}),
-					createdAtIso: new Date().toISOString(),
-				};
-				setMessages((prev) => [...prev, assistantMessage]);
-				updateActiveTurn(null);
+				commitTurnToMessages(finalState);
+				return;
+			}
+
+			if (unresolvedApprovals.length > 0) {
+				updateActiveTurn({
+					...finalState,
+					status:
+						finalState.status === "error" || finalState.status === "cancelled"
+							? finalState.status
+							: "awaiting_approval",
+					pendingApprovals: unresolvedApprovals,
+				});
 			}
 		});
 	};
@@ -136,32 +169,33 @@ export function ChatCore({
 		decision: ChatApprovalDecision,
 		code?: string,
 	) => {
-		await onResolveApproval?.(requestId, decision, code);
+		const turnSeqAtCall = turnCounterRef.current;
+		resolvedApprovalIdsRef.current.add(requestId);
+		try {
+			await onResolveApproval?.(requestId, decision, code);
+		} catch (err) {
+			if (turnCounterRef.current === turnSeqAtCall) {
+				resolvedApprovalIdsRef.current.delete(requestId);
+			}
+			throw err;
+		}
+		if (turnCounterRef.current !== turnSeqAtCall) {
+			return;
+		}
 		const prev = activeTurnRef.current;
 		if (!prev) return;
 		const remaining = prev.pendingApprovals.filter(
-			(item) => item.requestId !== requestId,
+			(item) => !resolvedApprovalIdsRef.current.has(item.requestId),
 		);
-		if (remaining.length === 0 && prev.status === "awaiting_approval") {
-			const hasContent =
-				prev.assistantText.length > 0 ||
-				prev.toolCalls.length > 0 ||
-				prev.thinkingText.length > 0;
-			updateActiveTurn(null);
-			if (hasContent) {
-				const assistantMessage: ChatMessageItem = {
-					id: `${prev.requestId}-assistant`,
-					role: "assistant",
-					text: prev.assistantText,
-					...(prev.thinkingText.length > 0
-						? { thinking: prev.thinkingText }
-						: {}),
-					...(prev.toolCalls.length > 0
-						? { toolCalls: prev.toolCalls }
-						: {}),
-					createdAtIso: new Date().toISOString(),
-				};
-				setMessages((prevMessages) => [...prevMessages, assistantMessage]);
+		if (remaining.length === 0) {
+			if (streamFinishedRef.current) {
+				commitTurnToMessages(prev);
+			} else {
+				updateActiveTurn({
+					...prev,
+					pendingApprovals: [],
+					status: "streaming",
+				});
 			}
 			return;
 		}

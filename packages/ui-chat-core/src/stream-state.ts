@@ -9,6 +9,30 @@ import type {
 
 export interface ApplyChatStreamEventOptions {
 	approvalCardsEnabled?: boolean;
+	isApprovalResolved?: (requestId: string) => boolean;
+}
+
+export function reconcileResolvedApprovals(
+	state: ChatTurnState,
+	isApprovalResolved?: (requestId: string) => boolean,
+): ChatTurnState {
+	if (!isApprovalResolved || state.pendingApprovals.length === 0) {
+		return state;
+	}
+	const nextApprovals = state.pendingApprovals.filter(
+		(approval) => !isApprovalResolved(approval.requestId),
+	);
+	if (nextApprovals.length === state.pendingApprovals.length) {
+		return state;
+	}
+	return {
+		...state,
+		pendingApprovals: nextApprovals,
+		status:
+			nextApprovals.length === 0 && state.status === "awaiting_approval"
+				? "streaming"
+				: state.status,
+	};
 }
 
 export function createInitialChatTurnState(
@@ -42,26 +66,30 @@ export function applyChatStreamEvent(
 	}
 
 	const approvalCardsEnabled = options.approvalCardsEnabled ?? true;
+	const reconciled = reconcileResolvedApprovals(
+		state,
+		options.isApprovalResolved,
+	);
 
 	switch (event.type) {
 		case "thinking_delta":
 			return {
-				...state,
+				...reconciled,
 				status:
-					state.status === "awaiting_approval"
+					reconciled.status === "awaiting_approval"
 						? "awaiting_approval"
 						: "streaming",
-				thinkingText: state.thinkingText + event.delta,
+				thinkingText: reconciled.thinkingText + event.delta,
 			};
 
 		case "text_delta":
 			return {
-				...state,
+				...reconciled,
 				status:
-					state.status === "awaiting_approval"
+					reconciled.status === "awaiting_approval"
 						? "awaiting_approval"
 						: "streaming",
-				assistantText: state.assistantText + event.delta,
+				assistantText: reconciled.assistantText + event.delta,
 			};
 
 		case "tool_call": {
@@ -71,19 +99,19 @@ export function applyChatStreamEvent(
 				...(event.summary !== undefined ? { summary: event.summary } : {}),
 				status: "running",
 			};
-			const existingIdx = state.toolCalls.findIndex(
+			const existingIdx = reconciled.toolCalls.findIndex(
 				(c) => c.callId === event.callId,
 			);
 			const nextToolCalls =
 				existingIdx >= 0
-					? state.toolCalls.map((c, idx) =>
+					? reconciled.toolCalls.map((c, idx) =>
 							idx === existingIdx ? nextCall : c,
 						)
-					: [...state.toolCalls, nextCall];
+					: [...reconciled.toolCalls, nextCall];
 			return {
-				...state,
+				...reconciled,
 				status:
-					state.status === "awaiting_approval"
+					reconciled.status === "awaiting_approval"
 						? "awaiting_approval"
 						: "streaming",
 				toolCalls: nextToolCalls,
@@ -92,7 +120,7 @@ export function applyChatStreamEvent(
 
 		case "tool_result": {
 			let matched = false;
-			const nextToolCalls = state.toolCalls.map((c) => {
+			const nextToolCalls = reconciled.toolCalls.map((c) => {
 				if (c.callId !== event.callId) return c;
 				matched = true;
 				return {
@@ -114,9 +142,9 @@ export function applyChatStreamEvent(
 				});
 			}
 			return {
-				...state,
+				...reconciled,
 				status:
-					state.status === "awaiting_approval"
+					reconciled.status === "awaiting_approval"
 						? "awaiting_approval"
 						: "streaming",
 				toolCalls: nextToolCalls,
@@ -125,18 +153,21 @@ export function applyChatStreamEvent(
 
 		case "approval_required": {
 			if (!approvalCardsEnabled) {
-				return state;
+				return reconciled;
 			}
-			const alreadyTracked = state.pendingApprovals.some(
+			if (options.isApprovalResolved?.(event.approval.requestId)) {
+				return reconciled;
+			}
+			const alreadyTracked = reconciled.pendingApprovals.some(
 				(a) => a.requestId === event.approval.requestId,
 			);
 			const nextApprovals = alreadyTracked
-				? state.pendingApprovals.map((a) =>
+				? reconciled.pendingApprovals.map((a) =>
 						a.requestId === event.approval.requestId ? event.approval : a,
 					)
-				: [...state.pendingApprovals, event.approval];
+				: [...reconciled.pendingApprovals, event.approval];
 			return {
-				...state,
+				...reconciled,
 				status: "awaiting_approval",
 				pendingApprovals: nextApprovals,
 			};
@@ -144,7 +175,7 @@ export function applyChatStreamEvent(
 
 		case "error":
 			return {
-				...state,
+				...reconciled,
 				status: "error",
 				error: {
 					code: event.code,
@@ -153,12 +184,20 @@ export function applyChatStreamEvent(
 				},
 			};
 
-		case "finish":
+		case "finish": {
+			const hasPendingApprovals =
+				approvalCardsEnabled && reconciled.pendingApprovals.length > 0;
 			return {
-				...state,
-				status: state.status === "error" ? "error" : "completed",
-				usage: event.usage ? { ...event.usage } : state.usage,
+				...reconciled,
+				status:
+					reconciled.status === "error"
+						? "error"
+						: hasPendingApprovals
+							? "awaiting_approval"
+							: "completed",
+				usage: event.usage ? { ...event.usage } : reconciled.usage,
 			};
+		}
 	}
 }
 
@@ -170,6 +209,7 @@ export interface RunChatTurnParams {
 	transport: ChatStreamTransport;
 	features: Pick<ChatCoreFeatures, "approvalCardsEnabled">;
 	signal?: AbortSignal;
+	isApprovalResolved?: (requestId: string) => boolean;
 	onStateChange?: (state: ChatTurnState) => void;
 	onError?: (code: string, message: string) => void;
 }
@@ -239,7 +279,11 @@ export async function runChatTurnWithTransport(
 			}
 			state = applyChatStreamEvent(state, event, {
 				approvalCardsEnabled: params.features.approvalCardsEnabled,
+				...(params.isApprovalResolved !== undefined
+					? { isApprovalResolved: params.isApprovalResolved }
+					: {}),
 			});
+			state = reconcileResolvedApprovals(state, params.isApprovalResolved);
 			if (event.type === "error") {
 				params.onError?.(event.code, event.message);
 			}
@@ -255,6 +299,7 @@ export async function runChatTurnWithTransport(
 			return state;
 		}
 
+		state = reconcileResolvedApprovals(state, params.isApprovalResolved);
 		if (state.status === "streaming") {
 			state = {
 				...state,

@@ -506,4 +506,232 @@ describe("ui-chat-core shared React UI components", () => {
 		);
 		expect(sendTurnSpy).toHaveBeenCalledTimes(2);
 	});
+
+	it("ChatCore keeps awaiting_approval when finish arrives after approval_required, commits on resolve, and preserves Turn 1 across Turn 2", async () => {
+		const onResolve = vi.fn(async () => {});
+		let callCount = 0;
+		const sendTurnSpy = vi.fn(async function* () {
+			callCount += 1;
+			if (callCount === 1) {
+				yield {
+					type: "approval_required" as const,
+					approval: {
+						requestId: "apr-with-finish",
+						toolName: "word.apply_patch",
+						tier: "confirm" as const,
+						target: "spec.docx",
+						summary: "Apply patch before finish",
+						expiresAt: Date.now() + 60_000,
+						code: "APPROVE-445566",
+					},
+				};
+				yield { type: "text_delta" as const, delta: "Turn 1 finished awaiting approval." };
+				yield { type: "finish" as const, usage: { inputTokens: 20, outputTokens: 10 } };
+			} else {
+				yield { type: "text_delta" as const, delta: "Turn 2 after approval+finish." };
+				yield { type: "finish" as const };
+			}
+		});
+		const transport: ChatStreamTransport = {
+			sendTurn: sendTurnSpy,
+			cancelTurn: vi.fn(async () => {}),
+		};
+
+		const { container } = render(
+			<ChatCore
+				appId="land.naia.app"
+				sessionId="sess-approval-finish"
+				locale="en-US"
+				transport={transport}
+				features={{
+					voiceEnabled: true,
+					attachmentsEnabled: false,
+					approvalCardsEnabled: true,
+					markdownLinksEnabled: true,
+				}}
+				onResolveApproval={onResolve}
+			/>,
+		);
+
+		const input = screen.getByTestId("chat-composer-input") as HTMLTextAreaElement;
+		const sendBtn = screen.getByTestId("chat-composer-send") as HTMLButtonElement;
+
+		fireEvent.change(input, { target: { value: "Run Turn 1" } });
+		fireEvent.click(sendBtn);
+
+		await waitFor(() => {
+			expect(screen.getByTestId("chat-approval-card")).toBeTruthy();
+			expect(screen.getByTestId("chat-streaming-text").textContent).toContain(
+				"Turn 1 finished awaiting approval.",
+			);
+		});
+
+		// Even though { type: "finish" } was emitted, composer MUST stay disabled and card visible
+		expect(input.disabled).toBe(true);
+		expect(sendBtn.disabled).toBe(true);
+		expect(
+			container.querySelectorAll('[data-testid="chat-message-item"][data-role="assistant"]'),
+		).toHaveLength(0);
+
+		// Resolving the approval commits Turn 1 to messages and re-enables composer
+		fireEvent.click(screen.getByTestId("approval-allow-once"));
+		await waitFor(() => {
+			expect(onResolve).toHaveBeenCalledWith("apr-with-finish", "allow_once", undefined);
+			expect(screen.queryByTestId("chat-approval-card")).toBeNull();
+			expect(input.disabled).toBe(false);
+		});
+
+		const assistantAfterT1 = container.querySelectorAll(
+			'[data-testid="chat-message-item"][data-role="assistant"]',
+		);
+		expect(assistantAfterT1).toHaveLength(1);
+		expect(assistantAfterT1[0]?.textContent).toContain(
+			"Turn 1 finished awaiting approval.",
+		);
+
+		// Turn 2 preserves Turn 1 and appends Turn 2
+		fireEvent.change(input, { target: { value: "Run Turn 2" } });
+		fireEvent.click(sendBtn);
+
+		await waitFor(() => {
+			const assistantMessages = container.querySelectorAll(
+				'[data-testid="chat-message-item"][data-role="assistant"]',
+			);
+			expect(assistantMessages).toHaveLength(2);
+		});
+
+		const allAssistant = container.querySelectorAll(
+			'[data-testid="chat-message-item"][data-role="assistant"]',
+		);
+		expect(allAssistant[0]?.textContent).toContain(
+			"Turn 1 finished awaiting approval.",
+		);
+		expect(allAssistant[1]?.textContent).toContain(
+			"Turn 2 after approval+finish.",
+		);
+	});
+
+	it("ChatCore resolves approval mid-stream without resurrecting the card when follow-up deltas arrive", async () => {
+		let releaseApprovalGate!: () => void;
+		const approvalGate = new Promise<void>((resolve) => {
+			releaseApprovalGate = resolve;
+		});
+		let releaseFinishGate!: () => void;
+		const finishGate = new Promise<void>((resolve) => {
+			releaseFinishGate = resolve;
+		});
+
+		const onResolve = vi.fn(async () => {
+			releaseApprovalGate();
+		});
+
+		let callCount = 0;
+		const sendTurnSpy = vi.fn(async function* () {
+			callCount += 1;
+			if (callCount === 1) {
+				yield {
+					type: "approval_required" as const,
+					approval: {
+						requestId: "apr-paused-stream",
+						toolName: "word.apply_patch",
+						tier: "confirm" as const,
+						target: "report.docx",
+						summary: "Patch report mid-stream",
+						expiresAt: Date.now() + 60_000,
+						code: "APPROVE-778800",
+					},
+				};
+				await approvalGate;
+				yield { type: "text_delta" as const, delta: "Mid-stream delta after approval. " };
+				await finishGate;
+				yield { type: "text_delta" as const, delta: "Final delta." };
+				yield { type: "finish" as const };
+			} else {
+				yield { type: "text_delta" as const, delta: "Turn 2 after mid-stream approval." };
+				yield { type: "finish" as const };
+			}
+		});
+		const transport: ChatStreamTransport = {
+			sendTurn: sendTurnSpy,
+			cancelTurn: vi.fn(async () => {}),
+		};
+
+		const { container } = render(
+			<ChatCore
+				appId="land.naia.app"
+				sessionId="sess-paused-stream"
+				locale="en-US"
+				transport={transport}
+				features={{
+					voiceEnabled: true,
+					attachmentsEnabled: false,
+					approvalCardsEnabled: true,
+					markdownLinksEnabled: true,
+				}}
+				onResolveApproval={onResolve}
+			/>,
+		);
+
+		const input = screen.getByTestId("chat-composer-input") as HTMLTextAreaElement;
+		const sendBtn = screen.getByTestId("chat-composer-send") as HTMLButtonElement;
+
+		fireEvent.change(input, { target: { value: "Start paused turn" } });
+		fireEvent.click(sendBtn);
+
+		await waitFor(() => {
+			expect(screen.getByTestId("chat-approval-card")).toBeTruthy();
+		});
+		expect(input.disabled).toBe(true);
+
+		// Resolve approval while stream is still open
+		fireEvent.click(screen.getByTestId("approval-allow-once"));
+
+		// Follow-up delta arrives while stream is still open: approval card MUST NOT resurrect
+		await waitFor(() => {
+			expect(screen.getByTestId("chat-streaming-text").textContent).toContain(
+				"Mid-stream delta after approval.",
+			);
+		});
+		expect(screen.queryByTestId("chat-approval-card")).toBeNull();
+
+		// Now let the stream finish
+		releaseFinishGate();
+
+		await waitFor(() => {
+			const assistantMessages = container.querySelectorAll(
+				'[data-testid="chat-message-item"][data-role="assistant"]',
+			);
+			expect(assistantMessages).toHaveLength(1);
+			expect(input.disabled).toBe(false);
+		});
+
+		expect(screen.queryByTestId("chat-approval-card")).toBeNull();
+		const committedT1 = container.querySelectorAll(
+			'[data-testid="chat-message-item"][data-role="assistant"]',
+		);
+		expect(committedT1[0]?.textContent).toContain(
+			"Mid-stream delta after approval. Final delta.",
+		);
+
+		// Turn 2 works cleanly
+		fireEvent.change(input, { target: { value: "Follow-up turn 2" } });
+		fireEvent.click(sendBtn);
+
+		await waitFor(() => {
+			const assistantMessages = container.querySelectorAll(
+				'[data-testid="chat-message-item"][data-role="assistant"]',
+			);
+			expect(assistantMessages).toHaveLength(2);
+		});
+
+		const allAssistant = container.querySelectorAll(
+			'[data-testid="chat-message-item"][data-role="assistant"]',
+		);
+		expect(allAssistant[0]?.textContent).toContain(
+			"Mid-stream delta after approval. Final delta.",
+		);
+		expect(allAssistant[1]?.textContent).toContain(
+			"Turn 2 after mid-stream approval.",
+		);
+	});
 });
