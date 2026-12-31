@@ -439,6 +439,33 @@ describe("web-adk provisioning and startup checks", () => {
 		).toBe(initialConfig);
 	});
 
+	it("startup check: existing workspace with outdated bundle marker and isOnline false -> ready with 0 fetch", async () => {
+		const fs = createMemoryWebFs();
+		await fs.writeBytes(
+			webAdkOpfsPath("naia-settings/.web-adk-source.json"),
+			JSON.stringify({
+				source: "bundle",
+				repo: "nextain/naia-adk",
+				commit: "outdated-commit",
+				fileCount: 1,
+			}),
+		);
+
+		let fetchCount = 0;
+		const status = await checkWebAdkStartup({
+			fs,
+			isOnline: false,
+			fetch: async () => {
+				fetchCount++;
+				return { ok: true, status: 200, json: async () => ({}) };
+			},
+		});
+
+		expect(status.phase).toBe("ready");
+		expect(getWebAdkStatus().phase).toBe("ready");
+		expect(fetchCount).toBe(0);
+	});
+
 	it("startup check: marker without source (round 2 style) -> fills missing files, preserves config.json", async () => {
 		const fs = createMemoryWebFs();
 		const initialConfig = JSON.stringify({ custom: "preserve-me" });

@@ -1,5 +1,6 @@
 import { isKioskDemo } from "../kiosk-demo/flag";
 import { Logger } from "../logger";
+import { isBrowserOnline } from "../mobile/embedded-boot";
 import { webAdkOpfsPath } from "./web-adk-path";
 import { isKioskReadableParts } from "./web-adk-policy";
 
@@ -204,6 +205,7 @@ export interface CheckWebAdkStartupDeps {
 	}>;
 	baseUrl?: string;
 	probeBridgeHealth?: () => Promise<LocalBridgeHealth | null>;
+	isOnline?: boolean;
 }
 
 const inFlightStartup = new WeakMap<WebFs, Promise<WebAdkStatus>>();
@@ -269,6 +271,11 @@ async function checkWebAdkStartupOnce(
 			setWebAdkStatus({ phase: "ready" });
 			return getWebAdkStatus();
 		}
+		const online = deps.isOnline ?? isBrowserOnline();
+		if (!online) {
+			setWebAdkStatus({ phase: "ready" });
+			return getWebAdkStatus();
+		}
 		setWebAdkStatus({ phase: "installing", done: 0, total: 0 });
 		const result = await provisionWebAdk({
 			fs,
@@ -293,9 +300,12 @@ async function checkWebAdkStartupOnce(
 	// conditional auto-seed. Explicit workspaces and ineligible defaults stay
 	// at needs-setup with zero writes.
 	if (isLocalBridgeWebFsActive()) {
+		const onlineForBridgeSeed = deps.isOnline ?? isBrowserOnline();
 		let health: LocalBridgeHealth | null = null;
 		try {
-			if (deps.probeBridgeHealth) {
+			if (!onlineForBridgeSeed) {
+				health = null;
+			} else if (deps.probeBridgeHealth) {
 				health = await deps.probeBridgeHealth();
 			} else {
 				const { loadLocalBridgeConfig, probeLocalBridge } = await import(
@@ -307,6 +317,7 @@ async function checkWebAdkStartupOnce(
 			health = null;
 		}
 		if (
+			onlineForBridgeSeed &&
 			health?.ok === true &&
 			health.workspaceSource === "default" &&
 			health.adkAutoSeedEligible === true

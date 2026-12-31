@@ -101,6 +101,7 @@ export async function bootWebRuntimeAndModel(
 		(() =>
 			checkWebAdkStartup({
 				fs: getWebFs(),
+				isOnline: onlineAtBoot,
 			}));
 	const loginRequired = deps?.isLoginRequired ?? (() => isWebLoginRequired());
 	const authenticated = deps?.isAuthenticated ?? (() => isWebAuthenticated());

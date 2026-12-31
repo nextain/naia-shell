@@ -108,6 +108,14 @@ describe("auto-install — Option 1 unauthenticated boot never auto-loads WebGPU
 			"naia-adk/naia-settings/config.json",
 			JSON.stringify(INITIAL_WEB_WORKSPACE_CONFIG),
 		);
+		await fs.writeBytes(
+			"naia-adk/naia-settings/.web-adk-source.json",
+			JSON.stringify({ source: "bundle", commit: "outdated-offline-commit" }),
+		);
+		await fs.writeBytes(
+			"naia-adk/.naia-adk-bundle.json",
+			JSON.stringify({ source: "bundle", commit: "outdated-offline-commit" }),
+		);
 		const fetchSpy = vi.spyOn(globalThis, "fetch");
 		const onLineDescriptor = Object.getOwnPropertyDescriptor(
 			navigator,
@@ -119,40 +127,40 @@ describe("auto-install — Option 1 unauthenticated boot never auto-loads WebGPU
 		});
 		const {
 			bootstrapLocalBridgeHashDiscovery,
+			hasPendingLocalBridgeHashDiscovery,
 			resetPendingLocalBridgeHashDiscoveryForTests,
 		} = await import("../local-bridge-hash");
-		window.history.replaceState(
-			{},
-			"",
-			"/#bridge=http://127.0.0.1:4177&code=123456",
-		);
+		window.location.hash = "#url=http://127.0.0.1:4177&code=123456";
 		bootstrapLocalBridgeHashDiscovery();
+		expect(hasPendingLocalBridgeHashDiscovery()).toBe(true);
 		try {
 			const startModelSpy = vi.spyOn(modelStart, "startWebModel");
 
-			// NOTE: consumeAuthCallback and syncPortalSession are intentionally
-			// NOT mocked here so the real offline guards must hold on their own.
+			// NOTE: checkAdkStartup, consumeAuthCallback and syncPortalSession
+			// are intentionally NOT mocked here so the real offline guards
+			// (real checkWebAdkStartup, bridge discovery guard, auth paths)
+			// must hold zero-network on their own.
 			const res = await bootWebRuntimeAndModel({
-				checkAdkStartup: async () => {},
 				isLoginRequired: () => false,
 				isAuthenticated: () => false,
 				isOnline: () => false,
 			});
 
 			expect(res.startedImmediately).toBe(true);
-			expect(fetchSpy).not.toHaveBeenCalled();
 			await vi.waitFor(() => {
 				expect(postMessage).toHaveBeenCalledWith(
 					{ kind: "naia-agent-connect", model: null },
 					[expect.any(MessagePort)],
 				);
 			});
+			expect(fetchSpy).not.toHaveBeenCalled();
 			expect(startModelSpy).not.toHaveBeenCalled();
 		} finally {
 			if (onLineDescriptor)
 				Object.defineProperty(navigator, "onLine", onLineDescriptor);
 			else Reflect.deleteProperty(navigator, "onLine");
 			resetPendingLocalBridgeHashDiscoveryForTests();
+			window.location.hash = "";
 			window.history.replaceState({}, "", "/");
 		}
 	});
