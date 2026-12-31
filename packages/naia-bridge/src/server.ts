@@ -86,8 +86,20 @@ import {
 	LocalLlmError,
 	normalizeLocalLlmEndpointKey,
 	proxyLocalLlmChatCompletions,
+	requestLocalLlmChatCompletion,
 	resolveLocalLlmProviders,
 } from "./local-llm.js";
+import {
+	buildEdgeClockSyncPayload,
+	EDGE_CLOCK_PROTOCOL_VERSION,
+	EDGE_CLOCK_SYSTEM_PROMPT,
+	type EdgeClockAudioPayload,
+	type EdgeClockTurnResponse,
+	formatEdgeClockReply,
+	MAX_EDGE_AUDIO_BYTES,
+	MAX_EDGE_TURN_BODY_BYTES,
+	validateEdgeClockTurnRequest,
+} from "./edge-clock-protocol.js";
 import {
 	createManagedLlamaManager,
 	ManagedLlamaError,
@@ -113,7 +125,7 @@ import {
 	DirectChallengeError,
 	isValidDirectChallengeNonce,
 } from "./direct-upgrade-probe.js";
-import { SHELL_TOOLS_PROTOCOL_VERSION, MAX_SHELL_TOOL_ARGS_BYTES, MAX_SHELL_TOOL_CHUNK_BYTES, MAX_SHELL_TOOL_RESULT_BYTES, validateShellToolCatalogSnapshot, type ShellToolInvokeRequest, type ShellToolStreamChunk, type ShellToolResultEnvelope, type PairingTokenScope } from "./shell-tools-contract.js";
+import { EDGE_PAIRING_SCOPES, SHELL_TOOLS_PROTOCOL_VERSION, MAX_SHELL_TOOL_ARGS_BYTES, MAX_SHELL_TOOL_CHUNK_BYTES, MAX_SHELL_TOOL_RESULT_BYTES, validateShellToolCatalogSnapshot, type ShellToolInvokeRequest, type ShellToolStreamChunk, type ShellToolResultEnvelope, type PairingTokenScope } from "./shell-tools-contract.js";
 import { ShellToolRelayService, ShellToolRelayError } from "./shell-tools-relay.js";
 import {
 	applyCorsPnaHeaders,
@@ -794,12 +806,18 @@ export interface BridgeServerHandle {
 	close: () => Promise<void>;
 }
 
-function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+function sendJson(
+	res: ServerResponse,
+	status: number,
+	payload: unknown,
+	extraHeaders?: Record<string, string>,
+): void {
 	if (res.headersSent) return;
 	const body = JSON.stringify(payload);
 	res.writeHead(status, {
 		"Content-Type": "application/json; charset=utf-8",
 		"Content-Length": Buffer.byteLength(body, "utf8"),
+		...(extraHeaders ?? {}),
 	});
 	res.end(body);
 }
@@ -1348,13 +1366,17 @@ export async function createBridgeServer(
 			const clientIp = req.socket.remoteAddress ?? "unknown";
 			const deviceName = typeof body.deviceName === "string" ? body.deviceName : undefined;
 			const platform =
-				body.platform === "pc" || body.platform === "mobile" || body.platform === "web"
+				body.platform === "pc" ||
+				body.platform === "mobile" ||
+				body.platform === "web" ||
+				body.platform === "edge"
 					? body.platform
 					: undefined;
+			const scopes = platform === "edge" ? [...EDGE_PAIRING_SCOPES] : undefined;
 			const result = await pairingStore.exchangeCode(
 				code,
 				clientIp,
-				undefined,
+				scopes,
 				deviceName || platform ? { deviceName, platform } : undefined,
 			);
 			if (!result.ok) {
@@ -1597,6 +1619,172 @@ export async function createBridgeServer(
 		}
 		const tokenId = verifiedToken.tokenId ?? "paired";
 		const tokenScopes = verifiedToken.scopes ?? [];
+		const isEdgeOnlyToken =
+			verifiedToken.platform === "edge" ||
+			(tokenScopes.length > 0 && tokenScopes.every((scope) => scope === "edge:clock"));
+		const isEdgeAllowedRoute =
+			(method === "GET" && pathname === "/v1/edge/clock/sync") ||
+			(method === "POST" && pathname === "/v1/edge/clock/turn") ||
+			(method === "POST" && pathname === "/v1/pair/revoke");
+		if (isEdgeOnlyToken && !isEdgeAllowedRoute) {
+			recordAudit({
+				event: "edge_scope_denied",
+				method,
+				path: pathname,
+				status: 403,
+				requestId: reqId,
+				detail: { tokenId },
+			});
+			sendJson(res, 403, {
+				error: "forbidden_scope",
+				message: "Edge device token is restricted to /v1/edge/* endpoints",
+			});
+			return;
+		}
+		if (method === "GET" && pathname === "/v1/edge/clock/sync") {
+			if (!tokenScopes.includes("edge:clock") && !tokenScopes.includes("chat:stream")) {
+				sendJson(res, 403, { error: "forbidden_scope", message: "Missing edge:clock scope" });
+				return;
+			}
+			const nowMs = options.now ? options.now() : Date.now();
+			const payload = buildEdgeClockSyncPayload({
+				bridgeId: bridgeIdentity.bridgeId,
+				nowMs,
+				chatReady:
+					resolveLocalLlmProviders(
+						options.env,
+						resolveProvidersWithManaged(runtimeConfig.localLlmProviders),
+					).length > 0 || Boolean(runtimeConfig.selectedModel),
+				voiceTtsReady: Boolean(runtimeConfig.voiceEnabled),
+			});
+			sendJson(res, 200, payload, { "Cache-Control": "no-store" });
+			return;
+		}
+		if (method === "POST" && pathname === "/v1/edge/clock/turn") {
+			if (!tokenScopes.includes("edge:clock") && !tokenScopes.includes("chat:stream")) {
+				sendJson(res, 403, { error: "forbidden_scope", message: "Missing edge:clock scope" });
+				return;
+			}
+			let body: Record<string, unknown>;
+			try {
+				body = await readJsonBody(req, MAX_EDGE_TURN_BODY_BYTES);
+			} catch (err) {
+				if (err instanceof Error && err.message === "payload_too_large") {
+					if (!res.headersSent) {
+						sendJson(res, 413, { error: "payload_too_large", message: "Payload too large" });
+					}
+					return;
+				}
+				sendJson(res, 400, { error: "invalid_json", message: "Expected JSON body" });
+				return;
+			}
+			const validated = validateEdgeClockTurnRequest(body, validateModelName);
+			if (!validated.ok) {
+				sendJson(res, 400, { error: validated.error, message: validated.message });
+				return;
+			}
+			const connAbort = new AbortController();
+			const onClose = () => {
+				if (!res.writableEnded && !connAbort.signal.aborted) {
+					connAbort.abort("connection_closed");
+				}
+			};
+			res.on("close", onClose);
+			let completion: { model: string; content: string };
+			try {
+				completion = await requestLocalLlmChatCompletion(
+					{
+						messages: [
+							{ role: "system", content: EDGE_CLOCK_SYSTEM_PROMPT },
+							{ role: "user", content: validated.value.text },
+						],
+						maxTokens: 180,
+						model: validated.value.model,
+					},
+					{
+						allowLanOpenAi: runtimeConfig.allowLanOpenAi,
+						dnsLookup: options.dnsLookup,
+						fetchImpl: options.fetchImpl,
+						env: options.env,
+						providers: resolveProvidersWithManaged(runtimeConfig.localLlmProviders),
+						defaultModel: () => runtimeConfig.selectedModel,
+						signal: connAbort.signal,
+					},
+				);
+			} catch (err) {
+				if (err instanceof LocalLlmError) {
+					sendJson(res, err.status, { error: err.code, message: err.message });
+				} else {
+					sendJson(res, 502, { error: "local_llm_failed", message: "Local LLM request failed" });
+				}
+				return;
+			} finally {
+				res.off("close", onClose);
+			}
+
+			const formatted = formatEdgeClockReply(completion.content, validated.value.maxCaptionChars);
+			let audio: EdgeClockAudioPayload | undefined;
+			let audioUnavailableReason: EdgeClockTurnResponse["audioUnavailableReason"];
+			if (validated.value.wantAudio) {
+				if (!runtimeConfig.voiceEnabled) {
+					audioUnavailableReason = "voice_disabled";
+				} else {
+					const relayed = await relayLocalVoiceSpeech(
+						{
+							input: formatted.caption || formatted.fullText,
+							responseFormat: "wav",
+						},
+						{
+							voiceBaseUrl: runtimeConfig.localVoiceBaseUrl,
+							allowLanVoice: runtimeConfig.allowLanVoice,
+							localVoiceToken: options.localVoiceToken,
+							fetchImpl: options.localVoiceFetchImpl ?? options.fetchImpl,
+						},
+					);
+					if (!relayed.ok || !relayed.audioBytes) {
+						audioUnavailableReason = "voice_relay_failed";
+					} else if (relayed.audioBytes.byteLength > MAX_EDGE_AUDIO_BYTES) {
+						audioUnavailableReason = "audio_too_large";
+					} else {
+						audio = {
+							contentType: relayed.contentType,
+							base64: relayed.audioBytes.toString("base64"),
+							byteLength: relayed.audioBytes.byteLength,
+						};
+					}
+				}
+			}
+
+			recordAudit({
+				event: "edge_clock_turn",
+				method,
+				path: pathname,
+				status: 200,
+				requestId: reqId,
+				detail: {
+					tokenId,
+					expression: formatted.expression,
+					wantAudio: validated.value.wantAudio,
+					hasAudio: Boolean(audio),
+				},
+			});
+
+			const turnResponse: EdgeClockTurnResponse = {
+				protocolVersion: EDGE_CLOCK_PROTOCOL_VERSION,
+				turnId: `edg_${crypto.randomBytes(12).toString("hex")}`,
+				model: completion.model,
+				caption: formatted.caption,
+				fullText: formatted.fullText,
+				truncated: formatted.truncated,
+				expression: formatted.expression,
+				expressionCode: formatted.expressionCode,
+				serverEpochMs: options.now ? options.now() : Date.now(),
+				...(audio ? { audio } : {}),
+				...(audioUnavailableReason ? { audioUnavailableReason } : {}),
+			};
+			sendJson(res, 200, turnResponse, { "Cache-Control": "no-store" });
+			return;
+		}
 		if (method === "POST" && isDirectChallengeRoute) {
 			let body: Record<string, unknown>;
 			try {

@@ -163,6 +163,7 @@ export {
 	type LocalLlmProviderStatus,
 	normalizeLocalLlmEndpointKey,
 	proxyLocalLlmChatCompletions,
+	requestLocalLlmChatCompletion,
 	resolveLocalLlmProviders,
 } from "./local-llm.js";
 export {
@@ -374,6 +375,7 @@ export * from "./control-api.js";
 
 export * from "./service.js";
 export * from "./shell-tools-contract.js";
+export * from "./edge-clock-protocol.js";
 export * from "./shell-tools-relay.js";
 export * from "./shell-tools-cli.js";
 export * from "./opfs-sync-quota.js";

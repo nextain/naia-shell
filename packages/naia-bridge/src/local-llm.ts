@@ -453,3 +453,192 @@ export async function proxyLocalLlmChatCompletions(
 	});
 	res.end(responseBody);
 }
+
+const DEFAULT_MAX_COMPLETION_RESPONSE_BYTES = 2 * 1024 * 1024;
+
+async function readBoundedResponseText(res: Response, maxBytes: number): Promise<string> {
+	if (!res.body) {
+		const text = await res.text();
+		if (Buffer.byteLength(text, "utf8") > maxBytes) {
+			throw new LocalLlmError(
+				502,
+				"upstream_response_too_large",
+				`Upstream response exceeded ${maxBytes} bytes`,
+			);
+		}
+		return text;
+	}
+
+	const reader = res.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (!value) continue;
+			total += value.byteLength;
+			if (total > maxBytes) {
+				await reader.cancel("response_too_large").catch(() => {});
+				throw new LocalLlmError(
+					502,
+					"upstream_response_too_large",
+					`Upstream response exceeded ${maxBytes} bytes`,
+				);
+			}
+			chunks.push(value);
+		}
+	} finally {
+		reader.releaseLock();
+	}
+	return Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength))).toString("utf8");
+}
+
+function extractCompletionContent(payload: unknown): string {
+	if (!payload || typeof payload !== "object") return "";
+	const choices = (payload as { choices?: unknown }).choices;
+	if (!Array.isArray(choices) || choices.length === 0) return "";
+	const first = choices[0];
+	if (!first || typeof first !== "object") return "";
+	const message = (first as { message?: unknown }).message;
+	if (!message || typeof message !== "object") return "";
+	const content = (message as { content?: unknown }).content;
+	if (typeof content === "string") {
+		return content;
+	}
+	if (Array.isArray(content)) {
+		const parts: string[] = [];
+		for (const part of content) {
+			if (
+				part &&
+				typeof part === "object" &&
+				(part as { type?: unknown }).type === "text" &&
+				typeof (part as { text?: unknown }).text === "string"
+			) {
+				parts.push((part as { text: string }).text);
+			}
+		}
+		return parts.join("");
+	}
+	return "";
+}
+
+export async function requestLocalLlmChatCompletion(
+	input: {
+		messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
+		model?: string;
+		maxTokens?: number;
+		temperature?: number;
+	},
+	options: LocalLlmOptions & { signal?: AbortSignal; maxResponseBytes?: number } = {},
+): Promise<{ model: string; content: string }> {
+	if (!Array.isArray(input.messages) || input.messages.length === 0) {
+		throw new LocalLlmError(400, "invalid_messages", "messages must be a non-empty array");
+	}
+
+	const configs = resolveLocalLlmProviders(options.env, options.providers);
+	const rawEndpoint = configs[0]?.endpoint ?? "http://127.0.0.1:11434";
+	const resolvedProviderId = configs[0]?.id;
+
+	const isLlamaCppTarget =
+		resolvedProviderId !== undefined
+			? resolvedProviderId === "llama.cpp"
+			: isLlamaCppEndpoint(rawEndpoint, options.env, configs);
+
+	const validated = await validateOpenAiEndpoint(rawEndpoint, {
+		allowLanOpenAi: options.allowLanOpenAi,
+		dnsLookup: options.dnsLookup,
+	});
+	if (!validated.ok) {
+		throw new LocalLlmError(403, "ssrf_blocked", validated.reason);
+	}
+
+	const fallback =
+		typeof options.defaultModel === "function" ? options.defaultModel() : options.defaultModel;
+	const effectiveModel = resolveEffectiveLocalModel(input.model, fallback);
+
+	const upstreamPayload: Record<string, unknown> = {
+		model: effectiveModel,
+		messages: input.messages,
+		stream: false,
+	};
+	if (typeof input.maxTokens === "number" && Number.isFinite(input.maxTokens) && input.maxTokens > 0) {
+		upstreamPayload.max_tokens = Math.floor(input.maxTokens);
+	}
+	if (typeof input.temperature === "number" && Number.isFinite(input.temperature)) {
+		upstreamPayload.temperature = input.temperature;
+	}
+	if (isLlamaCppTarget) {
+		upstreamPayload.reasoning_effort = "low";
+	}
+
+	const targetUrl = new URL("/v1/chat/completions", validated.url).toString();
+	const fetchImpl = options.fetchImpl ?? fetch;
+
+	let upstreamRes: Response;
+	try {
+		upstreamRes = await fetchImpl(targetUrl, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(upstreamPayload),
+			redirect: "manual",
+			signal: options.signal,
+		});
+	} catch (err) {
+		throw new LocalLlmError(
+			502,
+			"upstream_error",
+			err instanceof Error ? err.message : "Failed to reach local LLM server",
+		);
+	}
+
+	if (upstreamRes.status >= 300 && upstreamRes.status < 400) {
+		throw new LocalLlmError(403, "redirect_blocked", "HTTP redirects are blocked for local LLM proxy");
+	}
+
+	if (!upstreamRes.ok) {
+		const errText = await upstreamRes.text().catch(() => "");
+		throw new LocalLlmError(
+			upstreamRes.status >= 400 && upstreamRes.status < 600 ? upstreamRes.status : 502,
+			"upstream_http_error",
+			errText.slice(0, 500) || `Upstream returned HTTP ${upstreamRes.status}`,
+		);
+	}
+
+	const maxBytes = options.maxResponseBytes ?? DEFAULT_MAX_COMPLETION_RESPONSE_BYTES;
+	const rawText = await readBoundedResponseText(upstreamRes, maxBytes);
+
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(rawText) as unknown;
+	} catch {
+		throw new LocalLlmError(
+			502,
+			"upstream_invalid_json",
+			"Upstream returned malformed JSON",
+		);
+	}
+
+	const cleaned = stripReasoningFromCompletionPayload(parsed);
+	const content = extractCompletionContent(cleaned);
+	if (!content.trim()) {
+		throw new LocalLlmError(
+			502,
+			"upstream_empty_response",
+			"Upstream returned empty completion content",
+		);
+	}
+
+	const returnedModel =
+		cleaned &&
+		typeof cleaned === "object" &&
+		typeof (cleaned as { model?: unknown }).model === "string" &&
+		((cleaned as { model: string }).model).trim().length > 0
+			? ((cleaned as { model: string }).model).trim()
+			: effectiveModel;
+
+	return {
+		model: returnedModel,
+		content,
+	};
+}

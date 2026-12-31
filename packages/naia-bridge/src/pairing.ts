@@ -49,7 +49,7 @@ export const SUPPORTED_PAIRING_HASH_ALGS = ["sha512", "sha256"] as const;
 export type PairingHashAlgorithm = (typeof SUPPORTED_PAIRING_HASH_ALGS)[number];
 export const DEFAULT_PAIRING_HASH_ALG: PairingHashAlgorithm = "sha512";
 
-export type PairingDevicePlatform = "pc" | "mobile" | "web";
+export type PairingDevicePlatform = "pc" | "mobile" | "web" | "edge";
 
 export interface PairingDeviceMetadata {
 	deviceName?: string;
@@ -66,7 +66,7 @@ export interface PairedDeviceInfo {
 	lastSeenAt?: number;
 }
 
-const PAIRING_DEVICE_PLATFORMS = new Set<PairingDevicePlatform>(["pc", "mobile", "web"]);
+const PAIRING_DEVICE_PLATFORMS = new Set<PairingDevicePlatform>(["pc", "mobile", "web", "edge"]);
 
 function sanitizeDeviceName(value: unknown, identifier?: string): string | undefined {
 	return sanitizeOptionalDisplayName(value, identifier);
@@ -411,7 +411,12 @@ export class PairingStore {
 		};
 	}
 
-	verifyToken(token: string): { valid: boolean; tokenId?: string; scopes?: PairingTokenScope[] } {
+	verifyToken(token: string): {
+		valid: boolean;
+		tokenId?: string;
+		scopes?: PairingTokenScope[];
+		platform?: PairingDevicePlatform;
+	} {
 		if (!token || typeof token !== "string") {
 			return { valid: false };
 		}
@@ -419,6 +424,7 @@ export class PairingStore {
 		const candidateHashes: Partial<Record<PairingHashAlgorithm, Buffer>> = {};
 		let matchedId: string | undefined;
 		let matchedScopes: PairingTokenScope[] | undefined;
+		let matchedPlatform: PairingDevicePlatform | undefined;
 		for (const rec of this.tokens) {
 			if (!isSupportedPairingHashAlg(rec.hashAlg)) continue;
 			let candidateHash = candidateHashes[rec.hashAlg];
@@ -430,10 +436,18 @@ export class PairingStore {
 			if (constantTimeEqualBuffers(candidateHash, storedHash)) {
 				matchedId = rec.tokenId;
 				matchedScopes = [...(rec.scopes ?? DEFAULT_LEGACY_PAIRING_SCOPES)];
+				matchedPlatform = rec.platform;
 				rec.lastSeenAt = this.now();
 			}
 		}
-		return matchedId ? { valid: true, tokenId: matchedId, scopes: matchedScopes } : { valid: false };
+		return matchedId
+			? {
+					valid: true,
+					tokenId: matchedId,
+					scopes: matchedScopes,
+					...(matchedPlatform ? { platform: matchedPlatform } : {}),
+				}
+			: { valid: false };
 	}
 
 	isRevokedToken(token: string): boolean {

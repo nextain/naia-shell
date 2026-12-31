@@ -19,10 +19,12 @@ export type PairingTokenScope =
 	| "shell_tools:register"
 	| "shell_tools:result"
 	| "shell_tools:invoke"
-	| "workspace:sync";
+	| "workspace:sync"
+	| "edge:clock";
 
 export const DEFAULT_LEGACY_PAIRING_SCOPES: readonly PairingTokenScope[] = ["chat:stream", "approvals:decide", "shell_tools:register", "shell_tools:result"];
-export const ALL_PAIRING_SCOPES: readonly PairingTokenScope[] = [...DEFAULT_LEGACY_PAIRING_SCOPES, "shell_tools:invoke", "workspace:sync"];
+export const EDGE_PAIRING_SCOPES: readonly PairingTokenScope[] = ["edge:clock"];
+export const ALL_PAIRING_SCOPES: readonly PairingTokenScope[] = [...DEFAULT_LEGACY_PAIRING_SCOPES, "shell_tools:invoke", "workspace:sync", "edge:clock"];
 
 export type TurnTokenCapability =
 	| "permission_hook"
