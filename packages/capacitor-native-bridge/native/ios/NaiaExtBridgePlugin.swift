@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 import UIKit
 import UniformTypeIdentifiers
 import CryptoKit
@@ -132,6 +133,7 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
         let blobFile: String
         let bytesSha256: String
         let savedAtMs: Int64
+        let lastAccessedAtMs: Int64
         let docKey: String
         let byteLength: Int64
         let jsonUrl: URL
@@ -265,27 +267,39 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
         guard let raw = obj[key], !(raw is NSNull) else {
             return nil
         }
-        return try parseSafeIntValue(raw, key: key)
+        guard let parsed = parseSafeIntValue(raw) else {
+            throw NSError(domain: "NaiaExtBridge", code: 1, userInfo: [NSLocalizedDescriptionKey: "\(key) must be a safe non-negative integer"])
+        }
+        return parsed
     }
 
-    private static func parseSafeIntValue(_ raw: Any?, key: String) throws -> Int64 {
-        guard let raw = raw, !(raw is NSNull) else {
-            throw NSError(domain: "NaiaExtBridge", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing integer field: \(key)"])
-        }
-        if raw is Bool {
-            throw NSError(domain: "NaiaExtBridge", code: 1, userInfo: [NSLocalizedDescriptionKey: "Boolean is not a valid integer for \(key)"])
-        }
+    private static func parseSafeIntValue(_ raw: Any?) -> Int64? {
+        guard let raw = raw, !(raw is NSNull) else { return nil }
         if let num = raw as? NSNumber {
             if CFGetTypeID(num) == CFBooleanGetTypeID() {
-                throw NSError(domain: "NaiaExtBridge", code: 1, userInfo: [NSLocalizedDescriptionKey: "Boolean is not a valid integer for \(key)"])
+                return nil
             }
             let d = num.doubleValue
-            if !d.isFinite || floor(d) != d || d < 0 || d > Double(maxSafeJsInt) {
-                throw NSError(domain: "NaiaExtBridge", code: 1, userInfo: [NSLocalizedDescriptionKey: "\(key) out of safe integer range"])
+            guard d.isFinite, d >= 0, floor(d) == d, d <= Double(maxSafeJsInt) else {
+                return nil
             }
             return Int64(d)
         }
-        throw NSError(domain: "NaiaExtBridge", code: 1, userInfo: [NSLocalizedDescriptionKey: "\(key) must be a safe non-negative integer"])
+        if let i = raw as? Int {
+            guard i >= 0, Int64(i) <= maxSafeJsInt else { return nil }
+            return Int64(i)
+        }
+        if let i64 = raw as? Int64 {
+            guard i64 >= 0, i64 <= maxSafeJsInt else { return nil }
+            return i64
+        }
+        if let d = raw as? Double {
+            guard d.isFinite, d >= 0, floor(d) == d, d <= Double(maxSafeJsInt) else {
+                return nil
+            }
+            return Int64(d)
+        }
+        return nil
     }
 
     private static func randomHex(_ byteCount: Int) -> String {
@@ -482,73 +496,102 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
         contentTypes.append(.item)
 
         DispatchQueue.main.async { [weak self] in
-            guard let self = self, let viewController = self.bridge?.viewController else {
-                call.resolve(Self.errorResult("IO_ERROR", "iOS viewController unavailable"))
+            guard let self = self,
+                  let viewController = self.bridge?.viewController,
+                  viewController.viewIfLoaded?.window != nil,
+                  viewController.presentedViewController == nil else {
+                call.resolve(Self.errorResult("IO_ERROR", "Host view controller is unavailable or already presenting another modal"))
                 return
             }
 
             let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: true)
             picker.allowsMultipleSelection = false
 
+            let settleLock = NSLock()
+            var settled = false
+            let settleOnce: (() -> Void) -> Void = { action in
+                settleLock.lock()
+                if settled {
+                    settleLock.unlock()
+                    return
+                }
+                settled = true
+                settleLock.unlock()
+                action()
+            }
+
             var delegateId: UUID?
             let delegate = ExtBridgeDocumentPickerDelegate(
                 onPick: { [weak self] urls in
-                    if let id = delegateId {
-                        self?.releaseDelegate(id)
-                    }
-                    guard let pickedUrl = urls.first else {
-                        call.resolve(Self.errorResult("CANCELLED", "No file selected"))
-                        return
-                    }
-                    self?.ioQueue.async {
-                        defer {
-                            try? FileManager.default.removeItem(at: pickedUrl)
+                    settleOnce {
+                        if let id = delegateId {
+                            self?.releaseDelegate(id)
                         }
-                        let fileName = pickedUrl.lastPathComponent
-                        let ext = Self.extractLowercaseExtension(fileName)
-                        if !allowedExts.contains(ext) {
-                            call.resolve(Self.errorResult("INVALID_FORMAT", "Selected file extension is not permitted: \(fileName)"))
+                        guard let pickedUrl = urls.first else {
+                            call.resolve(Self.errorResult("CANCELLED", "No file selected"))
                             return
                         }
-                        let data: Data
-                        do {
-                            data = try Self.readBoundedFile(pickedUrl, maxBytes: Self.maxBytes)
-                        } catch ReadBoundedError.fileTooLarge {
-                            call.resolve(Self.errorResult("FILE_TOO_LARGE", "Selected file exceeds 25 MiB limit"))
-                            return
-                        } catch {
-                            call.resolve(Self.errorResult("IO_ERROR", "Failed reading selected file: \(error.localizedDescription)"))
-                            return
-                        }
+                        self?.ioQueue.async {
+                            defer {
+                                try? FileManager.default.removeItem(at: pickedUrl)
+                            }
+                            let fileName = pickedUrl.lastPathComponent
+                            let ext = Self.extractLowercaseExtension(fileName)
+                            if !allowedExts.contains(ext) {
+                                call.resolve(Self.errorResult("INVALID_FORMAT", "Selected file extension is not permitted: \(fileName)"))
+                                return
+                            }
+                            let data: Data
+                            do {
+                                data = try Self.readBoundedFile(pickedUrl, maxBytes: Self.maxBytes)
+                            } catch ReadBoundedError.fileTooLarge {
+                                call.resolve(Self.errorResult("FILE_TOO_LARGE", "Selected file exceeds 25 MiB limit"))
+                                return
+                            } catch {
+                                call.resolve(Self.errorResult("IO_ERROR", "Failed reading selected file: \(error.localizedDescription)"))
+                                return
+                            }
 
-                        if data.isEmpty {
-                            call.resolve(Self.errorResult("IO_ERROR", "Selected file is empty"))
-                            return
-                        }
-                        if !Self.matchesExtensionPairedMagic(ext, data: data) {
-                            call.resolve(Self.errorResult("INVALID_FORMAT", "File magic bytes do not match extension \(ext)"))
-                            return
-                        }
+                            if data.isEmpty {
+                                call.resolve(Self.errorResult("IO_ERROR", "Selected file is empty"))
+                                return
+                            }
+                            if !Self.matchesExtensionPairedMagic(ext, data: data) {
+                                call.resolve(Self.errorResult("INVALID_FORMAT", "File magic bytes do not match extension \(ext)"))
+                                return
+                            }
 
-                        call.resolve([
-                            "ok": true,
-                            "fileName": fileName,
-                            "bytesBase64": data.base64EncodedString(),
-                            "source": "local-file",
-                            "sourcePath": NSNull()
-                        ])
+                            call.resolve([
+                                "ok": true,
+                                "fileName": fileName,
+                                "bytesBase64": data.base64EncodedString(),
+                                "source": "local-file",
+                                "sourcePath": NSNull()
+                            ])
+                        }
                     }
                 },
                 onCancel: { [weak self] in
-                    if let id = delegateId {
-                        self?.releaseDelegate(id)
+                    settleOnce {
+                        if let id = delegateId {
+                            self?.releaseDelegate(id)
+                        }
+                        call.resolve(Self.errorResult("CANCELLED", "User cancelled file picker"))
                     }
-                    call.resolve(Self.errorResult("CANCELLED", "User cancelled file picker"))
                 }
             )
             delegateId = self.retainDelegate(delegate)
             picker.delegate = delegate
-            viewController.present(picker, animated: true, completion: nil)
+            viewController.present(picker, animated: true) { [weak self, weak picker] in
+                if picker?.presentingViewController == nil {
+                    settleOnce {
+                        if let id = delegateId {
+                            self?.releaseDelegate(id)
+                        }
+                        call.resolve(Self.errorResult("IO_ERROR", "Failed to present iOS file picker"))
+                    }
+                }
+            }
         }
     }
 
@@ -697,42 +740,72 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
         stageLock.unlock()
 
         DispatchQueue.main.async { [weak self] in
-            guard let self = self, let viewController = self.bridge?.viewController else {
+            guard let self = self,
+                  let viewController = self.bridge?.viewController,
+                  viewController.viewIfLoaded?.window != nil,
+                  viewController.presentedViewController == nil else {
                 self?.removeStagedExportAndCleanup(stageId)
-                call.resolve(Self.errorResult("IO_ERROR", "iOS viewController unavailable"))
+                call.resolve(Self.errorResult("IO_ERROR", "Host view controller is unavailable or already presenting another modal"))
                 return
             }
 
             let picker = UIDocumentPickerViewController(forExporting: [session.fileUrl], asCopy: true)
 
+            let settleLock = NSLock()
+            var settled = false
+            let settleOnce: (() -> Void) -> Void = { action in
+                settleLock.lock()
+                if settled {
+                    settleLock.unlock()
+                    return
+                }
+                settled = true
+                settleLock.unlock()
+                action()
+            }
+
             var delegateId: UUID?
             let delegate = ExtBridgeDocumentPickerDelegate(
                 onPick: { [weak self] urls in
-                    if let id = delegateId {
-                        self?.releaseDelegate(id)
+                    settleOnce {
+                        if let id = delegateId {
+                            self?.releaseDelegate(id)
+                        }
+                        self?.removeStagedExportAndCleanup(stageId)
+                        var res: [String: Any] = [
+                            "ok": true,
+                            "confirmed": true,
+                            "savedPath": urls.first?.absoluteString ?? session.fileUrl.lastPathComponent
+                        ]
+                        if let rev = session.docRevision {
+                            res["docRevision"] = rev
+                        }
+                        call.resolve(res)
                     }
-                    self?.removeStagedExportAndCleanup(stageId)
-                    var res: [String: Any] = [
-                        "ok": true,
-                        "confirmed": true,
-                        "savedPath": urls.first?.absoluteString ?? session.fileUrl.lastPathComponent
-                    ]
-                    if let rev = session.docRevision {
-                        res["docRevision"] = rev
-                    }
-                    call.resolve(res)
                 },
                 onCancel: { [weak self] in
-                    if let id = delegateId {
-                        self?.releaseDelegate(id)
+                    settleOnce {
+                        if let id = delegateId {
+                            self?.releaseDelegate(id)
+                        }
+                        self?.removeStagedExportAndCleanup(stageId)
+                        call.resolve(Self.errorResult("CANCELLED", "User cancelled export picker"))
                     }
-                    self?.removeStagedExportAndCleanup(stageId)
-                    call.resolve(Self.errorResult("CANCELLED", "User cancelled export picker"))
                 }
             )
             delegateId = self.retainDelegate(delegate)
             picker.delegate = delegate
-            viewController.present(picker, animated: true, completion: nil)
+            viewController.present(picker, animated: true) { [weak self, weak picker] in
+                if picker?.presentingViewController == nil {
+                    settleOnce {
+                        if let id = delegateId {
+                            self?.releaseDelegate(id)
+                        }
+                        self?.removeStagedExportAndCleanup(stageId)
+                        call.resolve(Self.errorResult("IO_ERROR", "Failed to present iOS export picker"))
+                    }
+                }
+            }
         }
     }
 
@@ -799,9 +872,12 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
             }
 
             DispatchQueue.main.async { [weak self] in
-                guard let self = self, let viewController = self.bridge?.viewController else {
+                guard let self = self,
+                      let viewController = self.bridge?.viewController,
+                      viewController.viewIfLoaded?.window != nil,
+                      viewController.presentedViewController == nil else {
                     try? FileManager.default.removeItem(at: shareDir)
-                    call.resolve(Self.errorResult("IO_ERROR", "iOS viewController unavailable"))
+                    call.resolve(Self.errorResult("IO_ERROR", "Host view controller is unavailable or already presenting another modal"))
                     return
                 }
 
@@ -817,22 +893,44 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
                     popover.permittedArrowDirections = []
                 }
 
+                let settleLock = NSLock()
+                var settled = false
+                let settleOnce: (() -> Void) -> Void = { action in
+                    settleLock.lock()
+                    if settled {
+                        settleLock.unlock()
+                        return
+                    }
+                    settled = true
+                    settleLock.unlock()
+                    action()
+                }
+
                 activityVC.completionWithItemsHandler = { _, completed, _, error in
-                    try? FileManager.default.removeItem(at: shareDir)
-                    if completed {
-                        call.resolve([
-                            "ok": true,
-                            "shared": true,
-                            "completionStatus": "completed"
-                        ])
-                    } else if let err = error {
-                        call.resolve(Self.errorResult("IO_ERROR", err.localizedDescription))
-                    } else {
-                        call.resolve(Self.errorResult("CANCELLED", "User cancelled share sheet"))
+                    settleOnce {
+                        try? FileManager.default.removeItem(at: shareDir)
+                        if completed {
+                            call.resolve([
+                                "ok": true,
+                                "shared": true,
+                                "completionStatus": "completed"
+                            ])
+                        } else if let err = error {
+                            call.resolve(Self.errorResult("IO_ERROR", err.localizedDescription))
+                        } else {
+                            call.resolve(Self.errorResult("CANCELLED", "User cancelled share sheet"))
+                        }
                     }
                 }
 
-                viewController.present(activityVC, animated: true, completion: nil)
+                viewController.present(activityVC, animated: true) { [weak activityVC] in
+                    if activityVC?.presentingViewController == nil {
+                        settleOnce {
+                            try? FileManager.default.removeItem(at: shareDir)
+                            call.resolve(Self.errorResult("IO_ERROR", "Failed to present iOS share sheet"))
+                        }
+                    }
+                }
             }
         }
     }
@@ -878,12 +976,14 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
             return nil
         }
         let savedAtMs = (record["savedAtMs"] as? NSNumber)?.int64Value ?? 0
+        let lastAccessedAtMs = (parsed["lastAccessedAtMs"] as? NSNumber)?.int64Value ?? savedAtMs
         let byteLength = (record["byteLength"] as? NSNumber)?.int64Value ?? 0
         return DraftEnvelope(
             record: record,
             blobFile: blobFile,
             bytesSha256: bytesSha256,
             savedAtMs: savedAtMs,
+            lastAccessedAtMs: lastAccessedAtMs,
             docKey: docKey,
             byteLength: byteLength,
             jsonUrl: jsonUrl
@@ -950,10 +1050,8 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
                 return ("INVALID_NAME", "Invalid raw sourcePath")
             }
         }
-        do {
-            _ = try parseSafeIntValue(record["docRevision"], key: "docRevision")
-        } catch {
-            return ("INVALID_REVISION", error.localizedDescription)
+        guard parseSafeIntValue(record["docRevision"]) != nil else {
+            return ("INVALID_REVISION", "docRevision must be a safe non-negative integer")
         }
         return nil
     }
@@ -1002,7 +1100,8 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
                     call.reject("Corrupted draft envelope", "IO_ERROR")
                     return
                 }
-                if Self.nowMs() - env.savedAtMs > Self.ttlMs {
+                let now = Self.nowMs()
+                if now - env.savedAtMs > Self.ttlMs {
                     try? FileManager.default.removeItem(at: jsonUrl)
                     try? FileManager.default.removeItem(at: appDir.appendingPathComponent(env.blobFile))
                     call.resolve(["record": NSNull()])
@@ -1014,6 +1113,24 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
                 if actualSha != env.bytesSha256 {
                     call.reject("Draft blob SHA-256 verification failed", "IO_ERROR")
                     return
+                }
+                // Best-effort atomic update of lastAccessedAtMs for true LRU without mutating record.savedAtMs.
+                let updatedLastAccessedAtMs = max(env.lastAccessedAtMs, now)
+                if updatedLastAccessedAtMs != env.lastAccessedAtMs {
+                    let touchedEnvelope: [String: Any] = [
+                        "record": env.record,
+                        "blobFile": env.blobFile,
+                        "bytesSha256": env.bytesSha256,
+                        "lastAccessedAtMs": updatedLastAccessedAtMs
+                    ]
+                    if let touchedData = try? JSONSerialization.data(withJSONObject: touchedEnvelope, options: []) {
+                        do {
+                            try Self.writeFileDurableAtomic(dirUrl: appDir, targetUrl: jsonUrl, data: touchedData, excludeBackup: true)
+                            try Self.syncDir(appDir)
+                        } catch {
+                            // Best-effort: never fail a valid draftGet read if access-time persistence fails.
+                        }
+                    }
                 }
                 call.resolve([
                     "record": env.record,
@@ -1051,7 +1168,12 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
 
                 let matched = live
                     .filter { keyPrefix == nil || $0.docKey.hasPrefix(keyPrefix!) }
-                    .sorted { $0.savedAtMs > $1.savedAtMs }
+                    .sorted {
+                        if $0.savedAtMs != $1.savedAtMs {
+                            return $0.savedAtMs > $1.savedAtMs
+                        }
+                        return $0.docKey < $1.docKey
+                    }
                     .map { $0.record }
 
                 call.resolve(["records": matched])
@@ -1127,6 +1249,7 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
                 storedRecord["savedAtMs"] = savedAtMs
                 storedRecord["byteLength"] = bytes.count
 
+                let lastAccessedAtMs = max(savedAtMs, now)
                 let bytesSha256 = Self.sha256Hex(bytes)
                 let newBlobName = "\(leaf)-\(Self.randomHex(16)).bin"
                 let newBlobUrl = appDir.appendingPathComponent(newBlobName)
@@ -1134,7 +1257,8 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
                 let envelopeObj: [String: Any] = [
                     "record": storedRecord,
                     "blobFile": newBlobName,
-                    "bytesSha256": bytesSha256
+                    "bytesSha256": bytesSha256,
+                    "lastAccessedAtMs": lastAccessedAtMs
                 ]
                 let envelopeData = try JSONSerialization.data(withJSONObject: envelopeObj, options: [])
 
@@ -1166,12 +1290,22 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
                 }
 
                 if otherEntries.count + 1 > Self.defaultMaxSnapshots {
-                    otherEntries.sort { $0.savedAtMs < $1.savedAtMs }
-                    let toEvict = otherEntries.count + 1 - Self.defaultMaxSnapshots
-                    for i in 0..<toEvict {
-                        let victim = otherEntries[i]
-                        try? FileManager.default.removeItem(at: victim.jsonUrl)
-                        try? FileManager.default.removeItem(at: appDir.appendingPathComponent(victim.blobFile))
+                    otherEntries.sort {
+                        if $0.lastAccessedAtMs != $1.lastAccessedAtMs {
+                            return $0.lastAccessedAtMs > $1.lastAccessedAtMs
+                        }
+                        if $0.savedAtMs != $1.savedAtMs {
+                            return $0.savedAtMs > $1.savedAtMs
+                        }
+                        return $0.docKey < $1.docKey
+                    }
+                    let keepCount = max(0, Self.defaultMaxSnapshots - 1)
+                    if otherEntries.count > keepCount {
+                        for i in keepCount..<otherEntries.count {
+                            let victim = otherEntries[i]
+                            try? FileManager.default.removeItem(at: victim.jsonUrl)
+                            try? FileManager.default.removeItem(at: appDir.appendingPathComponent(victim.blobFile))
+                        }
                     }
                 }
 

@@ -34,6 +34,7 @@ interface StageCapacitorModule {
 	IOS_EXT_BRIDGE_PLUGIN_DEST_REL: string;
 	ANDROID_FILE_PATHS_XML_REL: string;
 	IOS_BRIDGE_VIEW_CONTROLLER_DEST_REL: string;
+	patchAndroidManifestFileProvider: (xml: string) => string;
 	patchAndroidFilePathsXml: (xml: string) => string;
 	renderIosBridgeViewControllerSwift: (options?: {
 		includeLanPlugin?: boolean;
@@ -999,5 +1000,110 @@ describe("stage-capacitor-app native voice plugin staging", () => {
 		expect(pbxSrc).toContain("A1A100040000000000000002");
 		expect(pbxSrc).toContain("path = Plugins/NaiaExtBridgePlugin.swift;");
 		expect(pbxSrc).toContain("/* NaiaExtBridgePlugin.swift in Sources */");
+
+		// Slice 7 r1 blocker invariants on staged native plugin sources:
+		// (1) Swift CFBooleanGetTypeID check without `raw is Bool`
+		expect(swiftSrc).toContain("CFGetTypeID(num) == CFBooleanGetTypeID()");
+		expect(swiftSrc).not.toContain("if raw is Bool");
+		// (2) True LRU lastAccessedAtMs tracking & eviction in both Android Java & iOS Swift
+		expect(swiftSrc).toContain("let lastAccessedAtMs: Int64");
+		expect(swiftSrc).toContain("updatedLastAccessedAtMs");
+		expect(swiftSrc).toContain("return $0.lastAccessedAtMs > $1.lastAccessedAtMs");
+		expect(javaSrc).toContain("final long lastAccessedAtMs;");
+		expect(javaSrc).toContain("updatedLastAccessedAtMs");
+		expect(javaSrc).toContain(
+			"Long.compare(b.lastAccessedAtMs, a.lastAccessedAtMs)",
+		);
+		// (3) iOS occupied / unavailable viewController guard + present() completion refusal check
+		expect(swiftSrc).toContain("viewController.viewIfLoaded?.window != nil");
+		expect(swiftSrc).toContain("viewController.presentedViewController == nil");
+		expect(swiftSrc).toContain("picker?.presentingViewController == nil");
+		expect(swiftSrc).toContain("activityVC?.presentingViewController == nil");
+	});
+
+	it("creates res/xml/file_paths.xml when absent during Android staging and injects FileProvider into AndroidManifest.xml idempotently", async () => {
+		const {
+			ANDROID_FILE_PATHS_XML_REL,
+			patchAndroidFilePathsXml,
+			patchAndroidManifestFileProvider,
+			stageCapacitorApp,
+		} = await loadStageModule();
+		const distDir = createDistWithManifest();
+		const androidStageDir = createTempDir("naia-stage-android-no-filepaths-");
+		const manifestPath = join(
+			androidStageDir,
+			"android/app/src/main/AndroidManifest.xml",
+		);
+		const filePathsPath = join(androidStageDir, ANDROID_FILE_PATHS_XML_REL);
+
+		// Intentionally do NOT create res/xml/file_paths.xml before staging.
+		mkdirSync(join(androidStageDir, "android/app/src/main"), {
+			recursive: true,
+		});
+		writeFileSync(
+			manifestPath,
+			[
+				'<?xml version="1.0" encoding="utf-8"?>',
+				'<manifest xmlns:android="http://schemas.android.com/apk/res/android">',
+				"    <application>",
+				'        <activity android:name=".MainActivity">',
+				"        </activity>",
+				"    </application>",
+				"</manifest>",
+				"",
+			].join("\n"),
+			"utf8",
+		);
+		expect(existsSync(filePathsPath)).toBe(false);
+
+		const result = stageCapacitorApp({
+			platform: "android",
+			distDir,
+			stageDir: androidStageDir,
+			releaseTag: "v0.1.0-slice3b-test",
+			appId: "land.naia.app",
+			appName: "Naia",
+		});
+		expect(result.applied).toBe(true);
+
+		// file_paths.xml MUST be created even when absent before staging
+		expect(existsSync(filePathsPath)).toBe(true);
+		const createdFilePaths = readFileSync(filePathsPath, "utf8");
+		expect(createdFilePaths).toContain('<?xml version="1.0" encoding="utf-8"?>');
+		expect(createdFilePaths).toContain(
+			'<paths xmlns:android="http://schemas.android.com/apk/res/android">',
+		);
+		expect(createdFilePaths).toContain(
+			'<cache-path name="naia_ext_share" path="ext-share/" />',
+		);
+		expect(patchAndroidFilePathsXml(createdFilePaths)).toBe(createdFilePaths);
+
+		// AndroidManifest.xml MUST declare FileProvider referencing @xml/file_paths
+		const patchedManifest = readFileSync(manifestPath, "utf8");
+		expect(patchedManifest).toContain(
+			'android:name="androidx.core.content.FileProvider"',
+		);
+		expect(patchedManifest).toContain(
+			'android:authorities="${applicationId}.fileprovider"',
+		);
+		expect(patchedManifest).toContain('android:resource="@xml/file_paths"');
+
+		// Idempotency: re-patching or re-staging does not duplicate FileProvider
+		expect(patchAndroidManifestFileProvider(patchedManifest)).toBe(
+			patchedManifest,
+		);
+		stageCapacitorApp({
+			platform: "android",
+			distDir,
+			stageDir: androidStageDir,
+			releaseTag: "v0.1.0-slice3b-test",
+			appId: "land.naia.app",
+			appName: "Naia",
+		});
+		const restagedManifest = readFileSync(manifestPath, "utf8");
+		expect(
+			restagedManifest.match(/androidx\.core\.content\.FileProvider/g)?.length,
+		).toBe(1);
+		expect(readFileSync(filePathsPath, "utf8")).toBe(createdFilePaths);
 	});
 });

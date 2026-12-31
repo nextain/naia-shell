@@ -337,24 +337,59 @@ export function patchAndroidManifestOAuth(xml, options = {}) {
 	return xml.replace("</activity>", intent);
 }
 
-export function patchAndroidFilePathsXml(xml) {
+export function patchAndroidManifestFileProvider(xml) {
 	if (
-		xml.includes('name="naia_ext_share"') ||
-		xml.includes('path="ext-share/"')
+		xml.includes("androidx.core.content.FileProvider") ||
+		xml.includes("${applicationId}.fileprovider")
 	) {
 		return xml;
 	}
+	if (!xml.includes("</application>")) {
+		return xml;
+	}
+	const providerBlock = [
+		"        <provider",
+		'            android:name="androidx.core.content.FileProvider"',
+		'            android:authorities="${applicationId}.fileprovider"',
+		'            android:exported="false"',
+		'            android:grantUriPermissions="true">',
+		"            <meta-data",
+		'                android:name="android.support.FILE_PROVIDER_PATHS"',
+		'                android:resource="@xml/file_paths" />',
+		"        </provider>",
+		"    </application>",
+	].join("\n");
+	return xml.replace("</application>", providerBlock);
+}
+
+export function patchAndroidFilePathsXml(xml) {
+	const input = typeof xml === "string" ? xml : "";
+	if (
+		input.includes('name="naia_ext_share"') ||
+		input.includes('path="ext-share/"')
+	) {
+		return input;
+	}
 	const entry = '    <cache-path name="naia_ext_share" path="ext-share/" />';
-	if (/<paths\b[^>]*\/>/.test(xml)) {
-		return xml.replace(
+	if (/<paths\b[^>]*\/>/.test(input)) {
+		return input.replace(
 			/<paths(\b[^>]*?)\s*\/>/,
 			`<paths$1>\n${entry}\n</paths>`,
 		);
 	}
-	if (xml.includes("</paths>")) {
-		return xml.replace("</paths>", `${entry}\n</paths>`);
+	if (input.includes("</paths>")) {
+		return input.replace("</paths>", `${entry}\n</paths>`);
 	}
-	return xml;
+	if (input.trim().length === 0) {
+		return [
+			'<?xml version="1.0" encoding="utf-8"?>',
+			'<paths xmlns:android="http://schemas.android.com/apk/res/android">',
+			entry,
+			"</paths>",
+			"",
+		].join("\n");
+	}
+	return input;
 }
 
 const ANDROID_LAN_PLUGIN_IMPORT = "land.naia.capacitor.lan.NaiaLanBridgePlugin";
@@ -1150,19 +1185,20 @@ export function stageCapacitorApp(options) {
 			plan.deepLink.manifestRelativePath,
 		);
 		if (existsSync(androidManifestPath)) {
-			const updated = patchAndroidManifestOAuth(
+			let updated = patchAndroidManifestOAuth(
 				readFileSync(androidManifestPath, "utf8"),
 				plan.bridgeConfig,
 			);
+			updated = patchAndroidManifestFileProvider(updated);
 			writeFileSync(androidManifestPath, updated, "utf8");
 		}
 		const filePathsXmlPath = join(plan.stageDir, ANDROID_FILE_PATHS_XML_REL);
-		if (existsSync(filePathsXmlPath)) {
-			const updatedFilePaths = patchAndroidFilePathsXml(
-				readFileSync(filePathsXmlPath, "utf8"),
-			);
-			writeFileSync(filePathsXmlPath, updatedFilePaths, "utf8");
-		}
+		mkdirSync(dirname(filePathsXmlPath), { recursive: true });
+		const existingFilePaths = existsSync(filePathsXmlPath)
+			? readFileSync(filePathsXmlPath, "utf8")
+			: "";
+		const updatedFilePaths = patchAndroidFilePathsXml(existingFilePaths);
+		writeFileSync(filePathsXmlPath, updatedFilePaths, "utf8");
 		const mainActivityPath = findAndroidMainActivityPath(
 			plan.stageDir,
 			plan.bridgeConfig.appId,

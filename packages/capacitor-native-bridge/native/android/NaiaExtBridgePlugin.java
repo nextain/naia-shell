@@ -164,6 +164,7 @@ public class NaiaExtBridgePlugin extends Plugin {
         final String blobFile;
         final String bytesSha256;
         final long savedAtMs;
+        final long lastAccessedAtMs;
         final String docKey;
         final long byteLength;
         final File jsonFile;
@@ -173,6 +174,7 @@ public class NaiaExtBridgePlugin extends Plugin {
             String blobFile,
             String bytesSha256,
             long savedAtMs,
+            long lastAccessedAtMs,
             String docKey,
             long byteLength,
             File jsonFile
@@ -181,6 +183,7 @@ public class NaiaExtBridgePlugin extends Plugin {
             this.blobFile = blobFile;
             this.bytesSha256 = bytesSha256;
             this.savedAtMs = savedAtMs;
+            this.lastAccessedAtMs = lastAccessedAtMs;
             this.docKey = docKey;
             this.byteLength = byteLength;
             this.jsonFile = jsonFile;
@@ -942,11 +945,21 @@ public class NaiaExtBridgePlugin extends Plugin {
             }
             String docKey = record.optString("docKey", "");
             long savedAtMs = record.optLong("savedAtMs", 0L);
+            long lastAccessedAtMs = env.optLong("lastAccessedAtMs", savedAtMs);
             long byteLength = record.optLong("byteLength", 0L);
             if (!isValidDocKey(docKey)) {
                 return null;
             }
-            return new DraftEnvelope(record, blobFile, bytesSha256, savedAtMs, docKey, byteLength, jsonFile);
+            return new DraftEnvelope(
+                record,
+                blobFile,
+                bytesSha256,
+                savedAtMs,
+                lastAccessedAtMs,
+                docKey,
+                byteLength,
+                jsonFile
+            );
         } catch (Exception e) {
             return null;
         }
@@ -1095,6 +1108,22 @@ public class NaiaExtBridgePlugin extends Plugin {
                         call.reject("Draft blob SHA-256 verification failed", "IO_ERROR");
                         return;
                     }
+                    // Best-effort atomic update of lastAccessedAtMs for true LRU without mutating record.savedAtMs.
+                    long updatedLastAccessedAtMs = Math.max(env.lastAccessedAtMs, now);
+                    if (updatedLastAccessedAtMs != env.lastAccessedAtMs) {
+                        try {
+                            JSONObject touchedEnvelope = new JSONObject();
+                            touchedEnvelope.put("record", env.record);
+                            touchedEnvelope.put("blobFile", env.blobFile);
+                            touchedEnvelope.put("bytesSha256", env.bytesSha256);
+                            touchedEnvelope.put("lastAccessedAtMs", updatedLastAccessedAtMs);
+                            byte[] touchedBytes = touchedEnvelope.toString().getBytes(StandardCharsets.UTF_8);
+                            writeFileDurableAtomic(appDir, jsonFile, touchedBytes);
+                            syncDir(appDir);
+                        } catch (Exception ignored) {
+                            // Best-effort: never fail a valid draftGet read if access-time persistence fails.
+                        }
+                    }
                     JSObject res = new JSObject();
                     res.put("record", env.record);
                     res.put("bytesBase64", Base64.encodeToString(bytes, Base64.NO_WRAP));
@@ -1137,7 +1166,9 @@ public class NaiaExtBridgePlugin extends Plugin {
                     Collections.sort(matched, new Comparator<DraftEnvelope>() {
                         @Override
                         public int compare(DraftEnvelope a, DraftEnvelope b) {
-                            return Long.compare(b.savedAtMs, a.savedAtMs);
+                            int bySaved = Long.compare(b.savedAtMs, a.savedAtMs);
+                            if (bySaved != 0) return bySaved;
+                            return a.docKey.compareTo(b.docKey);
                         }
                     });
 
@@ -1226,6 +1257,7 @@ public class NaiaExtBridgePlugin extends Plugin {
                     storedRecord.put("savedAtMs", savedAtMs);
                     storedRecord.put("byteLength", bytes.length);
 
+                    long lastAccessedAtMs = Math.max(savedAtMs, now);
                     String bytesSha256 = sha256Hex(bytes);
                     String newBlobName = leaf + "-" + randomHex(16) + ".bin";
                     File newBlobFile = new File(appDir, newBlobName);
@@ -1234,6 +1266,7 @@ public class NaiaExtBridgePlugin extends Plugin {
                     envelopeJson.put("record", storedRecord);
                     envelopeJson.put("blobFile", newBlobName);
                     envelopeJson.put("bytesSha256", bytesSha256);
+                    envelopeJson.put("lastAccessedAtMs", lastAccessedAtMs);
                     byte[] envelopeBytes = envelopeJson.toString().getBytes(StandardCharsets.UTF_8);
 
                     boolean metadataRenamed = false;
@@ -1272,11 +1305,15 @@ public class NaiaExtBridgePlugin extends Plugin {
                         Collections.sort(otherEntries, new Comparator<DraftEnvelope>() {
                             @Override
                             public int compare(DraftEnvelope a, DraftEnvelope b) {
-                                return Long.compare(a.savedAtMs, b.savedAtMs);
+                                int byAccessed = Long.compare(b.lastAccessedAtMs, a.lastAccessedAtMs);
+                                if (byAccessed != 0) return byAccessed;
+                                int bySaved = Long.compare(b.savedAtMs, a.savedAtMs);
+                                if (bySaved != 0) return bySaved;
+                                return a.docKey.compareTo(b.docKey);
                             }
                         });
-                        int toEvict = otherEntries.size() + 1 - DEFAULT_MAX_SNAPSHOTS;
-                        for (int i = 0; i < toEvict; i++) {
+                        int keepCount = Math.max(0, DEFAULT_MAX_SNAPSHOTS - 1);
+                        for (int i = keepCount; i < otherEntries.size(); i++) {
                             DraftEnvelope victim = otherEntries.get(i);
                             //noinspection ResultOfMethodCallIgnored
                             victim.jsonFile.delete();
