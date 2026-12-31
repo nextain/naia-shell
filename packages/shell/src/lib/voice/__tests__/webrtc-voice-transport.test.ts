@@ -762,5 +762,71 @@ describe("webrtc-voice-transport", () => {
 			expect(releaseAudioSession).toHaveBeenCalledTimes(1);
 			expect(onDisconnect).toHaveBeenCalledTimes(1);
 		});
+
+		it("does not resolve connect() on iceConnectionState connected/completed alone before data channel opens or peer connection connects", async () => {
+			const rig = createFakeRtcRig();
+			rig.fakePc.connectionState = "connecting";
+			rig.fakeDc.readyState = "connecting";
+
+			const fetchImpl = vi.fn().mockResolvedValue({
+				ok: true,
+				status: 200,
+				text: async () => "v=0\r\no=- 9 9 IN IP4 127.0.0.1\r\ns=naia-answer\r\n",
+			});
+
+			const transport = createWebRtcVoiceTransport({
+				fetchImpl: fetchImpl as unknown as typeof fetch,
+				createPeerConnection: () => rig.fakePc,
+				getUserMedia: vi.fn().mockResolvedValue(rig.fakeStream),
+			});
+
+			let connectResolved = false;
+			const connectPromise = transport
+				.connect({
+					signalingUrl: "https://api.naia.land/v1/realtime/webrtc",
+					connectTimeoutMs: 5_000,
+				})
+				.then(() => {
+					connectResolved = true;
+				});
+
+			await vi.waitFor(() => {
+				expect(rig.setRemoteDescription).toHaveBeenCalledTimes(1);
+			});
+
+			rig.setIceConnectionState("connected");
+			await Promise.resolve();
+			await Promise.resolve();
+			expect(connectResolved).toBe(false);
+			expect(transport.isConnected).toBe(false);
+
+			rig.setIceConnectionState("completed");
+			await Promise.resolve();
+			await Promise.resolve();
+			expect(connectResolved).toBe(false);
+			expect(transport.isConnected).toBe(false);
+
+			rig.openDataChannel();
+			await connectPromise;
+			expect(connectResolved).toBe(true);
+			expect(transport.isConnected).toBe(true);
+
+			transport.sendText("hello");
+			expect(rig.sentMessages.length).toBeGreaterThanOrEqual(2);
+			const parsed = rig.sentMessages.map((m) => JSON.parse(m));
+			expect(parsed).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({
+						type: "conversation.item.create",
+						item: expect.objectContaining({
+							type: "message",
+							role: "user",
+							content: [{ type: "input_text", text: "hello" }],
+						}),
+					}),
+					expect.objectContaining({ type: "response.create" }),
+				]),
+			);
+		});
 	});
 });

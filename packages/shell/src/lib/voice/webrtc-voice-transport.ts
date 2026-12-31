@@ -172,12 +172,7 @@ function isPeerReady(
 	pc: WebRtcPeerConnectionLike,
 	dc: WebRtcDataChannelLike,
 ): boolean {
-	return (
-		dc.readyState === "open" ||
-		pc.connectionState === "connected" ||
-		pc.iceConnectionState === "connected" ||
-		pc.iceConnectionState === "completed"
-	);
+	return dc.readyState === "open" || pc.connectionState === "connected";
 }
 
 function getPreConnectFailureReason(
