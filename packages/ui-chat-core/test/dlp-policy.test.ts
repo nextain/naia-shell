@@ -47,6 +47,28 @@ describe("ui-chat-core dlp-policy", () => {
 		});
 	});
 
+	it("enforces fail-closed mode-a floor even when blockClipboardCopy: false and blockExternalLinks: false are explicitly passed", () => {
+		const res = evaluateDlpGuards(
+			{
+				mode: "mode-a",
+				blockClipboardCopy: false,
+				blockExternalLinks: false,
+			},
+			{
+				voiceEnabled: true,
+				attachmentsEnabled: true,
+				approvalCardsEnabled: true,
+				markdownLinksEnabled: true,
+			},
+		);
+		expect(res.mode).toBe("mode-a");
+		expect(res.blockClipboardCopy).toBe(true);
+		expect(res.blockExternalLinks).toBe(true);
+		expect(res.markdownLinksEnabled).toBe(false);
+		expect(res.voiceEnabled).toBe(false);
+		expect(res.watermarkText).toBeUndefined();
+	});
+
 	it("enforces mode-b guarded clipboard and external link blocks while respecting features.voiceEnabled", () => {
 		const withVoice = evaluateDlpGuards(
 			{ mode: "mode-b", watermarkText: "TENANT-B" },
