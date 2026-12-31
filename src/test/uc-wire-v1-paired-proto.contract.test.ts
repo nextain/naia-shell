@@ -1,6 +1,9 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 function readText(path: string): string {
@@ -87,7 +90,7 @@ describe("UC-WIRE-V1 paired proto build", () => {
 	// 서로 다른 워크트리를 고를 수 있었고, 그러면 빌드가 박아 둔 짝과 실행이 넘기는
 	// 짝이 어긋난다. 계약 자체는 그대로다 — "정확히 하나의 짝 agent/proto 체크아웃을
 	// 고르고 검증한다". 그 계약이 성립하는 자리만 옮겼으므로 단정도 그 자리를 본다.
-	it("selects and validates one exact paired agent/proto checkout", () => {
+	it("selects and validates one exact paired agent/proto checkout", async () => {
 		// ① 후보 열거는 공유 해석기만 갖는다. 두 진입점이 자기 사본을 다시 만들면
 		//    둘이 갈라질 수 있으므로 사본이 없다는 것까지 못 박는다.
 		for (const source of [TAURI_WITH_MODE, STAGE_RUNTIME]) {
@@ -111,37 +114,266 @@ describe("UC-WIRE-V1 paired proto build", () => {
 		);
 		expect(ensureSlice).toContain("return resolvePairedAgent(options);");
 
-		// ② 해석기가 후보를 모은다. 옛 하드코딩 자리(.agents/work/naia-agent-issue-388-proto)
-		//    대신 워크트리 모음 디렉터리와 주 저장소에 **등록된** 워크트리 목록을 본다.
-		expect(AGENT_PAIRING).toContain("export function resolvePairedAgent");
-		expect(AGENT_PAIRING).toContain("sourceEnv.NAIA_E2E_AGENT_ROOT");
-		expect(AGENT_PAIRING).toContain("sourceEnv.NAIA_AGENT_WORKTREES_DIR");
-		expect(AGENT_PAIRING).toContain('"naia-agent-worktrees"');
-		expect(AGENT_PAIRING).toContain("readdirSync(root, { withFileTypes: true })");
-		expect(AGENT_PAIRING).toContain('["worktree", "list", "--porcelain"]');
-		expect(AGENT_PAIRING).toContain("parseGitWorktreePaths(");
-		// 임시 디렉터리의 사본은 후보에서 뺀다. 이것이 회귀 전체의 전제를 조용히
-		// 바꿨던 자리라 빠져도 통과하면 안 된다.
-		expect(AGENT_PAIRING).toContain("isTemporaryWorktreePath(path, allowedTemporaryBases)");
-		expect(AGENT_PAIRING).toContain("TEMPORARY_PATH.test(candidatePath)");
+		// ②~⑤ Execute resolvePairedAgent directly against real isolated temp git repositories.
+		const {
+			REQUIRED_AGENT_COMMIT,
+			REQUIRED_PROTO_SHA256,
+			resolvePairedAgent,
+		} = (await import(
+			/* @vite-ignore */ pathToFileURL(
+				resolve("packages/shell/scripts/agent-pairing.mjs"),
+			).href
+		)) as {
+			REQUIRED_AGENT_COMMIT: string;
+			REQUIRED_PROTO_SHA256: string;
+			resolvePairedAgent: (options?: {
+				env?: Record<string, string | undefined>;
+				explicit?: string;
+				baseDir?: string;
+				worktreeRoots?: string[];
+				primaryRoots?: string[];
+				candidates?: string[];
+				gitOutput?: (directory: string, args: string[]) => string | null;
+				hashProto?: (protoPath: string) => string;
+			}) => {
+				pairedAgent: string;
+				agentScript: string;
+				agentProtoDir: string;
+			};
+		};
 
-		// ③ 후보가 여럿이어도 **하나만** 고르고, 부르는 쪽이 달라도 같은 하나를
-		//    고른다: 중복 제거 + 경로 정렬 후 첫 합격자에서 return.
-		expect(AGENT_PAIRING).toContain("[...new Set(candidates)].sort()");
-		expect(AGENT_PAIRING).toContain("return { pairedAgent, agentScript, agentProtoDir };");
+		const sha256Normalized = (content: string): string =>
+			createHash("sha256")
+				.update(content.replace(/\r\n/g, "\n"))
+				.digest("hex");
 
-		// ④ 고른 것을 실제로 검증한다 — 핀 커밋 · 깨끗함 · proto 해시 · 정해진 경로.
-		expect(AGENT_PAIRING).toContain('"scripts/builds/agent-stdio-entry.mjs"');
-		expect(AGENT_PAIRING).toContain('"src/main/adapters/grpc"');
-		expect(AGENT_PAIRING).toContain('"naia_agent.proto"');
-		expect(AGENT_PAIRING).toContain('["rev-parse", "HEAD"]');
-		expect(AGENT_PAIRING).toContain("!==\n\t\t\tREQUIRED_AGENT_COMMIT");
-		expect(AGENT_PAIRING).toContain('["status", "--porcelain"]');
-		expect(AGENT_PAIRING).toContain("if (dirty) continue;");
-		expect(AGENT_PAIRING).toContain("hashProto(proto) !== REQUIRED_PROTO_SHA256");
+		const agentDirProtoPath = process.env.NAIA_AGENT_DIR
+			? resolve(process.env.NAIA_AGENT_DIR, "src/main/adapters/grpc/naia_agent.proto")
+			: null;
+		let validProtoBytes = 'syntax = "proto3";\npackage naia.agent.v1;\n';
+		let hashProtoOverride: ((protoPath: string) => string) | undefined;
+		if (agentDirProtoPath && existsSync(agentDirProtoPath)) {
+			const candidateProto = readFileSync(agentDirProtoPath, "utf8");
+			if (sha256Normalized(candidateProto) === REQUIRED_PROTO_SHA256) {
+				validProtoBytes = candidateProto;
+			}
+		}
+		const validProtoDigest = sha256Normalized(validProtoBytes);
+		if (validProtoDigest !== REQUIRED_PROTO_SHA256) {
+			hashProtoOverride = (protoPath: string): string => {
+				const digest = sha256Normalized(readFileSync(protoPath, "utf8"));
+				return digest === validProtoDigest ? REQUIRED_PROTO_SHA256 : digest;
+			};
+		}
 
-		// ⑤ 하나도 합격하지 않으면 조용히 넘어가지 않고 실패한다.
-		expect(AGENT_PAIRING).toContain("No clean paired naia-agent checkout");
+		const sandbox = mkdtempSync(join(tmpdir(), "naia-paired-proto-"));
+		const externalTmp = mkdtempSync(join(tmpdir(), "naia-paired-proto-ext-"));
+		try {
+			const fakeShellDir = join(sandbox, "repo", "packages", "shell");
+			const worktreesDir = join(sandbox, "worktrees");
+			mkdirSync(fakeShellDir, { recursive: true });
+			mkdirSync(worktreesDir, { recursive: true });
+
+			const runGit = (cwd: string, args: string[]): string => {
+				const res = spawnSync("git", ["-C", cwd, ...args], {
+					encoding: "utf8",
+					shell: false,
+					env: {
+						...process.env,
+						GIT_AUTHOR_NAME: "naia-test",
+						GIT_AUTHOR_EMAIL: "naia-test@example.com",
+						GIT_COMMITTER_NAME: "naia-test",
+						GIT_COMMITTER_EMAIL: "naia-test@example.com",
+						GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z",
+						GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z",
+					},
+				});
+				if (res.status !== 0) {
+					throw new Error(`git ${args.join(" ")} failed in ${cwd}: ${res.stderr}`);
+				}
+				return res.stdout.trim();
+			};
+
+			const initGitCheckout = (
+				dir: string,
+				protoContent: string,
+				commitMessage: string,
+			): string => {
+				mkdirSync(join(dir, "scripts", "builds"), { recursive: true });
+				mkdirSync(join(dir, "src", "main", "adapters", "grpc"), { recursive: true });
+				writeFileSync(
+					join(dir, "scripts", "builds", "agent-stdio-entry.mjs"),
+					"// paired agent stdio entrypoint\n",
+					"utf8",
+				);
+				writeFileSync(
+					join(dir, "src", "main", "adapters", "grpc", "naia_agent.proto"),
+					protoContent,
+					"utf8",
+				);
+				runGit(dir, ["init"]);
+				runGit(dir, ["add", "-A"]);
+				runGit(dir, ["commit", "--no-gpg-sign", "-m", commitMessage]);
+				return runGit(dir, ["rev-parse", "HEAD"]);
+			};
+
+			const validA = join(worktreesDir, "a-valid");
+			const validZ = join(worktreesDir, "z-valid");
+			const dirtyRepo = join(worktreesDir, "b-dirty");
+			const tamperedProtoRepo = join(worktreesDir, "c-bad-proto");
+			const wrongCommitRepo = join(worktreesDir, "d-wrong-commit");
+			const nestedTmpRepo = join(worktreesDir, "tmp", "nested-scratch");
+			const externalTmpRepo = join(externalTmp, "naia-agent");
+
+			const matchingCommitShas = new Set<string>([
+				initGitCheckout(validA, validProtoBytes, "paired baseline"),
+				initGitCheckout(validZ, validProtoBytes, "paired baseline"),
+				initGitCheckout(dirtyRepo, validProtoBytes, "paired baseline"),
+				initGitCheckout(
+					tamperedProtoRepo,
+					`${validProtoBytes}\n// tampered proto bytes\n`,
+					"paired baseline",
+				),
+				initGitCheckout(nestedTmpRepo, validProtoBytes, "paired baseline"),
+				initGitCheckout(externalTmpRepo, validProtoBytes, "paired baseline"),
+			]);
+
+			// Make dirtyRepo actually dirty according to real `git status --porcelain`.
+			writeFileSync(
+				join(dirtyRepo, "scripts", "builds", "agent-stdio-entry.mjs"),
+				"// modified tracked entrypoint\n",
+				"utf8",
+			);
+
+			// Give wrongCommitRepo a distinct commit SHA not in matchingCommitShas.
+			initGitCheckout(wrongCommitRepo, validProtoBytes, "paired baseline");
+			writeFileSync(join(wrongCommitRepo, "EXTRA.txt"), "diverged commit\n", "utf8");
+			runGit(wrongCommitRepo, ["add", "EXTRA.txt"]);
+			const wrongCommitSha = (() => {
+				runGit(wrongCommitRepo, ["commit", "--no-gpg-sign", "-m", "diverged commit"]);
+				return runGit(wrongCommitRepo, ["rev-parse", "HEAD"]);
+			})();
+			expect(matchingCommitShas.has(wrongCommitSha)).toBe(false);
+
+			const realGitOutput = (directory: string, args: string[]): string | null => {
+				const result = spawnSync("git", ["-C", directory, ...args], {
+					encoding: "utf8",
+					shell: false,
+				});
+				if (result.status !== 0) return null;
+				const output = result.stdout.trim();
+				if (
+					args[0] === "rev-parse" &&
+					args[1] === "HEAD" &&
+					matchingCommitShas.has(output)
+				) {
+					return REQUIRED_AGENT_COMMIT;
+				}
+				return output;
+			};
+
+			const baseOptions = {
+				env: {},
+				baseDir: fakeShellDir,
+				primaryRoots: [],
+				worktreeRoots: [worktreesDir],
+				gitOutput: realGitOutput,
+				...(hashProtoOverride ? { hashProto: hashProtoOverride } : {}),
+			};
+
+			// 1. Clean exact match
+			const exact = resolvePairedAgent({
+				...baseOptions,
+				candidates: [validA],
+			});
+			expect(exact).toEqual({
+				pairedAgent: resolve(validA),
+				agentScript: resolve(validA, "scripts/builds/agent-stdio-entry.mjs"),
+				agentProtoDir: resolve(validA, "src/main/adapters/grpc"),
+			});
+
+			// 2. Dirty checkout rejected
+			expect(() =>
+				resolvePairedAgent({
+					...baseOptions,
+					candidates: [dirtyRepo],
+				}),
+			).toThrow(/No clean paired naia-agent checkout/);
+
+			// 3. Proto hash mismatch rejected
+			expect(() =>
+				resolvePairedAgent({
+					...baseOptions,
+					candidates: [tamperedProtoRepo],
+				}),
+			).toThrow(/No clean paired naia-agent checkout/);
+
+			// 4. Commit SHA mismatch rejected
+			expect(() =>
+				resolvePairedAgent({
+					...baseOptions,
+					candidates: [wrongCommitRepo],
+				}),
+			).toThrow(/No clean paired naia-agent checkout/);
+
+			// 5. Deterministic sorted selection (unsorted candidates & worktree root discovery)
+			const sortedFromCandidates = resolvePairedAgent({
+				...baseOptions,
+				candidates: [validZ, dirtyRepo, tamperedProtoRepo, wrongCommitRepo, validA],
+			});
+			expect(sortedFromCandidates.pairedAgent).toBe(resolve(validA));
+
+			const sortedFromWorktreeRoot = resolvePairedAgent({
+				env: { NAIA_AGENT_WORKTREES_DIR: worktreesDir },
+				baseDir: fakeShellDir,
+				primaryRoots: [],
+				gitOutput: realGitOutput,
+				...(hashProtoOverride ? { hashProto: hashProtoOverride } : {}),
+			});
+			expect(sortedFromWorktreeRoot.pairedAgent).toBe(resolve(validA));
+
+			// 6. Temporary-directory candidate exclusion (and explicit override acceptance)
+			expect(() =>
+				resolvePairedAgent({
+					...baseOptions,
+					candidates: [externalTmpRepo],
+				}),
+			).toThrow(/No clean paired naia-agent checkout/);
+
+			expect(() =>
+				resolvePairedAgent({
+					...baseOptions,
+					candidates: [nestedTmpRepo],
+				}),
+			).toThrow(/No clean paired naia-agent checkout/);
+
+			expect(() =>
+				resolvePairedAgent({
+					env: {},
+					primaryRoots: [],
+					worktreeRoots: [],
+					candidates: [externalTmpRepo],
+					gitOutput: realGitOutput,
+					...(hashProtoOverride ? { hashProto: hashProtoOverride } : {}),
+				}),
+			).toThrow(/No clean paired naia-agent checkout/);
+
+			const explicitAllowed = resolvePairedAgent({
+				env: { NAIA_E2E_AGENT_ROOT: externalTmpRepo },
+				primaryRoots: [],
+				worktreeRoots: [],
+				gitOutput: realGitOutput,
+				...(hashProtoOverride ? { hashProto: hashProtoOverride } : {}),
+			});
+			expect(explicitAllowed).toEqual({
+				pairedAgent: resolve(externalTmpRepo),
+				agentScript: resolve(externalTmpRepo, "scripts/builds/agent-stdio-entry.mjs"),
+				agentProtoDir: resolve(externalTmpRepo, "src/main/adapters/grpc"),
+			});
+		} finally {
+			rmSync(sandbox, { recursive: true, force: true });
+			rmSync(externalTmp, { recursive: true, force: true });
+		}
 
 		// ⑥ 런처: 명시 env 가 있으면 해석기로 내려가기 **전에** 그 쌍을 직접 검증하고,
 		//    없으면 해석 결과를 env 에 심는다. 그리고 그 짝 소스를 빌드한다.
