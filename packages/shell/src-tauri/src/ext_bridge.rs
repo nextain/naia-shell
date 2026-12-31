@@ -1219,11 +1219,24 @@ impl DraftStoreCore {
         Ok(app_dir)
     }
 
+    #[allow(dead_code)]
     fn read_all_app_entries_pruning_expired(
         &self,
         app_dir: &Path,
         now_ms: u64,
     ) -> Result<Vec<(PathBuf, PathBuf, TempRecoveryMetadata)>, DraftStoreErr> {
+        self.read_all_app_entries_pruning_expired_with_sync(app_dir, now_ms, sync_dir)
+    }
+
+    fn read_all_app_entries_pruning_expired_with_sync<F>(
+        &self,
+        app_dir: &Path,
+        now_ms: u64,
+        mut sync_app_dir: F,
+    ) -> Result<Vec<(PathBuf, PathBuf, TempRecoveryMetadata)>, DraftStoreErr>
+    where
+        F: FnMut(&Path) -> std::io::Result<()>,
+    {
         if !app_dir.exists() {
             return Ok(Vec::new());
         }
@@ -1234,6 +1247,7 @@ impl DraftStoreCore {
         let mut out = Vec::new();
         let mut referenced_blobs = HashSet::new();
         let mut bin_candidates: Vec<(String, PathBuf)> = Vec::new();
+        let mut stale_leaves: Vec<String> = Vec::new();
 
         for entry in read_dir {
             let Ok(entry) = entry else { continue };
@@ -1261,25 +1275,36 @@ impl DraftStoreCore {
             }
             let Ok((envelope, blob_path)) = Self::read_envelope(app_dir, &path, leaf) else {
                 let _ = fs::remove_file(&path);
-                let _ = Self::remove_leaf_blobs(app_dir, leaf, None);
+                stale_leaves.push(leaf.to_string());
                 continue;
             };
             if self.is_expired(envelope.record.saved_at_ms, now_ms)
                 || !is_regular_non_symlink_file(&blob_path)
             {
                 let _ = fs::remove_file(&path);
-                let _ = fs::remove_file(&blob_path);
-                let _ = Self::remove_leaf_blobs(app_dir, leaf, None);
+                stale_leaves.push(leaf.to_string());
                 continue;
             }
             referenced_blobs.insert(envelope.blob_file);
             out.push((path, blob_path, envelope.record));
         }
 
-        // Sweep any unreferenced stale <leaf>-*.bin or legacy <leaf>.bin files.
-        for (name, path) in bin_candidates {
-            if !referenced_blobs.contains(&name) {
+        // Collect unreferenced stale <leaf>-*.bin or legacy <leaf>.bin files and
+        // ONLY sweep them after syncing app_dir so an unsynced metadata rename's
+        // retained fallback blob is never deleted before the directory entry is durable.
+        let unreferenced_bins: Vec<PathBuf> = bin_candidates
+            .into_iter()
+            .filter_map(|(name, path)| (!referenced_blobs.contains(&name)).then_some(path))
+            .collect();
+
+        if (!unreferenced_bins.is_empty() || !stale_leaves.is_empty())
+            && sync_app_dir(app_dir).is_ok()
+        {
+            for path in unreferenced_bins {
                 let _ = fs::remove_file(&path);
+            }
+            for leaf in stale_leaves {
+                let _ = Self::remove_leaf_blobs(app_dir, &leaf, None);
             }
         }
 
@@ -1362,6 +1387,20 @@ impl DraftStoreCore {
         key_prefix: Option<&str>,
         now_ms: u64,
     ) -> Result<Vec<TempRecoveryMetadata>, DraftStoreErr> {
+        self.list_with_dir_sync(account_scope_hash, app_id, key_prefix, now_ms, sync_dir)
+    }
+
+    fn list_with_dir_sync<S>(
+        &self,
+        account_scope_hash: &str,
+        app_id: &str,
+        key_prefix: Option<&str>,
+        now_ms: u64,
+        sync_app_dir: S,
+    ) -> Result<Vec<TempRecoveryMetadata>, DraftStoreErr>
+    where
+        S: FnMut(&Path) -> std::io::Result<()>,
+    {
         let app_dir = self.app_dir(account_scope_hash, app_id)?;
         if let Some(prefix) = key_prefix {
             if !validate_key_prefix(prefix) {
@@ -1371,7 +1410,8 @@ impl DraftStoreCore {
         let _guard = draft_store_mutex()
             .lock()
             .map_err(|_| DraftStoreErr::new("IO_ERROR", "Draft store lock poisoned"))?;
-        let entries = self.read_all_app_entries_pruning_expired(&app_dir, now_ms)?;
+        let entries =
+            self.read_all_app_entries_pruning_expired_with_sync(&app_dir, now_ms, sync_app_dir)?;
         let mut records: Vec<TempRecoveryMetadata> = entries
             .into_iter()
             .map(|(_, _, record)| record)
@@ -1419,7 +1459,7 @@ impl DraftStoreCore {
     ) -> Result<u64, DraftStoreErr>
     where
         F: FnOnce(&Path, &[u8]) -> std::io::Result<()>,
-        S: FnOnce(&Path) -> std::io::Result<()>,
+        S: Fn(&Path) -> std::io::Result<()>,
     {
         let _ = self.app_dir(account_scope_hash, app_id)?;
         if !validate_doc_key(&record.doc_key) {
@@ -1465,7 +1505,11 @@ impl DraftStoreCore {
         };
 
         // Prune expired and collect other existing entries (excluding overwritten docKey).
-        let existing = self.read_all_app_entries_pruning_expired(&app_dir, now_ms)?;
+        let existing = self.read_all_app_entries_pruning_expired_with_sync(
+            &app_dir,
+            now_ms,
+            &sync_metadata_dir,
+        )?;
         let mut others: Vec<(PathBuf, PathBuf, TempRecoveryMetadata)> = existing
             .into_iter()
             .filter(|(_, _, rec)| rec.doc_key != record.doc_key)
@@ -2668,15 +2712,33 @@ mod tests {
         let new_blob_path = app_dir.join(&committed_envelope.blob_file);
         assert!(new_blob_path.exists());
 
-        // get() returns the exact intact (record_v2, bytes_v2) pair.
+        // 1) While dir sync is still failing, list_with_dir_sync returns [record_v2]
+        //    AND preserves the retained legacy <leaf>.bin as well as new_blob_path.
+        let listed_while_unsynced = store
+            .list_with_dir_sync(&scope, app_id, None, 2_000, |_dir| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Other,
+                    "dir sync still failing",
+                ))
+            })
+            .unwrap();
+        assert_eq!(listed_while_unsynced, vec![rec_v2.clone()]);
+        assert!(legacy_bin_path.exists());
+        assert!(new_blob_path.exists());
+
+        // 2) get() returns the exact intact (record_v2, bytes_v2) pair.
         let (got_rec, got_bytes) = store.get(&scope, app_id, doc_key, 2_000).unwrap();
         assert_eq!(got_rec.unwrap(), rec_v2);
         assert_eq!(got_bytes.unwrap(), bytes_v2);
 
-        // list() succeeds and returns [record_v2] without losing the draft.
-        let listed = store.list(&scope, app_id, None, 2_000).unwrap();
-        assert_eq!(listed, vec![rec_v2]);
+        // 3) Once dir sync recovers, list_with_dir_sync(..., sync_dir) returns [record_v2],
+        //    keeps new_blob_path intact, and only now sweeps the unreferenced legacy <leaf>.bin.
+        let listed_after_recovery = store
+            .list_with_dir_sync(&scope, app_id, None, 2_000, sync_dir)
+            .unwrap();
+        assert_eq!(listed_after_recovery, vec![rec_v2]);
         assert!(new_blob_path.exists());
+        assert!(!legacy_bin_path.exists());
     }
 
     #[test]
