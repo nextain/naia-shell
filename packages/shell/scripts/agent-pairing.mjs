@@ -142,6 +142,8 @@ export function resolvePairedAgent(options = {}) {
 			createHash("sha256")
 				.update(readFileSync(path, "utf8").replace(/\r\n/g, "\n"))
 				.digest("hex"));
+	const requiredCommit = options.requiredCommit ?? REQUIRED_AGENT_COMMIT;
+	const requiredProtoSha256 = options.requiredProtoSha256 ?? REQUIRED_PROTO_SHA256;
 
 	// 임시 디렉터리에 만든 워크트리는 짝이 아니다.
 	//
@@ -195,7 +197,7 @@ export function resolvePairedAgent(options = {}) {
 		if (!existsSync(agentScript) || !existsSync(proto)) continue;
 		if (
 			readGitOutput(pairedAgent, ["rev-parse", "HEAD"]) !==
-			REQUIRED_AGENT_COMMIT
+			requiredCommit
 		)
 			continue;
 		// 크래시 복구 lease 는 순수 런타임 산출물이라 더러움으로 세지 않는다.
@@ -210,12 +212,12 @@ export function resolvePairedAgent(options = {}) {
 						!/\.agents[\\/]session-contracts[\\/]\.recovery[\\/]/.test(line),
 				);
 		if (dirty) continue;
-		if (hashProto(proto) !== REQUIRED_PROTO_SHA256) continue;
+		if (hashProto(proto) !== requiredProtoSha256) continue;
 		return { pairedAgent, agentScript, agentProtoDir };
 	}
 	const where = explicit ? ` under ${explicit}` : ` under ${worktreeRoots.join(", ")}`;
 	throw new Error(
-		`No clean paired naia-agent checkout contains ${REQUIRED_AGENT_COMMIT}${where}\n  Prepare it with: ${PREPARE_PAIRED_AGENT_COMMAND}`,
+		`No clean paired naia-agent checkout contains ${requiredCommit}${where}\n  Prepare it with: ${PREPARE_PAIRED_AGENT_COMMAND}`,
 	);
 }
 

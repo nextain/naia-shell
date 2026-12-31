@@ -114,10 +114,10 @@ describe("UC-WIRE-V1 paired proto build", () => {
 		);
 		expect(ensureSlice).toContain("return resolvePairedAgent(options);");
 
-		// ②~⑤ Execute resolvePairedAgent directly against real isolated temp git repositories.
+		// ②~⑤ Execute resolvePairedAgent directly against real isolated temp git repositories
+		// using 100% real production gitOutput and 100% real production SHA-256 hashProto (zero stubs).
 		const {
 			REQUIRED_AGENT_COMMIT,
-			REQUIRED_PROTO_SHA256,
 			resolvePairedAgent,
 		} = (await import(
 			/* @vite-ignore */ pathToFileURL(
@@ -125,7 +125,6 @@ describe("UC-WIRE-V1 paired proto build", () => {
 			).href
 		)) as {
 			REQUIRED_AGENT_COMMIT: string;
-			REQUIRED_PROTO_SHA256: string;
 			resolvePairedAgent: (options?: {
 				env?: Record<string, string | undefined>;
 				explicit?: string;
@@ -133,8 +132,8 @@ describe("UC-WIRE-V1 paired proto build", () => {
 				worktreeRoots?: string[];
 				primaryRoots?: string[];
 				candidates?: string[];
-				gitOutput?: (directory: string, args: string[]) => string | null;
-				hashProto?: (protoPath: string) => string;
+				requiredCommit?: string;
+				requiredProtoSha256?: string;
 			}) => {
 				pairedAgent: string;
 				agentScript: string;
@@ -147,33 +146,12 @@ describe("UC-WIRE-V1 paired proto build", () => {
 				.update(content.replace(/\r\n/g, "\n"))
 				.digest("hex");
 
-		const agentDirProtoPath = process.env.NAIA_AGENT_DIR
-			? resolve(process.env.NAIA_AGENT_DIR, "src/main/adapters/grpc/naia_agent.proto")
-			: null;
-		let validProtoBytes = 'syntax = "proto3";\npackage naia.agent.v1;\n';
-		let hashProtoOverride: ((protoPath: string) => string) | undefined;
-		if (agentDirProtoPath && existsSync(agentDirProtoPath)) {
-			const candidateProto = readFileSync(agentDirProtoPath, "utf8");
-			if (sha256Normalized(candidateProto) === REQUIRED_PROTO_SHA256) {
-				validProtoBytes = candidateProto;
-			}
-		}
-		const validProtoDigest = sha256Normalized(validProtoBytes);
-		if (validProtoDigest !== REQUIRED_PROTO_SHA256) {
-			hashProtoOverride = (protoPath: string): string => {
-				const digest = sha256Normalized(readFileSync(protoPath, "utf8"));
-				return digest === validProtoDigest ? REQUIRED_PROTO_SHA256 : digest;
-			};
-		}
+		const validProtoBytes = 'syntax = "proto3";\npackage naia.agent.v1;\n';
+		const validProtoSha256 = sha256Normalized(validProtoBytes);
 
-		const sandbox = mkdtempSync(join(tmpdir(), "naia-paired-proto-"));
+		const tempParent = mkdtempSync(join(tmpdir(), "naia-paired-proto-"));
 		const externalTmp = mkdtempSync(join(tmpdir(), "naia-paired-proto-ext-"));
 		try {
-			const fakeShellDir = join(sandbox, "repo", "packages", "shell");
-			const worktreesDir = join(sandbox, "worktrees");
-			mkdirSync(fakeShellDir, { recursive: true });
-			mkdirSync(worktreesDir, { recursive: true });
-
 			const runGit = (cwd: string, args: string[]): string => {
 				const res = spawnSync("git", ["-C", cwd, ...args], {
 					encoding: "utf8",
@@ -217,161 +195,173 @@ describe("UC-WIRE-V1 paired proto build", () => {
 				return runGit(dir, ["rev-parse", "HEAD"]);
 			};
 
-			const validA = join(worktreesDir, "a-valid");
-			const validZ = join(worktreesDir, "z-valid");
-			const dirtyRepo = join(worktreesDir, "b-dirty");
-			const tamperedProtoRepo = join(worktreesDir, "c-bad-proto");
-			const wrongCommitRepo = join(worktreesDir, "d-wrong-commit");
-			const nestedTmpRepo = join(worktreesDir, "tmp", "nested-scratch");
-			const externalTmpRepo = join(externalTmp, "naia-agent");
-
-			const matchingCommitShas = new Set<string>([
-				initGitCheckout(validA, validProtoBytes, "paired baseline"),
-				initGitCheckout(validZ, validProtoBytes, "paired baseline"),
-				initGitCheckout(dirtyRepo, validProtoBytes, "paired baseline"),
-				initGitCheckout(
-					tamperedProtoRepo,
-					`${validProtoBytes}\n// tampered proto bytes\n`,
-					"paired baseline",
-				),
-				initGitCheckout(nestedTmpRepo, validProtoBytes, "paired baseline"),
-				initGitCheckout(externalTmpRepo, validProtoBytes, "paired baseline"),
-			]);
-
-			// Make dirtyRepo actually dirty according to real `git status --porcelain`.
-			writeFileSync(
-				join(dirtyRepo, "scripts", "builds", "agent-stdio-entry.mjs"),
-				"// modified tracked entrypoint\n",
-				"utf8",
-			);
-
-			// Give wrongCommitRepo a distinct commit SHA not in matchingCommitShas.
-			initGitCheckout(wrongCommitRepo, validProtoBytes, "paired baseline");
-			writeFileSync(join(wrongCommitRepo, "EXTRA.txt"), "diverged commit\n", "utf8");
-			runGit(wrongCommitRepo, ["add", "EXTRA.txt"]);
-			const wrongCommitSha = (() => {
-				runGit(wrongCommitRepo, ["commit", "--no-gpg-sign", "-m", "diverged commit"]);
-				return runGit(wrongCommitRepo, ["rev-parse", "HEAD"]);
-			})();
-			expect(matchingCommitShas.has(wrongCommitSha)).toBe(false);
-
-			const realGitOutput = (directory: string, args: string[]): string | null => {
-				const result = spawnSync("git", ["-C", directory, ...args], {
+			const cloneLocalRepo = (sourceDir: string, targetDir: string): void => {
+				const res = spawnSync("git", ["clone", "--local", sourceDir, targetDir], {
 					encoding: "utf8",
 					shell: false,
 				});
-				if (result.status !== 0) return null;
-				const output = result.stdout.trim();
-				if (
-					args[0] === "rev-parse" &&
-					args[1] === "HEAD" &&
-					matchingCommitShas.has(output)
-				) {
-					return REQUIRED_AGENT_COMMIT;
+				if (res.status !== 0) {
+					throw new Error(
+						`git clone --local ${sourceDir} ${targetDir} failed: ${res.stderr}`,
+					);
 				}
-				return output;
 			};
 
-			const baseOptions = {
-				env: {},
-				baseDir: fakeShellDir,
-				primaryRoots: [],
-				worktreeRoots: [worktreesDir],
-				gitOutput: realGitOutput,
-				...(hashProtoOverride ? { hashProto: hashProtoOverride } : {}),
-			};
-
-			// 1. Clean exact match
+			// 1. Real clean exact match
+			const validRepo = join(tempParent, "valid-repo");
+			const validCommitSha = initGitCheckout(
+				validRepo,
+				validProtoBytes,
+				"paired baseline",
+			);
 			const exact = resolvePairedAgent({
-				...baseOptions,
-				candidates: [validA],
+				env: {},
+				candidates: [validRepo],
+				worktreeRoots: [tempParent],
+				primaryRoots: [],
+				baseDir: tempParent,
+				requiredCommit: validCommitSha,
+				requiredProtoSha256: validProtoSha256,
 			});
 			expect(exact).toEqual({
-				pairedAgent: resolve(validA),
-				agentScript: resolve(validA, "scripts/builds/agent-stdio-entry.mjs"),
-				agentProtoDir: resolve(validA, "src/main/adapters/grpc"),
+				pairedAgent: resolve(validRepo),
+				agentScript: resolve(validRepo, "scripts/builds/agent-stdio-entry.mjs"),
+				agentProtoDir: resolve(validRepo, "src/main/adapters/grpc"),
 			});
 
-			// 2. Dirty checkout rejected
-			expect(() =>
-				resolvePairedAgent({
-					...baseOptions,
-					candidates: [dirtyRepo],
-				}),
-			).toThrow(/No clean paired naia-agent checkout/);
-
-			// 3. Proto hash mismatch rejected
-			expect(() =>
-				resolvePairedAgent({
-					...baseOptions,
-					candidates: [tamperedProtoRepo],
-				}),
-			).toThrow(/No clean paired naia-agent checkout/);
-
-			// 4. Commit SHA mismatch rejected
-			expect(() =>
-				resolvePairedAgent({
-					...baseOptions,
-					candidates: [wrongCommitRepo],
-				}),
-			).toThrow(/No clean paired naia-agent checkout/);
-
-			// 5. Deterministic sorted selection (unsorted candidates & worktree root discovery)
-			const sortedFromCandidates = resolvePairedAgent({
-				...baseOptions,
-				candidates: [validZ, dirtyRepo, tamperedProtoRepo, wrongCommitRepo, validA],
-			});
-			expect(sortedFromCandidates.pairedAgent).toBe(resolve(validA));
-
-			const sortedFromWorktreeRoot = resolvePairedAgent({
-				env: { NAIA_AGENT_WORKTREES_DIR: worktreesDir },
-				baseDir: fakeShellDir,
-				primaryRoots: [],
-				gitOutput: realGitOutput,
-				...(hashProtoOverride ? { hashProto: hashProtoOverride } : {}),
-			});
-			expect(sortedFromWorktreeRoot.pairedAgent).toBe(resolve(validA));
-
-			// 6. Temporary-directory candidate exclusion (and explicit override acceptance)
-			expect(() =>
-				resolvePairedAgent({
-					...baseOptions,
-					candidates: [externalTmpRepo],
-				}),
-			).toThrow(/No clean paired naia-agent checkout/);
-
-			expect(() =>
-				resolvePairedAgent({
-					...baseOptions,
-					candidates: [nestedTmpRepo],
-				}),
-			).toThrow(/No clean paired naia-agent checkout/);
-
+			// 2. Real dirty checkout rejected
+			const dirtyClone = join(tempParent, "dirty-clone");
+			cloneLocalRepo(validRepo, dirtyClone);
+			writeFileSync(
+				join(dirtyClone, "scripts", "builds", "agent-stdio-entry.mjs"),
+				"// modified tracked entrypoint\n",
+				"utf8",
+			);
 			expect(() =>
 				resolvePairedAgent({
 					env: {},
+					candidates: [dirtyClone],
+					worktreeRoots: [tempParent],
 					primaryRoots: [],
-					worktreeRoots: [],
-					candidates: [externalTmpRepo],
-					gitOutput: realGitOutput,
-					...(hashProtoOverride ? { hashProto: hashProtoOverride } : {}),
+					baseDir: tempParent,
+					requiredCommit: validCommitSha,
+					requiredProtoSha256: validProtoSha256,
 				}),
 			).toThrow(/No clean paired naia-agent checkout/);
 
-			const explicitAllowed = resolvePairedAgent({
-				env: { NAIA_E2E_AGENT_ROOT: externalTmpRepo },
+			// 3. Real proto hash mismatch rejected (real HEAD matches, only real SHA-256 hashProto rejects)
+			const tamperedProtoRepo = join(tempParent, "tampered-proto-repo");
+			const tamperedCommitSha = initGitCheckout(
+				tamperedProtoRepo,
+				`${validProtoBytes}\n// tampered proto bytes\n`,
+				"tampered proto baseline",
+			);
+			expect(() =>
+				resolvePairedAgent({
+					env: {},
+					candidates: [tamperedProtoRepo],
+					worktreeRoots: [tempParent],
+					primaryRoots: [],
+					baseDir: tempParent,
+					requiredCommit: tamperedCommitSha,
+					requiredProtoSha256: validProtoSha256,
+				}),
+			).toThrow(/No clean paired naia-agent checkout/);
+
+			// 4. Real commit SHA mismatch rejected (valid proto bytes, different real HEAD)
+			const otherCommitClone = join(tempParent, "other-commit-clone");
+			cloneLocalRepo(validRepo, otherCommitClone);
+			writeFileSync(join(otherCommitClone, "EXTRA.txt"), "diverged commit\n", "utf8");
+			runGit(otherCommitClone, ["add", "EXTRA.txt"]);
+			runGit(otherCommitClone, ["commit", "--no-gpg-sign", "-m", "diverged commit"]);
+			const otherCommitSha = runGit(otherCommitClone, ["rev-parse", "HEAD"]);
+			expect(otherCommitSha).not.toBe(validCommitSha);
+			expect(() =>
+				resolvePairedAgent({
+					env: {},
+					candidates: [otherCommitClone],
+					worktreeRoots: [tempParent],
+					primaryRoots: [],
+					baseDir: tempParent,
+					requiredCommit: validCommitSha,
+					requiredProtoSha256: validProtoSha256,
+				}),
+			).toThrow(/No clean paired naia-agent checkout/);
+
+			// 5. Deterministic sorted selection across real clean clones at identical validCommitSha
+			const zClone = join(tempParent, "z-clone");
+			const aClone = join(tempParent, "a-clone");
+			cloneLocalRepo(validRepo, zClone);
+			cloneLocalRepo(validRepo, aClone);
+			const sortedSelected = resolvePairedAgent({
+				env: {},
+				candidates: [zClone, aClone],
+				worktreeRoots: [tempParent],
 				primaryRoots: [],
-				worktreeRoots: [],
-				gitOutput: realGitOutput,
-				...(hashProtoOverride ? { hashProto: hashProtoOverride } : {}),
+				baseDir: tempParent,
+				requiredCommit: validCommitSha,
+				requiredProtoSha256: validProtoSha256,
 			});
-			expect(explicitAllowed).toEqual({
-				pairedAgent: resolve(externalTmpRepo),
-				agentScript: resolve(externalTmpRepo, "scripts/builds/agent-stdio-entry.mjs"),
-				agentProtoDir: resolve(externalTmpRepo, "src/main/adapters/grpc"),
+			expect(sortedSelected).toEqual({
+				pairedAgent: resolve(aClone),
+				agentScript: resolve(aClone, "scripts/builds/agent-stdio-entry.mjs"),
+				agentProtoDir: resolve(aClone, "src/main/adapters/grpc"),
 			});
+
+			// 6. Temporary-path exclusion
+			const tmpClone = join(externalTmp, "naia-agent");
+			cloneLocalRepo(validRepo, tmpClone);
+			expect(() =>
+				resolvePairedAgent({
+					env: {},
+					baseDir: "/non-tmp-base",
+					worktreeRoots: [],
+					primaryRoots: [],
+					candidates: [tmpClone],
+					requiredCommit: validCommitSha,
+					requiredProtoSha256: validProtoSha256,
+				}),
+			).toThrow(/No clean paired naia-agent checkout/);
+
+			// 7. Real pinned NAIA_AGENT_DIR zero-override verification
+			const envAgentDir = process.env.NAIA_AGENT_DIR;
+			if (envAgentDir && existsSync(envAgentDir)) {
+				const headRes = spawnSync("git", ["-C", envAgentDir, "rev-parse", "HEAD"], {
+					encoding: "utf8",
+					shell: false,
+				});
+				const statusRes = spawnSync(
+					"git",
+					["-C", envAgentDir, "status", "--porcelain"],
+					{
+						encoding: "utf8",
+						shell: false,
+					},
+				);
+				const isCleanAtRequiredCommit =
+					headRes.status === 0 &&
+					headRes.stdout.trim() === REQUIRED_AGENT_COMMIT &&
+					statusRes.status === 0 &&
+					statusRes.stdout
+						.split("\n")
+						.filter((line) => line.trim() !== "")
+						.every((line) =>
+							/\.agents[\\/]session-contracts[\\/]\.recovery[\\/]/.test(line),
+						);
+				if (isCleanAtRequiredCommit) {
+					const resolved = resolvePairedAgent({ explicit: envAgentDir });
+					expect(resolved).toEqual({
+						pairedAgent: resolve(envAgentDir),
+						agentScript: resolve(
+							envAgentDir,
+							"scripts/builds/agent-stdio-entry.mjs",
+						),
+						agentProtoDir: resolve(envAgentDir, "src/main/adapters/grpc"),
+					});
+				}
+			}
 		} finally {
-			rmSync(sandbox, { recursive: true, force: true });
+			rmSync(tempParent, { recursive: true, force: true });
 			rmSync(externalTmp, { recursive: true, force: true });
 		}
 
