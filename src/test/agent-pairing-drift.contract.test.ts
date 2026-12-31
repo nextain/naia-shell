@@ -452,6 +452,9 @@ const BASH_BIN = existsSync("/bin/bash")
 
 const DISALLOWED_COMMAND_P_RE = /\bcommand\b[^\n;|&]*-[A-Za-z]*p\b/;
 
+const SANDBOX_READONLY_ENV_GUARD =
+  'readonly NODE_OPTIONS="" NODE_PATH="" NODE_EXTRA_CA_CERTS="" NODE_REDIRECT_WARNINGS="" LD_PRELOAD="" LD_LIBRARY_PATH="" BASH_ENV ENV NAIA_GIT_SHIM_LOG="" NAIA_PAIRING_JSON="" HOME TMPDIR;';
+
 function executeStepInGitSandbox(runScript: string): string[][] {
   if (DISALLOWED_COMMAND_P_RE.test(runScript)) {
     throw new Error("Sandbox rejected disallowed `command -p` default-PATH bypass");
@@ -474,8 +477,9 @@ function executeStepInGitSandbox(runScript: string): string[][] {
     const gitShimSource = [
       `#!${process.execPath}`,
       'const fs = require("node:fs");',
+      `const LOG_FILE = ${JSON.stringify(logFile)};`,
       "fs.appendFileSync(",
-      "  process.env.NAIA_GIT_SHIM_LOG,",
+      "  LOG_FILE,",
       '  JSON.stringify(process.argv.slice(2)) + "\\n",',
       '  "utf8",',
       ");",
@@ -487,6 +491,7 @@ function executeStepInGitSandbox(runScript: string): string[][] {
     const nodeShimSource = [
       `#!${process.execPath}`,
       'const fs = require("node:fs");',
+      `const PAIRING_JSON = ${JSON.stringify(pairingCopyPath)};`,
       "const args = process.argv.slice(2);",
       'if (args.length !== 2 || args[0] !== "-p") {',
       "  process.exit(1);",
@@ -495,7 +500,7 @@ function executeStepInGitSandbox(runScript: string): string[][] {
       "if (!match) {",
       "  process.exit(1);",
       "}",
-      'const data = JSON.parse(fs.readFileSync(process.env.NAIA_PAIRING_JSON, "utf8"));',
+      'const data = JSON.parse(fs.readFileSync(PAIRING_JSON, "utf8"));',
       "const value = data[match[1]];",
       'if (typeof value !== "string") {',
       "  process.exit(1);",
@@ -506,18 +511,20 @@ function executeStepInGitSandbox(runScript: string): string[][] {
     writeFileSync(nodeShimPath, nodeShimSource, "utf8");
     chmodSync(nodeShimPath, 0o755);
 
-    execFileSync(BASH_BIN, ["--noprofile", "--norc", "-r", "-e", "-c", runScript], {
-      cwd: repoDir,
-      env: {
-        PATH: binDir,
-        HOME: tmpDir,
-        TMPDIR: tmpDir,
-        NAIA_GIT_SHIM_LOG: logFile,
-        NAIA_PAIRING_JSON: pairingCopyPath,
+    execFileSync(
+      BASH_BIN,
+      ["--noprofile", "--norc", "-r", "-e", "-c", `${SANDBOX_READONLY_ENV_GUARD}\n${runScript}`],
+      {
+        cwd: repoDir,
+        env: {
+          PATH: binDir,
+          HOME: tmpDir,
+          TMPDIR: tmpDir,
+        },
+        stdio: "pipe",
+        timeout: 10000,
       },
-      stdio: "pipe",
-      timeout: 10000,
-    });
+    );
 
     if (!existsSync(logFile)) return [];
     return readFileSync(logFile, "utf8")
@@ -788,12 +795,25 @@ jobs:
 
     const escapeProbeDir = mkdtempSync(join(tmpdir(), "naia-sandbox-escape-"));
     const escapeTarget = join(escapeProbeDir, "escape.txt");
+    const shimOverrideTarget = join(escapeProbeDir, "shim-override.jsonl");
     try {
       expect(() => executeStepInGitSandbox(`git init > "${escapeTarget}"`)).toThrow();
       expect(existsSync(escapeTarget)).toBe(false);
+
+      expect(() =>
+        executeStepInGitSandbox(`NAIA_GIT_SHIM_LOG="${shimOverrideTarget}" git init`),
+      ).toThrow(/readonly variable/);
+      expect(existsSync(shimOverrideTarget)).toBe(false);
     } finally {
       rmSync(escapeProbeDir, { recursive: true, force: true });
     }
+
+    expect(() =>
+      executeStepInGitSandbox('NODE_OPTIONS="--require=/tmp/evil.js" git init'),
+    ).toThrow(/readonly variable/);
+    expect(() =>
+      executeStepInGitSandbox('LD_PRELOAD="/tmp/evil.so" git init'),
+    ).toThrow(/readonly variable/);
 
     expect(() => executeStepInGitSandbox('node -e "process.exit(0)"')).toThrow();
     expect(() => executeStepInGitSandbox('node -p "process.env.HOME"')).toThrow();
