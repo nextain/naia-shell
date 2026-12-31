@@ -1,5 +1,32 @@
+import type { CapacitorNaiaExtBridgePlugin } from "./ext-bridge.js";
+
+export type {
+	CapacitorExtBridgeClient,
+	CapacitorNaiaExtBridgePlugin,
+	ExtBridgeCleanupAtomicExportResult,
+	ExtBridgeDraftDiscardResult,
+	ExtBridgeDraftGetNativeResult,
+	ExtBridgeDraftListResult,
+	ExtBridgeDraftMetadata,
+	ExtBridgeDraftProbeResult,
+	ExtBridgeDraftPurgeResult,
+	ExtBridgeDraftPutResult,
+	ExtBridgeErrorCode,
+	ExtBridgeErrorResult,
+	ExtBridgeOpenFileNativeResult,
+	ExtBridgeOpenFileRequest,
+	ExtBridgePrepareTwoPhaseSaveResult,
+	ExtBridgeSaveCommitMode,
+	ExtBridgeSaveCopyAbortResult,
+	ExtBridgeSaveCopyCommitResult,
+	ExtBridgeSaveCopyNativeRequest,
+	ExtBridgeShareFileNativeRequest,
+	ExtBridgeShareFileResult,
+	ExtBridgeStageAtomicExportResult,
+} from "./ext-bridge.js";
+
 /**
- * Shared Capacitor Native Bridge contract types (v1.1).
+ * Shared Capacitor Native Bridge contract types (v1.2).
  *
  * Kept strictly zero-dependency (no `@capacitor/*` imports) so desktop, web,
  * Word, and Team host apps can share a single contract without pulling native
@@ -194,6 +221,7 @@ export interface CapacitorGlobal {
 		NaiaDocumentHost?: CapacitorDocumentHostPlugin;
 		NaiaVoiceAudio?: CapacitorVoiceAudioPlugin;
 		NaiaLanBridge?: NaiaLanBridgePlugin;
+		NaiaExtBridge?: CapacitorNaiaExtBridgePlugin;
 	};
 }
 

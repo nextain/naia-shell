@@ -59,6 +59,18 @@ export const IOS_LAN_PLUGIN_SRC_REL =
 export const IOS_LAN_PLUGIN_DEST_REL =
 	"ios/App/App/Plugins/NaiaLanBridgePlugin.swift";
 
+export const ANDROID_EXT_BRIDGE_PLUGIN_SRC_REL =
+	"packages/capacitor-native-bridge/native/android/NaiaExtBridgePlugin.java";
+export const ANDROID_EXT_BRIDGE_PLUGIN_DEST_REL =
+	"android/app/src/main/java/land/naia/capacitor/ext/NaiaExtBridgePlugin.java";
+export const IOS_EXT_BRIDGE_PLUGIN_SRC_REL =
+	"packages/capacitor-native-bridge/native/ios/NaiaExtBridgePlugin.swift";
+export const IOS_EXT_BRIDGE_PLUGIN_DEST_REL =
+	"ios/App/App/Plugins/NaiaExtBridgePlugin.swift";
+
+export const ANDROID_FILE_PATHS_XML_REL =
+	"android/app/src/main/res/xml/file_paths.xml";
+
 export const IOS_BRIDGE_VIEW_CONTROLLER_DEST_REL =
 	"ios/App/App/NaiaBridgeViewController.swift";
 
@@ -325,19 +337,49 @@ export function patchAndroidManifestOAuth(xml, options = {}) {
 	return xml.replace("</activity>", intent);
 }
 
+export function patchAndroidFilePathsXml(xml) {
+	if (
+		xml.includes('name="naia_ext_share"') ||
+		xml.includes('path="ext-share/"')
+	) {
+		return xml;
+	}
+	const entry = '    <cache-path name="naia_ext_share" path="ext-share/" />';
+	if (/<paths\b[^>]*\/>/.test(xml)) {
+		return xml.replace(
+			/<paths(\b[^>]*?)\s*\/>/,
+			`<paths$1>\n${entry}\n</paths>`,
+		);
+	}
+	if (xml.includes("</paths>")) {
+		return xml.replace("</paths>", `${entry}\n</paths>`);
+	}
+	return xml;
+}
+
 const ANDROID_LAN_PLUGIN_IMPORT = "land.naia.capacitor.lan.NaiaLanBridgePlugin";
+const ANDROID_EXT_BRIDGE_PLUGIN_IMPORT =
+	"land.naia.capacitor.ext.NaiaExtBridgePlugin";
 const ANDROID_VOICE_PLUGIN_IMPORT =
 	"land.naia.capacitor.voice.NaiaVoiceAudioPlugin";
 const ANDROID_BUNDLE_IMPORT = "android.os.Bundle";
 
 export function patchAndroidMainActivityPlugins(
 	source,
-	{ isKotlin = false, includeLanPlugin = true, includeVoicePlugin = false } = {},
+	{
+		isKotlin = false,
+		includeLanPlugin = true,
+		includeExtBridgePlugin = true,
+		includeVoicePlugin = false,
+	} = {},
 ) {
 	const semi = isKotlin ? "" : ";";
 	const lanReg = isKotlin
 		? "registerPlugin(NaiaLanBridgePlugin::class.java)"
 		: "registerPlugin(NaiaLanBridgePlugin.class);";
+	const extBridgeReg = isKotlin
+		? "registerPlugin(NaiaExtBridgePlugin::class.java)"
+		: "registerPlugin(NaiaExtBridgePlugin.class);";
 	const voiceReg = isKotlin
 		? "registerPlugin(NaiaVoiceAudioPlugin::class.java)"
 		: "registerPlugin(NaiaVoiceAudioPlugin.class);";
@@ -350,11 +392,19 @@ export function patchAndroidMainActivityPlugins(
 			"",
 		)
 		.replace(
+			/^[ \t]*import\s+land\.naia\.capacitor\.ext\.NaiaExtBridgePlugin;?[ \t]*\r?\n/gm,
+			"",
+		)
+		.replace(
 			/^[ \t]*import\s+land\.naia\.capacitor\.voice\.NaiaVoiceAudioPlugin;?[ \t]*\r?\n/gm,
 			"",
 		)
 		.replace(
 			/^[ \t]*registerPlugin\(\s*NaiaLanBridgePlugin(?:\.class|::class\.java)\s*\);?[ \t]*\r?\n/gm,
+			"",
+		)
+		.replace(
+			/^[ \t]*registerPlugin\(\s*NaiaExtBridgePlugin(?:\.class|::class\.java)\s*\);?[ \t]*\r?\n/gm,
 			"",
 		)
 		.replace(
@@ -364,13 +414,16 @@ export function patchAndroidMainActivityPlugins(
 
 	const desiredImports = [];
 	if (
-		(includeLanPlugin || includeVoicePlugin) &&
+		(includeLanPlugin || includeExtBridgePlugin || includeVoicePlugin) &&
 		!/^[ \t]*import\s+android\.os\.Bundle\b/m.test(out)
 	) {
 		desiredImports.push(`import ${ANDROID_BUNDLE_IMPORT}${semi}`);
 	}
 	if (includeLanPlugin) {
 		desiredImports.push(`import ${ANDROID_LAN_PLUGIN_IMPORT}${semi}`);
+	}
+	if (includeExtBridgePlugin) {
+		desiredImports.push(`import ${ANDROID_EXT_BRIDGE_PLUGIN_IMPORT}${semi}`);
 	}
 	if (includeVoicePlugin) {
 		desiredImports.push(`import ${ANDROID_VOICE_PLUGIN_IMPORT}${semi}`);
@@ -403,6 +456,7 @@ export function patchAndroidMainActivityPlugins(
 
 	const desiredRegs = [];
 	if (includeLanPlugin) desiredRegs.push(lanReg);
+	if (includeExtBridgePlugin) desiredRegs.push(extBridgeReg);
 	if (includeVoicePlugin) desiredRegs.push(voiceReg);
 	if (desiredRegs.length === 0) {
 		return out;
@@ -484,12 +538,18 @@ function findAndroidMainActivityPath(stageDir, appId) {
 
 export function renderIosBridgeViewControllerSwift({
 	includeLanPlugin = true,
+	includeExtBridgePlugin = true,
 	includeVoicePlugin = false,
 } = {}) {
 	const registrations = [];
 	if (includeLanPlugin) {
 		registrations.push(
 			"        bridge?.registerPluginInstance(NaiaLanBridgePlugin())",
+		);
+	}
+	if (includeExtBridgePlugin) {
+		registrations.push(
+			"        bridge?.registerPluginInstance(NaiaExtBridgePlugin())",
 		);
 	}
 	if (includeVoicePlugin) {
@@ -543,6 +603,12 @@ const IOS_PBXPROJ_PLUGIN_SPECS = Object.freeze({
 		path: "Plugins/NaiaVoiceAudioPlugin.swift",
 		fileRefId: "A1A100020000000000000001",
 		buildFileId: "A1A100020000000000000002",
+	},
+	extBridge: {
+		name: "NaiaExtBridgePlugin.swift",
+		path: "Plugins/NaiaExtBridgePlugin.swift",
+		fileRefId: "A1A100040000000000000001",
+		buildFileId: "A1A100040000000000000002",
 	},
 });
 
@@ -631,7 +697,11 @@ function ensurePbxprojPluginEntries(content, spec) {
 
 export function patchIosXcodePbxproj(
 	pbxprojContent,
-	{ includeLanPlugin = true, includeVoicePlugin = false } = {},
+	{
+		includeLanPlugin = true,
+		includeExtBridgePlugin = true,
+		includeVoicePlugin = false,
+	} = {},
 ) {
 	let out = ensurePbxprojPluginEntries(
 		pbxprojContent,
@@ -642,6 +712,12 @@ export function patchIosXcodePbxproj(
 		out = ensurePbxprojPluginEntries(out, IOS_PBXPROJ_PLUGIN_SPECS.lan);
 	} else {
 		out = removePbxprojPluginEntries(out, IOS_PBXPROJ_PLUGIN_SPECS.lan);
+	}
+
+	if (includeExtBridgePlugin) {
+		out = ensurePbxprojPluginEntries(out, IOS_PBXPROJ_PLUGIN_SPECS.extBridge);
+	} else {
+		out = removePbxprojPluginEntries(out, IOS_PBXPROJ_PLUGIN_SPECS.extBridge);
 	}
 
 	if (includeVoicePlugin) {
@@ -950,6 +1026,21 @@ export function createCapacitorStagingPlan(options) {
 					destRelativePath: IOS_LAN_PLUGIN_DEST_REL,
 				};
 
+	const extBridgePlugin =
+		platform === "android"
+			? {
+					name: "NaiaExtBridge",
+					platform: "android",
+					sourceRelativePath: ANDROID_EXT_BRIDGE_PLUGIN_SRC_REL,
+					destRelativePath: ANDROID_EXT_BRIDGE_PLUGIN_DEST_REL,
+				}
+			: {
+					name: "NaiaExtBridge",
+					platform: "ios",
+					sourceRelativePath: IOS_EXT_BRIDGE_PLUGIN_SRC_REL,
+					destRelativePath: IOS_EXT_BRIDGE_PLUGIN_DEST_REL,
+				};
+
 	return {
 		platform,
 		instance,
@@ -970,6 +1061,7 @@ export function createCapacitorStagingPlan(options) {
 		},
 		nativePlugins,
 		lanBridgePlugin,
+		extBridgePlugin,
 		...platformDetails,
 		preservesShellPackageJson: true,
 	};
@@ -1031,6 +1123,24 @@ export function stageCapacitorApp(options) {
 		cpSync(lanSourcePath, lanDestPath, { force: true });
 	}
 
+	if (plan.extBridgePlugin) {
+		const extSourcePath = join(
+			REPO_ROOT,
+			plan.extBridgePlugin.sourceRelativePath,
+		);
+		if (!existsSync(extSourcePath) || !statSync(extSourcePath).isFile()) {
+			throw new Error(
+				`Missing native plugin template for ${plan.extBridgePlugin.name}: ${plan.extBridgePlugin.sourceRelativePath}`,
+			);
+		}
+		const extDestPath = join(
+			plan.stageDir,
+			plan.extBridgePlugin.destRelativePath,
+		);
+		mkdirSync(dirname(extDestPath), { recursive: true });
+		cpSync(extSourcePath, extDestPath, { force: true });
+	}
+
 	if (plan.platform === "android") {
 		for (const staleKtRel of ANDROID_STALE_KT_PLUGIN_DEST_RELS) {
 			rmSync(join(plan.stageDir, staleKtRel), { force: true });
@@ -1046,6 +1156,13 @@ export function stageCapacitorApp(options) {
 			);
 			writeFileSync(androidManifestPath, updated, "utf8");
 		}
+		const filePathsXmlPath = join(plan.stageDir, ANDROID_FILE_PATHS_XML_REL);
+		if (existsSync(filePathsXmlPath)) {
+			const updatedFilePaths = patchAndroidFilePathsXml(
+				readFileSync(filePathsXmlPath, "utf8"),
+			);
+			writeFileSync(filePathsXmlPath, updatedFilePaths, "utf8");
+		}
 		const mainActivityPath = findAndroidMainActivityPath(
 			plan.stageDir,
 			plan.bridgeConfig.appId,
@@ -1056,6 +1173,7 @@ export function stageCapacitorApp(options) {
 				{
 					isKotlin: mainActivityPath.endsWith(".kt"),
 					includeLanPlugin: true,
+					includeExtBridgePlugin: true,
 					includeVoicePlugin: plan.bridgeConfig.voiceEnabled,
 				},
 			);
@@ -1071,6 +1189,7 @@ export function stageCapacitorApp(options) {
 			iosBridgeVcPath,
 			renderIosBridgeViewControllerSwift({
 				includeLanPlugin: true,
+				includeExtBridgePlugin: true,
 				includeVoicePlugin: plan.bridgeConfig.voiceEnabled,
 			}),
 			"utf8",
@@ -1102,6 +1221,7 @@ export function stageCapacitorApp(options) {
 				readFileSync(iosPbxprojPath, "utf8"),
 				{
 					includeLanPlugin: true,
+					includeExtBridgePlugin: true,
 					includeVoicePlugin: plan.bridgeConfig.voiceEnabled,
 				},
 			);

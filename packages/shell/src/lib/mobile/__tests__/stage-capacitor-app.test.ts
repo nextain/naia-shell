@@ -28,9 +28,16 @@ interface StageCapacitorModule {
 	ANDROID_LAN_PLUGIN_DEST_REL: string;
 	IOS_LAN_PLUGIN_SRC_REL: string;
 	IOS_LAN_PLUGIN_DEST_REL: string;
+	ANDROID_EXT_BRIDGE_PLUGIN_SRC_REL: string;
+	ANDROID_EXT_BRIDGE_PLUGIN_DEST_REL: string;
+	IOS_EXT_BRIDGE_PLUGIN_SRC_REL: string;
+	IOS_EXT_BRIDGE_PLUGIN_DEST_REL: string;
+	ANDROID_FILE_PATHS_XML_REL: string;
 	IOS_BRIDGE_VIEW_CONTROLLER_DEST_REL: string;
+	patchAndroidFilePathsXml: (xml: string) => string;
 	renderIosBridgeViewControllerSwift: (options?: {
 		includeLanPlugin?: boolean;
+		includeExtBridgePlugin?: boolean;
 		includeVoicePlugin?: boolean;
 	}) => string;
 	patchIosMainStoryboard: (storyboardXml: string) => string;
@@ -39,6 +46,7 @@ interface StageCapacitorModule {
 		options?: {
 			isKotlin?: boolean;
 			includeLanPlugin?: boolean;
+			includeExtBridgePlugin?: boolean;
 			includeVoicePlugin?: boolean;
 		},
 	) => string;
@@ -46,6 +54,7 @@ interface StageCapacitorModule {
 		pbxprojContent: string,
 		options?: {
 			includeLanPlugin?: boolean;
+			includeExtBridgePlugin?: boolean;
 			includeVoicePlugin?: boolean;
 		},
 	) => string;
@@ -59,6 +68,7 @@ interface StageCapacitorModule {
 		bridgeConfig: { voiceEnabled: boolean };
 		nativePlugins: StagedNativePlugin[];
 		lanBridgePlugin: StagedNativePlugin;
+		extBridgePlugin: StagedNativePlugin;
 	};
 	stageCapacitorApp: (options: Record<string, unknown>) => {
 		applied: boolean;
@@ -72,6 +82,7 @@ interface StageCapacitorModule {
 			bridgeConfig: { voiceEnabled: boolean };
 			nativePlugins: StagedNativePlugin[];
 			lanBridgePlugin: StagedNativePlugin;
+			extBridgePlugin: StagedNativePlugin;
 		};
 	};
 }
@@ -792,5 +803,201 @@ describe("stage-capacitor-app native voice plugin staging", () => {
 		expect(pbxNoVoice).toContain("path = Plugins/NaiaLanBridgePlugin.swift;");
 		expect(pbxNoVoice).toContain("/* NaiaLanBridgePlugin.swift in Sources */");
 		expect(pbxNoVoice).not.toContain("NaiaVoiceAudioPlugin.swift");
+	});
+
+	it("stages & registers NaiaExtBridgePlugin (Android Java + file_paths.xml & iOS Swift + pbxproj) with v1.2 security invariants", async () => {
+		const {
+			ANDROID_EXT_BRIDGE_PLUGIN_DEST_REL,
+			ANDROID_EXT_BRIDGE_PLUGIN_SRC_REL,
+			ANDROID_FILE_PATHS_XML_REL,
+			IOS_BRIDGE_VIEW_CONTROLLER_DEST_REL,
+			IOS_EXT_BRIDGE_PLUGIN_DEST_REL,
+			IOS_EXT_BRIDGE_PLUGIN_SRC_REL,
+			patchAndroidFilePathsXml,
+			stageCapacitorApp,
+		} = await loadStageModule();
+		const distDir = createDistWithManifest();
+
+		// 1. Android staging: MainActivity + file_paths.xml + NaiaExtBridgePlugin.java
+		const androidStageDir = createTempDir("naia-stage-ext-android-");
+		const javaMainPath = join(
+			androidStageDir,
+			"android/app/src/main/java/land/naia/app/MainActivity.java",
+		);
+		const filePathsPath = join(androidStageDir, ANDROID_FILE_PATHS_XML_REL);
+		mkdirSync(
+			join(androidStageDir, "android/app/src/main/java/land/naia/app"),
+			{ recursive: true },
+		);
+		mkdirSync(join(androidStageDir, "android/app/src/main/res/xml"), {
+			recursive: true,
+		});
+		writeFileSync(
+			javaMainPath,
+			[
+				"package land.naia.app;",
+				"",
+				"import com.getcapacitor.BridgeActivity;",
+				"",
+				"public class MainActivity extends BridgeActivity {}",
+				"",
+			].join("\n"),
+			"utf8",
+		);
+		writeFileSync(
+			filePathsPath,
+			[
+				'<?xml version="1.0" encoding="utf-8"?>',
+				'<paths xmlns:android="http://schemas.android.com/apk/res/android">',
+				'    <external-path name="my_images" path="." />',
+				"</paths>",
+				"",
+			].join("\n"),
+			"utf8",
+		);
+
+		const androidResult = stageCapacitorApp({
+			platform: "android",
+			distDir,
+			stageDir: androidStageDir,
+			releaseTag: "v0.1.0-slice3b-test",
+			appId: "land.naia.app",
+			appName: "Naia",
+		});
+
+		expect(androidResult.applied).toBe(true);
+		expect(androidResult.plan.extBridgePlugin).toEqual({
+			name: "NaiaExtBridge",
+			platform: "android",
+			sourceRelativePath: ANDROID_EXT_BRIDGE_PLUGIN_SRC_REL,
+			destRelativePath: ANDROID_EXT_BRIDGE_PLUGIN_DEST_REL,
+		});
+
+		const stagedJavaPath = join(
+			androidStageDir,
+			ANDROID_EXT_BRIDGE_PLUGIN_DEST_REL,
+		);
+		expect(existsSync(stagedJavaPath)).toBe(true);
+		const javaSrc = readFileSync(stagedJavaPath, "utf8");
+		expect(javaSrc).toContain("package land.naia.capacitor.ext;");
+		expect(javaSrc).toContain('@CapacitorPlugin(name = "NaiaExtBridge")');
+		expect(javaSrc).toContain("public void prepareTwoPhaseSave(");
+		expect(javaSrc).toContain("public void commitTwoPhaseSave(");
+		expect(javaSrc).toContain("public void abortTwoPhaseSave(");
+		expect(javaSrc).not.toContain("void stageAtomicExport(");
+		expect(javaSrc).toContain('res.put("shared", false)');
+		expect(javaSrc).toContain('res.put("launched", true)');
+		expect(javaSrc).toContain('res.put("completionStatus", "launched")');
+
+		const mainActivityPatched = readFileSync(javaMainPath, "utf8");
+		expect(mainActivityPatched).toContain(
+			"import land.naia.capacitor.ext.NaiaExtBridgePlugin;",
+		);
+		expect(mainActivityPatched).toContain(
+			"registerPlugin(NaiaExtBridgePlugin.class);",
+		);
+		expect(
+			mainActivityPatched.indexOf("registerPlugin(NaiaExtBridgePlugin.class);"),
+		).toBeLessThan(
+			mainActivityPatched.indexOf("super.onCreate(savedInstanceState);"),
+		);
+
+		const patchedFilePaths1 = readFileSync(filePathsPath, "utf8");
+		expect(patchedFilePaths1).toContain(
+			'<cache-path name="naia_ext_share" path="ext-share/" />',
+		);
+		// Idempotency check
+		expect(patchAndroidFilePathsXml(patchedFilePaths1)).toBe(patchedFilePaths1);
+
+		// 2. iOS staging: NaiaExtBridgePlugin.swift + NaiaBridgeViewController.swift + pbxproj
+		const iosStageDir = createTempDir("naia-stage-ext-ios-");
+		const pbxprojPath = join(
+			iosStageDir,
+			"ios/App/App.xcodeproj/project.pbxproj",
+		);
+		mkdirSync(join(iosStageDir, "ios/App/App.xcodeproj"), { recursive: true });
+		writeFileSync(
+			pbxprojPath,
+			[
+				"// !$*UTF8*$!",
+				"{",
+				"\tobjects = {",
+				"/* Begin PBXBuildFile section */",
+				"\t\t504EC3081FED79650016851F /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 504EC3071FED79650016851F /* AppDelegate.swift */; };",
+				"/* End PBXBuildFile section */",
+				"/* Begin PBXFileReference section */",
+				'\t\t504EC3071FED79650016851F /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };',
+				"/* End PBXFileReference section */",
+				"/* Begin PBXGroup section */",
+				"\t\t504EC3061FED79650016851F /* App */ = {",
+				"\t\t\tisa = PBXGroup;",
+				"\t\t\tchildren = (",
+				"\t\t\t\t504EC3071FED79650016851F /* AppDelegate.swift */,",
+				"\t\t\t);",
+				"\t\t\tpath = App;",
+				'\t\t\tsourceTree = "<group>";',
+				"\t\t};",
+				"/* End PBXGroup section */",
+				"/* Begin PBXSourcesBuildPhase section */",
+				"\t\t504EC3001FED79650016851F /* Sources */ = {",
+				"\t\t\tisa = PBXSourcesBuildPhase;",
+				"\t\t\tbuildActionMask = 2147483647;",
+				"\t\t\tfiles = (",
+				"\t\t\t\t504EC3081FED79650016851F /* AppDelegate.swift in Sources */,",
+				"\t\t\t);",
+				"\t\t\trunOnlyForDeploymentPostprocessing = 0;",
+				"\t\t};",
+				"/* End PBXSourcesBuildPhase section */",
+				"\t};",
+				"}",
+				"",
+			].join("\n"),
+			"utf8",
+		);
+
+		const iosResult = stageCapacitorApp({
+			platform: "ios",
+			distDir,
+			stageDir: iosStageDir,
+			releaseTag: "v0.1.0-slice3b-test",
+			appId: "land.naia.app",
+			appName: "Naia",
+			voiceEnabled: false,
+		});
+
+		expect(iosResult.applied).toBe(true);
+		expect(iosResult.plan.extBridgePlugin).toEqual({
+			name: "NaiaExtBridge",
+			platform: "ios",
+			sourceRelativePath: IOS_EXT_BRIDGE_PLUGIN_SRC_REL,
+			destRelativePath: IOS_EXT_BRIDGE_PLUGIN_DEST_REL,
+		});
+
+		const stagedSwiftPath = join(iosStageDir, IOS_EXT_BRIDGE_PLUGIN_DEST_REL);
+		expect(existsSync(stagedSwiftPath)).toBe(true);
+		const swiftSrc = readFileSync(stagedSwiftPath, "utf8");
+		expect(swiftSrc).toContain('public let identifier = "NaiaExtBridgePlugin"');
+		expect(swiftSrc).toContain('public let jsName = "NaiaExtBridge"');
+		expect(swiftSrc).toContain("func stageAtomicExport(");
+		expect(swiftSrc).toContain("func presentAtomicExport(");
+		expect(swiftSrc).toContain("func cleanupAtomicExport(");
+		expect(swiftSrc).not.toContain("func prepareTwoPhaseSave(");
+		expect(swiftSrc).toContain("ALREADY_PRESENTING");
+		expect(swiftSrc).toContain("popoverPresentationController");
+		expect(swiftSrc).toContain("isExcludedFromBackup = true");
+
+		const bridgeVcSrc = readFileSync(
+			join(iosStageDir, IOS_BRIDGE_VIEW_CONTROLLER_DEST_REL),
+			"utf8",
+		);
+		expect(bridgeVcSrc).toContain(
+			"bridge?.registerPluginInstance(NaiaExtBridgePlugin())",
+		);
+
+		const pbxSrc = readFileSync(pbxprojPath, "utf8");
+		expect(pbxSrc).toContain("A1A100040000000000000001");
+		expect(pbxSrc).toContain("A1A100040000000000000002");
+		expect(pbxSrc).toContain("path = Plugins/NaiaExtBridgePlugin.swift;");
+		expect(pbxSrc).toContain("/* NaiaExtBridgePlugin.swift in Sources */");
 	});
 });
