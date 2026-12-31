@@ -741,8 +741,6 @@ describe("webrtc-voice-transport", () => {
 			expect(transport.isConnected).toBe(true);
 
 			rig.setIceConnectionState("failed");
-			// Subsequent manual disconnect must remain idempotent
-			transport.disconnect();
 
 			expect(transport.isConnected).toBe(false);
 			expect(rig.stopTrack).toHaveBeenCalledTimes(1);
@@ -752,6 +750,16 @@ describe("webrtc-voice-transport", () => {
 			expect(releaseAudioSession).toHaveBeenCalledWith({
 				sessionToken: "rtc-ice-fail-tok",
 			});
+			expect(onDisconnect).toHaveBeenCalledTimes(1);
+
+			// Subsequent manual disconnect must remain strictly idempotent
+			transport.disconnect();
+
+			expect(transport.isConnected).toBe(false);
+			expect(rig.stopTrack).toHaveBeenCalledTimes(1);
+			expect(rig.dcClose).toHaveBeenCalledTimes(1);
+			expect(rig.pcClose).toHaveBeenCalledTimes(1);
+			expect(releaseAudioSession).toHaveBeenCalledTimes(1);
 			expect(onDisconnect).toHaveBeenCalledTimes(1);
 		});
 	});
