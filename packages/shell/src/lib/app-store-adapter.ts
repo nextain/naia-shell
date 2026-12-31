@@ -19,6 +19,7 @@ import {
 import type { InstalledAppManifest } from "./app-loader";
 import type { NaiaTool } from "./app-registry";
 import { getStoreGatewayUrl } from "./app-store-client";
+import { isBrowserOnline } from "./mobile/embedded-boot";
 import {
 	LEGACY_APP_TOOL_KEEP_LIST,
 	SHELL_RESERVED_TOOL_NAMES,
@@ -767,25 +768,34 @@ export class WebHttpAppStoreAdapter implements PlatformAppStoreAdapter {
 				? fetchPortalCatalog(this.fetchImpl, portalBase)
 				: Promise.resolve<AdminCatalogEntry[]>([]);
 		const base = this.getGatewayUrl().replace(/\/+$/, "");
+		const skipRemoteGatewayCatalog =
+			!this.hasCustomFetch &&
+			this.stage1HostedCatalog &&
+			(!isBrowserOnline() ||
+				((skipBareLoopbackPortal ||
+					isBareLoopbackPortalUrl(this.getShellOrigin() ?? "")) &&
+					!this.getAuthKey().trim()));
 		let remoteItems: StoreProductSummary[] = [];
-		try {
-			const res = await this.fetchImpl(`${base}/v1/apps/products`);
-			if (!res.ok) {
-				if (!this.stage1HostedCatalog) {
-					throw new AppStoreHttpError(
-						"http_error",
-						`GET /v1/apps/products failed with HTTP ${res.status}`,
-						res.status,
-					);
+		if (!skipRemoteGatewayCatalog) {
+			try {
+				const res = await this.fetchImpl(`${base}/v1/apps/products`);
+				if (!res.ok) {
+					if (!this.stage1HostedCatalog) {
+						throw new AppStoreHttpError(
+							"http_error",
+							`GET /v1/apps/products failed with HTTP ${res.status}`,
+							res.status,
+						);
+					}
+				} else {
+					const body = (await res.json()) as { data?: RawStoreProduct[] };
+					remoteItems = (body.data ?? [])
+						.map(normalizeGatewayStoreProduct)
+						.filter((item): item is StoreProductSummary => item !== null);
 				}
-			} else {
-				const body = (await res.json()) as { data?: RawStoreProduct[] };
-				remoteItems = (body.data ?? [])
-					.map(normalizeGatewayStoreProduct)
-					.filter((item): item is StoreProductSummary => item !== null);
+			} catch (err) {
+				if (!this.stage1HostedCatalog) throw err;
 			}
-		} catch (err) {
-			if (!this.stage1HostedCatalog) throw err;
 		}
 		const unified = buildUnifiedAppCatalog({
 			gatewayItems: remoteItems,
