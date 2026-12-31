@@ -887,9 +887,16 @@ function ensurePbxprojPluginEntries(content, spec) {
 			`${prefix}${upsertPbxGroupChild(childrenBody, effectiveFileRefId, spec)}${suffix}`,
 	);
 
-	// Add or repair build file in PBXSourcesBuildPhase files list
+	// Add or repair build file in App target's PBXSourcesBuildPhase files list
+	// (falling back to the first PBXSourcesBuildPhase only when no App PBXNativeTarget exists).
+	const appSourcesPhaseId = findPbxNativeTargetSourcesPhaseId(out, "App");
+	const sourcesPhaseRe = appSourcesPhaseId
+		? new RegExp(
+				`(${escapeRegExp(appSourcesPhaseId)}\\s*/\\*\\s*Sources\\s*\\*/\\s*=\\s*\\{[^}]*?isa = PBXSourcesBuildPhase;[^}]*?files = \\()([\\s\\S]*?)(\\n[ \\t]*\\);)`,
+			)
+		: /(isa = PBXSourcesBuildPhase;[\s\S]*?files = \()([\s\S]*?)(\n[ \t]*\);)/;
 	out = out.replace(
-		/(isa = PBXSourcesBuildPhase;[\s\S]*?files = \()([\s\S]*?)(\n[ \t]*\);)/,
+		sourcesPhaseRe,
 		(_match, prefix, filesBody, suffix) =>
 			`${prefix}${upsertPbxSourcesPhaseFile(filesBody, effectiveBuildFileId, spec)}${suffix}`,
 	);

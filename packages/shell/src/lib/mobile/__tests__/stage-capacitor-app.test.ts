@@ -1749,4 +1749,122 @@ describe("stage-capacitor-app native voice plugin staging", () => {
 		assertZeroDanglingIds(patchedD);
 		expect(patchIosXcodePbxproj(patchedD)).toBe(patchedD);
 	});
+
+	it("scopes App plugin Sources repair and insertion strictly to App PBXSourcesBuildPhase when AppTests precedes App", async () => {
+		const { patchIosXcodePbxproj } = await loadStageModule();
+
+		const pbxAppTestsFirst = [
+			"// !$*UTF8*$!",
+			"{",
+			"\tobjects = {",
+			"/* Begin PBXBuildFile section */",
+			"\t\t504EC3081FED79650016851F /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 504EC3071FED79650016851F /* AppDelegate.swift */; };",
+			"\t\t604EC3081FED79650016851F /* AppTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 604EC3071FED79650016851F /* AppTests.swift */; };",
+			"\t\tA1A100040000000000000002 /* NaiaExtBridgePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAFEBABE0000000000000001 /* NaiaExtBridgePlugin.swift */; };",
+			"/* End PBXBuildFile section */",
+			"/* Begin PBXFileReference section */",
+			'\t\t504EC3071FED79650016851F /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };',
+			'\t\t604EC3071FED79650016851F /* AppTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppTests.swift; sourceTree = "<group>"; };',
+			'\t\tCAFEBABE0000000000000001 /* NaiaExtBridgePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Plugins/NaiaExtBridgePlugin.swift; sourceTree = "<group>"; };',
+			"/* End PBXFileReference section */",
+			"/* Begin PBXGroup section */",
+			"\t\t504EC3061FED79650016851F /* App */ = {",
+			"\t\t\tisa = PBXGroup;",
+			"\t\t\tchildren = (",
+			"\t\t\t\t504EC3071FED79650016851F /* AppDelegate.swift */,",
+			"\t\t\t\tCAFEBABE0000000000000001 /* NaiaExtBridgePlugin.swift */,",
+			"\t\t\t);",
+			"\t\t\tpath = App;",
+			'\t\t\tsourceTree = "<group>";',
+			"\t\t};",
+			"\t\t604EC3061FED79650016851F /* AppTests */ = {",
+			"\t\t\tisa = PBXGroup;",
+			"\t\t\tchildren = (",
+			"\t\t\t\t604EC3071FED79650016851F /* AppTests.swift */,",
+			"\t\t\t);",
+			"\t\t\tpath = AppTests;",
+			'\t\t\tsourceTree = "<group>";',
+			"\t\t};",
+			"/* End PBXGroup section */",
+			"/* Begin PBXNativeTarget section */",
+			"\t\t604EC3031FED79650016851F /* AppTests */ = {",
+			"\t\t\tisa = PBXNativeTarget;",
+			"\t\t\tbuildPhases = (",
+			"\t\t\t\t604EC3001FED79650016851F /* Sources */,",
+			"\t\t\t);",
+			"\t\t\tname = AppTests;",
+			"\t\t};",
+			"\t\t504EC3031FED79650016851F /* App */ = {",
+			"\t\t\tisa = PBXNativeTarget;",
+			"\t\t\tbuildPhases = (",
+			"\t\t\t\t504EC3001FED79650016851F /* Sources */,",
+			"\t\t\t);",
+			"\t\t\tname = App;",
+			"\t\t};",
+			"/* End PBXNativeTarget section */",
+			"/* Begin PBXSourcesBuildPhase section */",
+			"\t\t604EC3001FED79650016851F /* Sources */ = {",
+			"\t\t\tisa = PBXSourcesBuildPhase;",
+			"\t\t\tbuildActionMask = 2147483647;",
+			"\t\t\tfiles = (",
+			"\t\t\t\t604EC3081FED79650016851F /* AppTests.swift in Sources */,",
+			"\t\t\t);",
+			"\t\t\trunOnlyForDeploymentPostprocessing = 0;",
+			"\t\t};",
+			"\t\t504EC3001FED79650016851F /* Sources */ = {",
+			"\t\t\tisa = PBXSourcesBuildPhase;",
+			"\t\t\tbuildActionMask = 2147483647;",
+			"\t\t\tfiles = (",
+			"\t\t\t\t504EC3081FED79650016851F /* AppDelegate.swift in Sources */,",
+			"\t\t\t\tBBBBBBBB0000000000000002 /* NaiaExtBridgePlugin.swift in Sources */,",
+			"\t\t\t);",
+			"\t\t\trunOnlyForDeploymentPostprocessing = 0;",
+			"\t\t};",
+			"/* End PBXSourcesBuildPhase section */",
+			"\t};",
+			"}",
+			"",
+		].join("\n");
+
+		const patched = patchIosXcodePbxproj(pbxAppTestsFirst);
+
+		const appSourcesPhase = patched.match(
+			/504EC3001FED79650016851F \/\* Sources \*\/ = \{[\s\S]*?\};/,
+		)?.[0];
+		const appTestsSourcesPhase = patched.match(
+			/604EC3001FED79650016851F \/\* Sources \*\/ = \{[\s\S]*?\};/,
+		)?.[0];
+
+		expect(appSourcesPhase).toBeTruthy();
+		expect(appTestsSourcesPhase).toBeTruthy();
+
+		// 1) App's PBXSourcesBuildPhase has repaired valid effectiveBuildFileId for NaiaExtBridgePlugin.swift,
+		//    contains BridgeVC + LAN + ExtBridge, and has ZERO stale IDs or test files.
+		expect(appSourcesPhase).toContain(
+			"A1A100040000000000000002 /* NaiaExtBridgePlugin.swift in Sources */,",
+		);
+		expect(appSourcesPhase).toContain(
+			"/* NaiaBridgeViewController.swift in Sources */",
+		);
+		expect(appSourcesPhase).toContain(
+			"/* NaiaLanBridgePlugin.swift in Sources */",
+		);
+		expect(appSourcesPhase).not.toContain("BBBBBBBB0000000000000002");
+		expect(appSourcesPhase).not.toContain("NaiaExtBridgePluginTests.swift");
+		expect(patched).not.toContain("BBBBBBBB0000000000000002");
+
+		// 2) AppTests's PBXSourcesBuildPhase contains NaiaExtBridgePluginTests.swift
+		//    and does NOT contain any main App plugin sources.
+		expect(appTestsSourcesPhase).toContain(
+			"A1A100050000000000000002 /* NaiaExtBridgePluginTests.swift in Sources */,",
+		);
+		expect(appTestsSourcesPhase).not.toContain(
+			"NaiaBridgeViewController.swift",
+		);
+		expect(appTestsSourcesPhase).not.toContain("NaiaLanBridgePlugin.swift");
+		expect(appTestsSourcesPhase).not.toContain("NaiaExtBridgePlugin.swift");
+
+		// Idempotency
+		expect(patchIosXcodePbxproj(patched)).toBe(patched);
+	});
 });
