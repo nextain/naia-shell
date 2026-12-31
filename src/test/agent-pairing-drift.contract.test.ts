@@ -33,18 +33,402 @@ type WorkflowDocument = {
   jobs?: Record<string, WorkflowJob | undefined>;
 };
 
+const BLOCK_SCALAR_HEADER_RE = /^([|>])(?:([+-])([1-9])?|([1-9])([+-])?)?$/;
+
+function countIndent(line: string): number {
+  let indent = 0;
+  while (indent < line.length && line[indent] === " ") {
+    indent += 1;
+  }
+  return indent;
+}
+
+function stripInlineComment(raw: string): string {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]!;
+    if (inSingle) {
+      if (ch === "'") {
+        if (raw[i + 1] === "'") {
+          i += 1;
+        } else {
+          inSingle = false;
+        }
+      }
+      continue;
+    }
+    if (inDouble) {
+      if (ch === "\\") {
+        i += 1;
+      } else if (ch === '"') {
+        inDouble = false;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+    } else if (ch === '"') {
+      inDouble = true;
+    } else if (ch === "#" && (i === 0 || /\s/.test(raw[i - 1]!))) {
+      return raw.slice(0, i).trimEnd();
+    }
+  }
+  return raw.trimEnd();
+}
+
+function parseMappingEntry(content: string): { key: string; rawValue: string } | null {
+  const match = /^(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_.-]+))\s*:(?:\s+(.*)|\s*)$/.exec(content);
+  if (!match) return null;
+  const key = match[1] ?? match[2] ?? match[3]!;
+  const rawValue = match[4] ?? "";
+  return { key, rawValue };
+}
+
+function parseBlockScalarHeader(
+  rawValue: string,
+): { style: "|" | ">"; chomp: "" | "-" | "+"; explicitIndent?: number } | null {
+  const cleaned = stripInlineComment(rawValue).trim();
+  const match = BLOCK_SCALAR_HEADER_RE.exec(cleaned);
+  if (!match) return null;
+  const style = match[1] as "|" | ">";
+  const chomp = (match[2] ?? match[5] ?? "") as "" | "-" | "+";
+  const indentDigits = match[3] ?? match[4];
+  const explicitIndent = indentDigits ? Number(indentDigits) : undefined;
+  return { style, chomp, explicitIndent };
+}
+
+function readBlockScalar(
+  lines: string[],
+  startIdx: number,
+  parentIndent: number,
+  header: { style: "|" | ">"; chomp: "" | "-" | "+"; explicitIndent?: number },
+): { value: string; nextIdx: number } {
+  const rawLines: string[] = [];
+  let idx = startIdx;
+  let blockIndent: number | null =
+    header.explicitIndent !== undefined ? parentIndent + header.explicitIndent : null;
+
+  while (idx < lines.length) {
+    const line = lines[idx]!;
+    if (line.trim().length === 0) {
+      rawLines.push(line);
+      idx += 1;
+      continue;
+    }
+    const indent = countIndent(line);
+    if (blockIndent === null) {
+      if (indent <= parentIndent) break;
+      blockIndent = indent;
+    } else if (indent < blockIndent) {
+      break;
+    }
+    rawLines.push(line);
+    idx += 1;
+  }
+
+  const baseIndent = blockIndent ?? parentIndent + 1;
+  const stripped = rawLines.map((line) => {
+    if (line.trim().length === 0) {
+      return line.length > baseIndent ? line.slice(baseIndent) : "";
+    }
+    return line.slice(baseIndent);
+  });
+
+  let trailingEmptyCount = 0;
+  while (
+    trailingEmptyCount < stripped.length &&
+    stripped[stripped.length - 1 - trailingEmptyCount] === ""
+  ) {
+    trailingEmptyCount += 1;
+  }
+  const contentLines = stripped.slice(0, stripped.length - trailingEmptyCount);
+
+  let body: string;
+  if (contentLines.length === 0) {
+    body = "";
+  } else if (header.style === "|") {
+    body = contentLines.join("\n");
+  } else {
+    const out: string[] = [];
+    for (let i = 0; i < contentLines.length; i += 1) {
+      const curr = contentLines[i]!;
+      if (i === 0) {
+        out.push(curr);
+        continue;
+      }
+      const prev = contentLines[i - 1]!;
+      const currIndented = /^\s/.test(curr);
+      const prevIndented = /^\s/.test(prev);
+      if (curr === "") {
+        out.push("\n");
+      } else if (prev === "") {
+        out.push(curr);
+      } else if (currIndented || prevIndented) {
+        out.push(`\n${curr}`);
+      } else {
+        out.push(` ${curr}`);
+      }
+    }
+    body = out.join("");
+  }
+
+  if (header.chomp === "-") {
+    return { value: body, nextIdx: idx };
+  }
+  if (header.chomp === "+") {
+    const trailing =
+      contentLines.length === 0
+        ? "\n".repeat(trailingEmptyCount)
+        : "\n".repeat(trailingEmptyCount + 1);
+    return { value: body + trailing, nextIdx: idx };
+  }
+  return { value: body.length > 0 ? `${body}\n` : "", nextIdx: idx };
+}
+
+function parseScalarValue(raw: string): unknown {
+  const cleaned = stripInlineComment(raw).trim();
+  if (cleaned.length === 0) return "";
+  if (cleaned.length >= 2 && cleaned.startsWith("'") && cleaned.endsWith("'")) {
+    return cleaned.slice(1, -1).replace(/''/g, "'");
+  }
+  if (cleaned.length >= 2 && cleaned.startsWith('"') && cleaned.endsWith('"')) {
+    try {
+      return JSON.parse(cleaned) as string;
+    } catch {
+      return cleaned.slice(1, -1);
+    }
+  }
+  if (/^false$/i.test(cleaned)) return false;
+  if (/^true$/i.test(cleaned)) return true;
+  return cleaned;
+}
+
+function skipNestedBlockScalarIfPresent(
+  lines: string[],
+  idx: number,
+  indent: number,
+  trimmed: string,
+): number {
+  const candidate = trimmed.startsWith("-") ? trimmed.replace(/^-\s+/, "") : trimmed;
+  const entry = parseMappingEntry(candidate);
+  if (!entry) return idx + 1;
+  const blockHeader = parseBlockScalarHeader(entry.rawValue);
+  if (!blockHeader) return idx + 1;
+  return readBlockScalar(lines, idx + 1, indent, blockHeader).nextIdx;
+}
+
+function applyStepProperty(
+  step: WorkflowStep,
+  entry: { key: string; rawValue: string },
+  lines: string[],
+  idx: number,
+  parentIndent: number,
+): number {
+  const blockHeader = parseBlockScalarHeader(entry.rawValue);
+  if (blockHeader) {
+    const block = readBlockScalar(lines, idx + 1, parentIndent, blockHeader);
+    if (entry.key === "name") step.name = block.value;
+    else if (entry.key === "if") step.if = block.value;
+    else if (entry.key === "run") step.run = block.value;
+    return block.nextIdx;
+  }
+  if (entry.key === "name") step.name = String(parseScalarValue(entry.rawValue));
+  else if (entry.key === "if") step.if = parseScalarValue(entry.rawValue);
+  else if (entry.key === "run") step.run = parseScalarValue(entry.rawValue);
+  return idx + 1;
+}
+
+function parseWorkflowYamlSource(wfText: string): WorkflowDocument {
+  const lines = wfText.split(/\r?\n/);
+  const jobs: Record<string, WorkflowJob> = {};
+
+  let inJobs = false;
+  let jobIndent: number | null = null;
+  let currentJob: WorkflowJob | null = null;
+  let jobPropIndent: number | null = null;
+  let inSteps = false;
+  let stepsIndent: number | null = null;
+  let stepIndent: number | null = null;
+  let currentStep: WorkflowStep | null = null;
+  let stepPropIndent: number | null = null;
+
+  let idx = 0;
+  while (idx < lines.length) {
+    const line = lines[idx]!;
+    const trimmedStart = line.trimStart();
+    if (trimmedStart.length === 0 || trimmedStart.startsWith("#")) {
+      idx += 1;
+      continue;
+    }
+
+    const indent = countIndent(line);
+    const trimmed = line.slice(indent);
+
+    if (indent === 0) {
+      inJobs = false;
+      jobIndent = null;
+      currentJob = null;
+      jobPropIndent = null;
+      inSteps = false;
+      stepsIndent = null;
+      stepIndent = null;
+      currentStep = null;
+      stepPropIndent = null;
+
+      const entry = parseMappingEntry(trimmed);
+      if (entry) {
+        const blockHeader = parseBlockScalarHeader(entry.rawValue);
+        if (blockHeader) {
+          idx = readBlockScalar(lines, idx + 1, indent, blockHeader).nextIdx;
+          continue;
+        }
+        if (entry.key === "jobs" && stripInlineComment(entry.rawValue).trim() === "") {
+          inJobs = true;
+        }
+      }
+      idx += 1;
+      continue;
+    }
+
+    if (!inJobs) {
+      idx = skipNestedBlockScalarIfPresent(lines, idx, indent, trimmed);
+      continue;
+    }
+
+    if (jobIndent === null) {
+      jobIndent = indent;
+    }
+
+    if (indent < jobIndent) {
+      inJobs = false;
+      idx = skipNestedBlockScalarIfPresent(lines, idx, indent, trimmed);
+      continue;
+    }
+
+    if (indent === jobIndent) {
+      currentJob = null;
+      jobPropIndent = null;
+      inSteps = false;
+      stepsIndent = null;
+      stepIndent = null;
+      currentStep = null;
+      stepPropIndent = null;
+
+      const entry = parseMappingEntry(trimmed);
+      if (entry) {
+        const blockHeader = parseBlockScalarHeader(entry.rawValue);
+        if (blockHeader) {
+          idx = readBlockScalar(lines, idx + 1, indent, blockHeader).nextIdx;
+          continue;
+        }
+        currentJob = {};
+        jobs[entry.key] = currentJob;
+      }
+      idx += 1;
+      continue;
+    }
+
+    if (!currentJob) {
+      idx = skipNestedBlockScalarIfPresent(lines, idx, indent, trimmed);
+      continue;
+    }
+
+    if (jobPropIndent === null) {
+      jobPropIndent = indent;
+    }
+
+    const isSameIndentStepItem =
+      inSteps && stepsIndent !== null && indent === stepsIndent && /^-(?:\s|$)/.test(trimmed);
+
+    if (indent === jobPropIndent && !isSameIndentStepItem) {
+      inSteps = false;
+      stepsIndent = null;
+      stepIndent = null;
+      currentStep = null;
+      stepPropIndent = null;
+
+      const entry = parseMappingEntry(trimmed);
+      if (entry) {
+        const blockHeader = parseBlockScalarHeader(entry.rawValue);
+        if (blockHeader) {
+          const block = readBlockScalar(lines, idx + 1, indent, blockHeader);
+          if (entry.key === "if") currentJob.if = block.value;
+          idx = block.nextIdx;
+          continue;
+        }
+        if (entry.key === "if") {
+          currentJob.if = parseScalarValue(entry.rawValue);
+        } else if (entry.key === "steps") {
+          inSteps = true;
+          stepsIndent = indent;
+          currentJob.steps = [];
+        }
+      }
+      idx += 1;
+      continue;
+    }
+
+    if (!inSteps) {
+      idx = skipNestedBlockScalarIfPresent(lines, idx, indent, trimmed);
+      continue;
+    }
+
+    if (stepIndent === null && /^-(?:\s|$)/.test(trimmed)) {
+      stepIndent = indent;
+    }
+
+    if (stepIndent !== null && indent === stepIndent && /^-(?:\s|$)/.test(trimmed)) {
+      currentStep = {};
+      currentJob.steps!.push(currentStep);
+      stepPropIndent = null;
+
+      const dashMatch = /^-(\s+)(.*)$/.exec(trimmed);
+      if (dashMatch) {
+        const afterDash = dashMatch[2]!;
+        const propIndent = indent + 1 + dashMatch[1]!.length;
+        stepPropIndent = propIndent;
+        const entry = parseMappingEntry(afterDash);
+        if (entry) {
+          idx = applyStepProperty(currentStep, entry, lines, idx, stepIndent);
+          continue;
+        }
+      }
+      idx += 1;
+      continue;
+    }
+
+    if (currentStep && stepIndent !== null && indent > stepIndent) {
+      if (stepPropIndent === null) {
+        stepPropIndent = indent;
+      }
+      if (indent === stepPropIndent) {
+        const entry = parseMappingEntry(trimmed);
+        if (entry) {
+          idx = applyStepProperty(currentStep, entry, lines, idx, indent);
+          continue;
+        }
+        idx += 1;
+        continue;
+      }
+    }
+
+    idx = skipNestedBlockScalarIfPresent(lines, idx, indent, trimmed);
+  }
+
+  return { jobs };
+}
+
 function parseWorkflowYaml(filePath: string): WorkflowDocument {
-  const wf = readFileSync(filePath, "utf8");
-  const json = execFileSync(
-    "python3",
-    ["-c", "import json, sys, yaml; print(json.dumps(yaml.safe_load(sys.stdin.read())))"],
-    { input: wf, encoding: "utf8" },
-  );
-  return JSON.parse(json) as WorkflowDocument;
+  return parseWorkflowYamlSource(readFileSync(filePath, "utf8"));
 }
 
 function isNotDisabled(condition: unknown): boolean {
-  return condition !== false && String(condition ?? "").trim().toLowerCase() !== "false";
+  if (condition === false) return false;
+  const normalized = String(condition ?? "").trim();
+  if (/^false$/i.test(normalized)) return false;
+  if (/^\$\{\{\s*false\s*\}\}$/i.test(normalized)) return false;
+  return true;
 }
 
 function activeShellLines(runScript: string): string[] {
@@ -55,6 +439,20 @@ function activeShellLines(runScript: string): string[] {
     .filter((line) => line.length > 0);
 }
 
+function hasActiveCheckoutStep(
+  job: WorkflowJob | undefined,
+  expectedPairs: ReadonlyArray<readonly [string, string]>,
+): boolean {
+  if (!job || !isNotDisabled(job.if) || !Array.isArray(job.steps)) return false;
+  return job.steps.some((step) => {
+    if (!isNotDisabled(step.if) || typeof step.run !== "string") return false;
+    const lines = activeShellLines(step.run);
+    return expectedPairs.every(([fetchCmd, checkoutCmd]) =>
+      lines.some((line, i) => line === fetchCmd && lines[i + 1] === checkoutCmd),
+    );
+  });
+}
+
 function assertActiveCheckoutStep(
   job: WorkflowJob | undefined,
   jobName: string,
@@ -63,16 +461,8 @@ function assertActiveCheckoutStep(
   expect(job, `workflow job "${jobName}" must exist`).toBeDefined();
   expect(isNotDisabled(job?.if), `workflow job "${jobName}" must not be disabled`).toBe(true);
   expect(Array.isArray(job?.steps), `workflow job "${jobName}" must have steps`).toBe(true);
-
-  const hasMatchingStep = (job?.steps ?? []).some((step) => {
-    if (!isNotDisabled(step.if) || typeof step.run !== "string") return false;
-    const lines = activeShellLines(step.run);
-    return expectedPairs.every(([fetchCmd, checkoutCmd]) =>
-      lines.some((line, i) => line === fetchCmd && lines[i + 1] === checkoutCmd),
-    );
-  });
   expect(
-    hasMatchingStep,
+    hasActiveCheckoutStep(job, expectedPairs),
     `workflow job "${jobName}" must have an enabled step executing all expected fetch+checkout pairs`,
   ).toBe(true);
 }
@@ -138,6 +528,116 @@ describe("페어링 핀이 두 곳에서 갈라지지 않는다", () => {
     assertActiveCheckoutStep(workflow.jobs?.["code-gates"], "code-gates", [
       [AGENT_FETCH_CMD, AGENT_CHECKOUT_CMD],
     ]);
+  });
+
+  it("parseWorkflowYamlSource rejects disabled jobs/steps and commented checkout commands, and accepts active steps", () => {
+    const expectedPairs: ReadonlyArray<readonly [string, string]> = [
+      [AGENT_FETCH_CMD, AGENT_CHECKOUT_CMD],
+    ];
+
+    const disabledJobFalse = parseWorkflowYamlSource(`
+name: synthetic
+jobs:
+  code-gates:
+    if: false # temporarily disabled
+    steps:
+      - name: clone paired naia-agent
+        run: |
+          ${AGENT_FETCH_CMD}
+          ${AGENT_CHECKOUT_CMD}
+`);
+    expect(hasActiveCheckoutStep(disabledJobFalse.jobs?.["code-gates"], expectedPairs)).toBe(false);
+
+    const disabledJobExpr = parseWorkflowYamlSource(`
+name: synthetic
+jobs:
+  code-gates:
+    if: "\${{   false  }}" # expression disabled
+    steps:
+      - name: clone paired naia-agent
+        run: |
+          ${AGENT_FETCH_CMD}
+          ${AGENT_CHECKOUT_CMD}
+`);
+    expect(hasActiveCheckoutStep(disabledJobExpr.jobs?.["code-gates"], expectedPairs)).toBe(false);
+
+    const disabledStepFalse = parseWorkflowYamlSource(`
+name: synthetic
+jobs:
+  code-gates:
+    steps:
+      - name: clone paired naia-agent
+        if: false
+        run: |
+          ${AGENT_FETCH_CMD}
+          ${AGENT_CHECKOUT_CMD}
+`);
+    expect(hasActiveCheckoutStep(disabledStepFalse.jobs?.["code-gates"], expectedPairs)).toBe(
+      false,
+    );
+
+    const disabledStepExpr = parseWorkflowYamlSource(`
+name: synthetic
+jobs:
+  code-gates:
+    steps:
+      - name: clone paired naia-agent
+        if: \${{ false }}
+        run: |
+          ${AGENT_FETCH_CMD}
+          ${AGENT_CHECKOUT_CMD}
+`);
+    expect(hasActiveCheckoutStep(disabledStepExpr.jobs?.["code-gates"], expectedPairs)).toBe(false);
+
+    const commentedFetch = parseWorkflowYamlSource(`
+name: synthetic
+jobs:
+  code-gates:
+    steps:
+      - name: clone paired naia-agent
+        run: |
+          # ${AGENT_FETCH_CMD}
+          ${AGENT_CHECKOUT_CMD}
+`);
+    expect(hasActiveCheckoutStep(commentedFetch.jobs?.["code-gates"], expectedPairs)).toBe(false);
+
+    const commentedCheckout = parseWorkflowYamlSource(`
+name: synthetic
+jobs:
+  code-gates:
+    steps:
+      - name: clone paired naia-agent
+        run: |-
+          ${AGENT_FETCH_CMD}
+          # ${AGENT_CHECKOUT_CMD}
+`);
+    expect(hasActiveCheckoutStep(commentedCheckout.jobs?.["code-gates"], expectedPairs)).toBe(
+      false,
+    );
+
+    const validActive = parseWorkflowYamlSource(`
+name: synthetic
+jobs:
+  code-gates:
+    if: always() # active job
+    steps:
+      - name: "clone paired naia-agent # keeping hash inside quotes"
+        if: "true" # active step
+        run: |
+          # comment inside run block must not break YAML parsing
+          git init ../naia-agent
+          ${AGENT_FETCH_CMD}
+          ${AGENT_CHECKOUT_CMD}
+      - name: folded command
+        run: >-
+          echo
+          done
+`);
+    expect(hasActiveCheckoutStep(validActive.jobs?.["code-gates"], expectedPairs)).toBe(true);
+    expect(validActive.jobs?.["code-gates"]?.steps?.[0]?.name).toBe(
+      "clone paired naia-agent # keeping hash inside quotes",
+    );
+    expect(validActive.jobs?.["code-gates"]?.steps?.[1]?.run).toBe("echo done");
   });
 
   it("memory 핀이 manifest에서 읽혀 네이티브 사이드카 staging(stage-agent.mjs)의 commit·clean·package gate에 연결된다", async () => {
