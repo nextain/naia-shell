@@ -5765,6 +5765,15 @@ export function ChatArea({
 			}
 			case "gateway_approval_request":
 				if (usesWebAgentCore()) {
+					if (
+						shouldAutoApproveWebOpfsWrite({
+							toolName: chunk.toolName,
+							args: chunk.args,
+						})
+					) {
+						sendApprovalResponse(chunk.requestId, chunk.toolCallId, "once");
+						break;
+					}
 					setApprovalNotice(null);
 					const sessionId = store.sessionId ?? store.localSessionId;
 					void chatApprovalManager

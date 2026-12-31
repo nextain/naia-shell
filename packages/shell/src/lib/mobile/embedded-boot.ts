@@ -41,6 +41,48 @@ export interface InitOfflineFirstBootOptions {
 }
 
 let lastEmbeddedBootPlan: EmbeddedBootPlan | null = null;
+const embeddedBootPlanListeners = new Set<
+	(plan: EmbeddedBootPlan | null) => void
+>();
+
+function notifyEmbeddedBootPlanListeners(plan: EmbeddedBootPlan | null): void {
+	for (const listener of embeddedBootPlanListeners) {
+		try {
+			listener(plan);
+		} catch (error: unknown) {
+			Logger.warn("EmbeddedBoot", "embedded boot plan subscriber threw", {
+				error: error instanceof Error ? error.message : String(error),
+			});
+		}
+	}
+}
+
+/**
+ * Browser-safe connectivity helper reading `navigator.onLine` (defaults to `true`
+ * when unavailable, e.g. non-browser runtimes).
+ */
+export function isBrowserOnline(): boolean {
+	if (
+		typeof navigator !== "undefined" &&
+		typeof navigator.onLine === "boolean"
+	) {
+		return navigator.onLine;
+	}
+	return true;
+}
+
+/**
+ * Subscribes to embedded boot plan updates (resolved by `initOfflineFirstBoot()`
+ * or cleared by `resetEmbeddedBootPlan()`). Returns an unsubscribe function.
+ */
+export function subscribeEmbeddedBootPlan(
+	listener: (plan: EmbeddedBootPlan | null) => void,
+): () => void {
+	embeddedBootPlanListeners.add(listener);
+	return () => {
+		embeddedBootPlanListeners.delete(listener);
+	};
+}
 
 /**
  * Returns the most recently resolved embedded boot plan, or `null` if no valid
@@ -55,6 +97,7 @@ export function getLastEmbeddedBootPlan(): EmbeddedBootPlan | null {
  */
 export function resetEmbeddedBootPlan(): void {
 	lastEmbeddedBootPlan = null;
+	notifyEmbeddedBootPlanListeners(null);
 }
 
 function resolveOnlineState(isOnline?: boolean | (() => boolean)): boolean {
@@ -68,13 +111,7 @@ function resolveOnlineState(isOnline?: boolean | (() => boolean)): boolean {
 			return false;
 		}
 	}
-	if (
-		typeof navigator !== "undefined" &&
-		typeof navigator.onLine === "boolean"
-	) {
-		return navigator.onLine;
-	}
-	return true;
+	return isBrowserOnline();
 }
 
 /**
@@ -145,6 +182,7 @@ export async function initOfflineFirstBoot(
 	const manifest = await loadEmbeddedBundleManifest(options?.fetchImpl);
 	if (!manifest) {
 		lastEmbeddedBootPlan = null;
+		notifyEmbeddedBootPlanListeners(null);
 		return null;
 	}
 
@@ -171,6 +209,7 @@ export async function initOfflineFirstBoot(
 		bridgeHealth,
 	});
 	lastEmbeddedBootPlan = plan;
+	notifyEmbeddedBootPlanListeners(plan);
 
 	Logger.info("EmbeddedBoot", "Resolved embedded bundle boot plan", {
 		target: manifest.target,

@@ -412,4 +412,121 @@ describe("ChatArea approval code hardening", () => {
 			setWebFsForTests(null);
 		}
 	});
+
+	it("#5 gateway_approval_request auto-approves routine non-destructive skill_ax_schedule_upsert and skill_memory_save without prompt", async () => {
+		const requestId = await startTurn();
+		const manager = getSharedChatCodeApprovalManager();
+
+		act(() => {
+			capturedOnChunk?.({
+				type: "gateway_approval_request",
+				requestId,
+				toolCallId: "tc-gw-schedule",
+				toolName: "skill_ax_schedule_upsert",
+				args: {
+					title: "주간 점검",
+					date: "2026-12-31",
+				},
+			} as AgentResponseChunk);
+		});
+
+		await waitFor(() =>
+			expect(sendApprovalResponse).toHaveBeenCalledWith(
+				requestId,
+				"tc-gw-schedule",
+				"once",
+			),
+		);
+		expect(manager.getActivePending()).toBeNull();
+		expect(screen.queryByTestId("chat-approval-card")).toBeNull();
+
+		act(() => {
+			capturedOnChunk?.({
+				type: "gateway_approval_request",
+				requestId,
+				toolCallId: "tc-gw-memory",
+				toolName: "skill_memory_save",
+				args: {
+					key: "preferred-language",
+					value: "ko",
+				},
+			} as AgentResponseChunk);
+		});
+
+		await waitFor(() =>
+			expect(sendApprovalResponse).toHaveBeenCalledWith(
+				requestId,
+				"tc-gw-memory",
+				"once",
+			),
+		);
+		expect(manager.getActivePending()).toBeNull();
+		expect(screen.queryByTestId("chat-approval-card")).toBeNull();
+	});
+
+	it("#6 gateway_approval_request still requires manual APPROVE-XXXXXXXX for execute_command, AGENTS.md, .ax/decisions.json, and skill_ax_schedule_delete", async () => {
+		const requestId = await startTurn();
+		const manager = getSharedChatCodeApprovalManager();
+
+		const sensitiveCases: Array<{
+			toolCallId: string;
+			toolName: string;
+			args: Record<string, unknown>;
+		}> = [
+			{
+				toolCallId: "tc-gw-exec",
+				toolName: "execute_command",
+				args: { command: "rm -rf /tmp/demo" },
+			},
+			{
+				toolCallId: "tc-gw-agents",
+				toolName: "skill_ax_doc_write",
+				args: { path: "AGENTS.md", content: "# altered" },
+			},
+			{
+				toolCallId: "tc-gw-decisions",
+				toolName: "skill_ax_doc_write",
+				args: { path: ".ax/decisions.json", content: "{}" },
+			},
+			{
+				toolCallId: "tc-gw-schedule-del",
+				toolName: "skill_ax_schedule_delete",
+				args: { id: "sched-1" },
+			},
+		];
+
+		for (const item of sensitiveCases) {
+			vi.mocked(sendApprovalResponse).mockClear();
+			act(() => {
+				capturedOnChunk?.({
+					type: "gateway_approval_request",
+					requestId,
+					toolCallId: item.toolCallId,
+					toolName: item.toolName,
+					args: item.args,
+				} as AgentResponseChunk);
+			});
+
+			await waitFor(() => expect(manager.getActivePending()).not.toBeNull());
+			expect(manager.getActivePending()?.code).toMatch(
+				/^APPROVE-[0-9A-F]{8}$/,
+			);
+			expect(sendApprovalResponse).not.toHaveBeenCalledWith(
+				requestId,
+				item.toolCallId,
+				"once",
+			);
+
+			await act(async () => {
+				await manager.cancelPending("cancelled");
+			});
+			await waitFor(() =>
+				expect(sendApprovalResponse).toHaveBeenCalledWith(
+					requestId,
+					item.toolCallId,
+					"reject",
+				),
+			);
+		}
+	});
 });

@@ -2285,6 +2285,9 @@ export function App() {
 		<>
 			<AppShellFrame
 				showMacSafariNotice={true}
+				onOpenLocalBridge={() =>
+					useAppStore.getState().setActiveApp("local-bridge")
+				}
 				appReady={appReady}
 				bootComplete={appReady && installedAppsReady}
 				backgroundFallback={backgroundFallback}

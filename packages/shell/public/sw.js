@@ -7,8 +7,12 @@ const baseDir = rawSwPath.endsWith("/sw.js") ? rawSwPath.slice(0, -5) || "/" : "
 const normalizedBase = baseDir.endsWith("/") ? baseDir : `${baseDir}/`;
 const shellUrl = new URL(normalizedBase === "/" ? "/" : `${normalizedBase}index.html`, self.location.origin).href;
 const escapedBase = normalizedBase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const assetPath = new RegExp(`^${escapedBase}assets\\/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\\.(?:js|mjs|css|woff2?)$`);
-const htmlAssetRe = new RegExp(`(?:src|href)=["'](${escapedBase}assets\\/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\\.(?:js|mjs|css|woff2?))["']`, "g");
+const assetPath = new RegExp(`^${escapedBase}assets\\/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\\.(?:js|mjs|css|woff2?|svg|webp|png|wasm)$`);
+const htmlAssetRe = new RegExp(`(?:src|href)=["'](${escapedBase}assets\\/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\\.(?:js|mjs|css|woff2?|svg|webp|png|wasm))["']`, "g");
+const manifestPaths = new Set([
+  `${normalizedBase}manifest.webmanifest`,
+  `${normalizedBase}bundle-manifest.json`,
+]);
 
 /* Isolated lesson preview (AX dashboard): the page posts the current lesson
  * document, and the preview iframe loads it as a normal same-origin subframe
@@ -266,6 +270,19 @@ self.addEventListener("fetch", (event) => {
         return (cache && (await cache.match(shellUrl))) || response;
       } catch {
         return (cache && (await cache.match(shellUrl))) || Response.error();
+      }
+    })());
+    return;
+  }
+  if (!url.search && manifestPaths.has(url.pathname)) {
+    event.respondWith((async () => {
+      const cache = isRetiredWorker() ? null : await caches.open(CACHE);
+      try {
+        const response = await savePublic(url.href, cache, "no-cache");
+        if (response.ok) return response;
+        return (cache && (await cache.match(url.href))) || response;
+      } catch {
+        return (cache && (await cache.match(url.href))) || Response.error();
       }
     })());
     return;

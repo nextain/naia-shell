@@ -12,6 +12,7 @@ import {
 } from "../lib/ui-preferences";
 import { AppMainContent, type AppMainContentProps } from "./AppMainContent";
 import { MacSafariNotice } from "./MacSafariNotice";
+import { OfflineStatusBanner } from "./OfflineStatusBanner";
 import { SplashScreen } from "./SplashScreen";
 
 const NAIA_WIDTH_MIN = 120;
@@ -26,6 +27,7 @@ type MainContentProps = Omit<
 
 interface AppShellFrameProps {
 	showMacSafariNotice?: boolean;
+	onOpenLocalBridge?: () => void;
 	appReady: boolean;
 	/**
 	 * 부팅의 마지막까지 끝났는가. `appReady` 는 스플래시를 걷는 시점이고,
@@ -52,6 +54,7 @@ const IMAGE_EXTENSIONS = new Set(["jpg", "jpeg", "png", "webp", "gif", "avif"]);
 
 export function AppShellFrame({
 	showMacSafariNotice = false,
+	onOpenLocalBridge,
 	appReady,
 	bootComplete,
 	backgroundFallback,
@@ -213,6 +216,10 @@ export function AppShellFrame({
 			}
 		>
 			{showMacSafariNotice && <MacSafariNotice reserveMenuSpace />}
+			<OfflineStatusBanner
+				reserveMenuSpace
+				onOpenLocalBridge={onOpenLocalBridge}
+			/>
 			{/* A MediaSource URL (Linux webm) attaches to one element only; when the
 			    foreground already shows it, the layer under it would fail. */}
 			{(!foreground || backgroundMediaType === "iframe") &&
