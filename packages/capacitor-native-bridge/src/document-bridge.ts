@@ -271,10 +271,9 @@ export function createInMemoryDocumentHostBridge(
 			}
 			const savedBytesSha256 = await sha256Hex(savedBytes);
 
-			// Capture the exact draft snapshot/revision before awaiting async OS save confirmation
+			// Capture the exact draft snapshot before awaiting async OS save confirmation
 			// so a concurrent newer draft written during confirmation is never deleted.
 			const preSaveDraft = drafts.get(req.docKey);
-			const preSaveRevision = preSaveDraft?.docRevision;
 
 			const confirmed = opts.confirmSave
 				? Boolean(await opts.confirmSave(req))
@@ -298,13 +297,12 @@ export function createInMemoryDocumentHostBridge(
 			const nextRev = prevRev + 1;
 			revisions.set(req.docKey, nextRev);
 
-			// Clear the draft ONLY IF it is still the exact snapshot/revision that was saved.
+			// Clear the draft ONLY IF it is still the exact pre-save snapshot
+			// AND its stored bytes match the exact bytes that were saved.
 			if (
 				latestDraft !== undefined &&
-				(latestDraft === preSaveDraft ||
-					(preSaveRevision !== undefined &&
-						latestDraft.docRevision === preSaveRevision &&
-						latestDraft.draftSha256 === savedBytesSha256))
+				latestDraft === preSaveDraft &&
+				latestDraft.draftSha256 === savedBytesSha256
 			) {
 				drafts.delete(req.docKey);
 			}

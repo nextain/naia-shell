@@ -43,10 +43,23 @@ const EXPLICIT_CODE_TOKENS = new Set([
 	"submit",
 	// Secret / credential / privilege
 	"secret",
+	"secrets",
 	"credential",
+	"credentials",
 	"token",
+	"tokens",
 	"apikey",
 	"password",
+	"passwords",
+	"passwd",
+	"cookie",
+	"cookies",
+	"oauth",
+	"jwt",
+	"bearer",
+	"env",
+	"dotenv",
+	"exfiltrate",
 	"keyring",
 	"keychain",
 	"sudo",
@@ -60,6 +73,75 @@ const EXPLICIT_CODE_COMPOUNDS = [
 	"export_external",
 	"upload_external",
 ] as const;
+
+const EXPLICIT_CODE_TOKEN_PAIRS: readonly (readonly [string, string])[] = [
+	// Secret / key patterns
+	["api", "key"],
+	["api", "keys"],
+	["private", "key"],
+	["access", "key"],
+	["secret", "key"],
+	["signing", "key"],
+	["ssh", "key"],
+	["encryption", "key"],
+	["auth", "key"],
+	["master", "key"],
+	["client", "secret"],
+	// External share / egress patterns
+	["share", "external"],
+	["share", "public"],
+	["share", "link"],
+	["export", "external"],
+	["upload", "external"],
+	["external", "link"],
+	["send", "mail"],
+	["mail", "send"],
+];
+
+const EXPLICIT_CODE_COMPACT_COMPOUNDS = [
+	"apikey",
+	"privatekey",
+	"accesskey",
+	"secretkey",
+	"shareexternal",
+	"externalshare",
+	"exportexternal",
+	"uploadexternal",
+	"publicshare",
+	"sharepublic",
+] as const;
+
+const RESTRICTED_AUTO_TOKENS = new Set([
+	"key",
+	"keys",
+	"external",
+	"share",
+	"shared",
+	"public",
+	"auth",
+	"login",
+	"session",
+	"admin",
+	"system",
+	"network",
+	"http",
+	"https",
+	"url",
+	"env",
+	"dotenv",
+	"config",
+	"settings",
+	"wallet",
+	"bank",
+	"card",
+	"payment",
+	"billing",
+	"ssh",
+	"gpg",
+	"cert",
+	"certificate",
+	"pem",
+]);
 
 const CONFIRM_TOKENS = new Set([
 	"write",
@@ -181,12 +263,20 @@ export function classifyApprovalTier(
 	}
 
 	const tokens = tokenizeToolName(toolName);
+	const tokenSet = new Set(tokens);
+	const compactTokens = tokens.join("");
 	const lowerRaw = typeof toolName === "string" ? toolName.toLowerCase() : "";
 
 	// 1. Highest risk first: explicit_code
 	if (
 		tokens.some((tok) => EXPLICIT_CODE_TOKENS.has(tok)) ||
-		EXPLICIT_CODE_COMPOUNDS.some((compound) => lowerRaw.includes(compound))
+		EXPLICIT_CODE_COMPOUNDS.some((compound) => lowerRaw.includes(compound)) ||
+		EXPLICIT_CODE_TOKEN_PAIRS.some(
+			([a, b]) => tokenSet.has(a) && tokenSet.has(b),
+		) ||
+		EXPLICIT_CODE_COMPACT_COMPOUNDS.some((compound) =>
+			compactTokens.includes(compound),
+		)
 	) {
 		return "explicit_code";
 	}
@@ -196,15 +286,16 @@ export function classifyApprovalTier(
 		return "confirm";
 	}
 
-	// 3. Low risk: auto (ONLY when zero explicit_code/confirm tokens matched)
+	// 3. Low risk: auto (ONLY when zero explicit_code/confirm/restricted tokens matched)
 	if (
-		opts.readOnly === true ||
-		tokens.some((tok) => AUTO_READ_ONLY_TOKENS.has(tok))
+		!tokens.some((tok) => RESTRICTED_AUTO_TOKENS.has(tok)) &&
+		(opts.readOnly === true ||
+			tokens.some((tok) => AUTO_READ_ONLY_TOKENS.has(tok)))
 	) {
 		return "auto";
 	}
 
-	// 4. Unrecognized / ambiguous -> fail-closed to confirm
+	// 4. Unrecognized / ambiguous / restricted -> fail-closed to confirm
 	return "confirm";
 }
 

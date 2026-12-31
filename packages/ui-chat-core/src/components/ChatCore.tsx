@@ -32,17 +32,41 @@ export function ChatCore({
 		() => [...initialAttachments],
 	);
 	const [activeTurn, setActiveTurn] = useState<ChatTurnState | null>(null);
+	const activeTurnRef = useRef<ChatTurnState | null>(null);
 	const abortControllerRef = useRef<AbortController | null>(null);
 	const turnCounterRef = useRef(0);
 
+	const updateActiveTurn = (next: ChatTurnState | null) => {
+		activeTurnRef.current = next;
+		setActiveTurn(next);
+	};
+
 	const dlpGuards = evaluateDlpGuards(dlpPolicy, features);
 	const isStreaming = activeTurn?.status === "streaming";
+	const isAwaitingApproval =
+		activeTurn?.status === "awaiting_approval" ||
+		(features.approvalCardsEnabled &&
+			(activeTurn?.pendingApprovals.length ?? 0) > 0);
 
 	const handleRemoveAttachment = (attachmentId: string) => {
 		setAttachments((prev) => prev.filter((att) => att.id !== attachmentId));
 	};
 
 	const handleSend = (text: string) => {
+		const currentTurn = activeTurnRef.current;
+		const currentlyStreaming = currentTurn?.status === "streaming";
+		const currentlyAwaitingApproval =
+			currentTurn?.status === "awaiting_approval" ||
+			(features.approvalCardsEnabled &&
+				(currentTurn?.pendingApprovals.length ?? 0) > 0);
+		if (
+			currentlyStreaming ||
+			currentlyAwaitingApproval ||
+			abortControllerRef.current !== null
+		) {
+			return;
+		}
+
 		turnCounterRef.current += 1;
 		const turnSeq = turnCounterRef.current;
 		const requestId = `${sessionId}-req-${turnSeq}`;
@@ -69,7 +93,7 @@ export function ChatCore({
 			features: { approvalCardsEnabled: features.approvalCardsEnabled },
 			signal: controller.signal,
 			onStateChange: (nextState) => {
-				setActiveTurn(nextState);
+				updateActiveTurn(nextState);
 			},
 			onError,
 		}).then((finalState) => {
@@ -98,7 +122,7 @@ export function ChatCore({
 					createdAtIso: new Date().toISOString(),
 				};
 				setMessages((prev) => [...prev, assistantMessage]);
-				setActiveTurn(null);
+				updateActiveTurn(null);
 			}
 		});
 	};
@@ -113,19 +137,37 @@ export function ChatCore({
 		code?: string,
 	) => {
 		await onResolveApproval?.(requestId, decision, code);
-		setActiveTurn((prev) => {
-			if (!prev) return prev;
-			const remaining = prev.pendingApprovals.filter(
-				(item) => item.requestId !== requestId,
-			);
-			return {
-				...prev,
-				pendingApprovals: remaining,
-				status:
-					prev.status === "awaiting_approval" && remaining.length === 0
-						? "completed"
-						: prev.status,
-			};
+		const prev = activeTurnRef.current;
+		if (!prev) return;
+		const remaining = prev.pendingApprovals.filter(
+			(item) => item.requestId !== requestId,
+		);
+		if (remaining.length === 0 && prev.status === "awaiting_approval") {
+			const hasContent =
+				prev.assistantText.length > 0 ||
+				prev.toolCalls.length > 0 ||
+				prev.thinkingText.length > 0;
+			updateActiveTurn(null);
+			if (hasContent) {
+				const assistantMessage: ChatMessageItem = {
+					id: `${prev.requestId}-assistant`,
+					role: "assistant",
+					text: prev.assistantText,
+					...(prev.thinkingText.length > 0
+						? { thinking: prev.thinkingText }
+						: {}),
+					...(prev.toolCalls.length > 0
+						? { toolCalls: prev.toolCalls }
+						: {}),
+					createdAtIso: new Date().toISOString(),
+				};
+				setMessages((prevMessages) => [...prevMessages, assistantMessage]);
+			}
+			return;
+		}
+		updateActiveTurn({
+			...prev,
+			pendingApprovals: remaining,
 		});
 	};
 
@@ -171,6 +213,7 @@ export function ChatCore({
 				features={{ voiceEnabled: features.voiceEnabled }}
 				dlpPolicy={dlpPolicy}
 				isStreaming={isStreaming}
+				disabled={isAwaitingApproval}
 				onSend={handleSend}
 				onCancel={handleCancel}
 				onVoiceToggle={onVoiceToggle}

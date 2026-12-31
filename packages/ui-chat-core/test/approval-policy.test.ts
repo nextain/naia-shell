@@ -57,6 +57,14 @@ describe("ui-chat-core approval-policy", () => {
 			expect(classifyApprovalTier("mail.send_email")).toBe("explicit_code");
 			expect(classifyApprovalTier("export_external")).toBe("explicit_code");
 			expect(classifyApprovalTier("vault.secret_read")).toBe("explicit_code");
+			// CamelCase secret & external-share patterns MUST never auto-approve
+			expect(classifyApprovalTier("file.readApiKey")).toBe("explicit_code");
+			expect(classifyApprovalTier("file.readShareExternal")).toBe(
+				"explicit_code",
+			);
+			expect(classifyApprovalTier("readPrivateKey")).toBe("explicit_code");
+			expect(classifyApprovalTier("exportExternalData")).toBe("explicit_code");
+			expect(classifyApprovalTier("file.readEnv")).toBe("explicit_code");
 			expect(
 				classifyApprovalTier("custom_tool", { irreversible: true }),
 			).toBe("explicit_code");
@@ -66,6 +74,14 @@ describe("ui-chat-core approval-policy", () => {
 			expect(
 				classifyApprovalTier("custom_tool", { secretAdjacent: true }),
 			).toBe("explicit_code");
+		});
+
+		it("never auto-approves read-only tools targeting restricted/sensitive nouns", () => {
+			expect(classifyApprovalTier("file.readConfig")).toBe("confirm");
+			expect(classifyApprovalTier("file.readSystem")).toBe("confirm");
+			expect(classifyApprovalTier("file.readExternal", { readOnly: true })).toBe(
+				"confirm",
+			);
 		});
 	});
 

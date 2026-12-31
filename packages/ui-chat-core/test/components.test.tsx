@@ -396,4 +396,114 @@ describe("ui-chat-core shared React UI components", () => {
 		expect(screen.queryByTestId("chat-dlp-watermark")).toBeNull();
 		expect(screen.queryByTestId("chat-attachment-bar")).toBeNull();
 	});
+
+	it("ChatCore disables composer during awaiting_approval, commits resolved approval turns to history, and preserves Turn 1 across Turn 2", async () => {
+		const onResolve = vi.fn(async () => {});
+		let callCount = 0;
+		const sendTurnSpy = vi.fn(async function* () {
+			callCount += 1;
+			if (callCount === 1) {
+				yield { type: "tool_call" as const, callId: "tc-t1", name: "file.read", summary: "Reading spec" };
+				yield { type: "tool_result" as const, callId: "tc-t1", ok: true, summary: "Read OK" };
+				yield {
+					type: "approval_required" as const,
+					approval: {
+						requestId: "apr-t1",
+						toolName: "word.apply_patch",
+						tier: "confirm" as const,
+						target: "spec.docx",
+						summary: "Apply patch to spec.docx",
+						expiresAt: Date.now() + 60_000,
+						code: "APPROVE-112233",
+					},
+				};
+				yield { type: "text_delta" as const, delta: "Turn 1 assistant response." };
+			} else {
+				yield { type: "text_delta" as const, delta: "Turn 2 assistant response." };
+				yield { type: "finish" as const };
+			}
+		});
+		const transport: ChatStreamTransport = {
+			sendTurn: sendTurnSpy,
+			cancelTurn: vi.fn(async () => {}),
+		};
+
+		const { container } = render(
+			<ChatCore
+				appId="land.naia.app"
+				sessionId="sess-multi"
+				locale="en-US"
+				transport={transport}
+				features={{
+					voiceEnabled: true,
+					attachmentsEnabled: false,
+					approvalCardsEnabled: true,
+					markdownLinksEnabled: true,
+				}}
+				onResolveApproval={onResolve}
+			/>,
+		);
+
+		const input = screen.getByTestId("chat-composer-input") as HTMLTextAreaElement;
+		const sendBtn = screen.getByTestId("chat-composer-send") as HTMLButtonElement;
+
+		// Send Turn 1
+		fireEvent.change(input, { target: { value: "First turn message" } });
+		fireEvent.click(sendBtn);
+
+		await waitFor(() => {
+			expect(screen.getByTestId("chat-approval-card")).toBeTruthy();
+		});
+
+		// 1. Composer input & send MUST be disabled while awaiting_approval,
+		//    and attempting to send another message MUST NOT invoke transport.sendTurn
+		expect(input.disabled).toBe(true);
+		expect(sendBtn.disabled).toBe(true);
+		fireEvent.change(input, { target: { value: "Blocked message" } });
+		fireEvent.submit(screen.getByTestId("chat-composer"));
+		expect(sendTurnSpy).toHaveBeenCalledTimes(1);
+		expect(screen.getByTestId("chat-approval-card")).toBeTruthy();
+
+		// 2. Resolving all pending approvals commits Turn 1 assistant response (text + tool calls)
+		//    into messages history and re-enables composer
+		fireEvent.click(screen.getByTestId("approval-allow-once"));
+		await waitFor(() => {
+			expect(onResolve).toHaveBeenCalledWith("apr-t1", "allow_once", undefined);
+			expect(screen.queryByTestId("chat-approval-card")).toBeNull();
+			expect(input.disabled).toBe(false);
+		});
+
+		const assistantMessagesAfterT1 = container.querySelectorAll(
+			'[data-testid="chat-message-item"][data-role="assistant"]',
+		);
+		expect(assistantMessagesAfterT1).toHaveLength(1);
+		expect(assistantMessagesAfterT1[0]?.textContent).toContain(
+			"Turn 1 assistant response.",
+		);
+		expect(
+			assistantMessagesAfterT1[0]?.querySelector('[data-testid="chat-tool-call-group"]'),
+		).toBeTruthy();
+
+		// 3. Sending Turn 2 appends Turn 2 user + assistant messages while preserving Turn 1
+		fireEvent.change(input, { target: { value: "Second turn message" } });
+		fireEvent.click(sendBtn);
+
+		await waitFor(() => {
+			const assistantMessages = container.querySelectorAll(
+				'[data-testid="chat-message-item"][data-role="assistant"]',
+			);
+			expect(assistantMessages).toHaveLength(2);
+		});
+
+		const allAssistantMessages = container.querySelectorAll(
+			'[data-testid="chat-message-item"][data-role="assistant"]',
+		);
+		expect(allAssistantMessages[0]?.textContent).toContain(
+			"Turn 1 assistant response.",
+		);
+		expect(allAssistantMessages[1]?.textContent).toContain(
+			"Turn 2 assistant response.",
+		);
+		expect(sendTurnSpy).toHaveBeenCalledTimes(2);
+	});
 });

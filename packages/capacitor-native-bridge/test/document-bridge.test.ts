@@ -307,6 +307,44 @@ describe("capacitor-native-bridge document-bridge", () => {
 			expect(remaining?.bytesBase64).toBe(v2Base64);
 		});
 
+		it("storing newer draft and saving older version preserves newer draft in draftSync.get()", async () => {
+			const bridge = createInMemoryDocumentHostBridge({
+				confirmSave: () => true,
+			});
+
+			const docKey = "local:baseOlderSave:sess-older" as HostDocumentKey;
+			const newerDraftBase64 = toBase64("newer draft");
+			const olderVersionBase64 = toBase64("older version");
+
+			const putRes = await bridge.draftSync.put({
+				docKey,
+				fileName: "proposal.docx",
+				mimeType:
+					"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+				bytesBase64: newerDraftBase64,
+				baseSha256: sha256("orig"),
+				updatedAtIso: "2026-12-31T01:10:00.000Z",
+			});
+			expect(putRes).toEqual({ ok: true, docRevision: 1 });
+
+			const saveRes = await bridge.saveCopy({
+				docKey,
+				fileName: "proposal.docx",
+				mimeType:
+					"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+				bytesBase64: olderVersionBase64,
+				docRevision: putRes.docRevision,
+			});
+			expect(saveRes.ok).toBe(true);
+			expect(saveRes.confirmed).toBe(true);
+
+			// Because saved bytes ("older version") do not match stored draft ("newer draft"),
+			// the unsaved newer draft MUST remain intact.
+			const remaining = await bridge.draftSync.get(docKey);
+			expect(remaining).not.toBeNull();
+			expect(remaining?.bytesBase64).toBe(newerDraftBase64);
+		});
+
 		it("rejects malformed base64 cleanly without relying on Node Buffer", async () => {
 			const bridge = createInMemoryDocumentHostBridge();
 			const docKey = "new:malformed-b64" as HostDocumentKey;
