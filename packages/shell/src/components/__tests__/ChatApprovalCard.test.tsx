@@ -260,4 +260,25 @@ describe("ChatApprovalCard request/turn identity (r4-fx1 §6)", () => {
 		expect(tierBadge.textContent).not.toContain("Auto");
 		expect(tierBadge.textContent).toContain("확인 필요 (Confirm)");
 	});
+
+	it('suppresses chat-approval-allow-session on a LOCAL_BRIDGE_APPROVAL_SESSION_ID card even when toolName is "read_file"', () => {
+		const onAllowSession = vi.fn();
+		render(
+			<ChatApprovalCard
+				pending={{
+					...samplePending,
+					sessionId: LOCAL_BRIDGE_APPROVAL_SESSION_ID,
+					toolName: "read_file",
+					target: "work/readme.md",
+					args: { path: "work/readme.md" },
+					code: "APPROVE-66778899",
+				}}
+				onAllowSession={onAllowSession}
+			/>,
+		);
+		const card = screen.getByTestId("chat-approval-card");
+		expect(card.getAttribute("data-approval-tier")).toBe("explicit_code");
+		expect(screen.queryByTestId("chat-approval-allow-session")).toBeNull();
+		expect(onAllowSession).not.toHaveBeenCalled();
+	});
 });
