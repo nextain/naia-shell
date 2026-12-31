@@ -9,7 +9,7 @@ import { resolve, dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { tmpdir } from "os";
 import {
-	mapToUsers, translateNeeded, validateTranslation, translateViaLightCLI,
+	mapToUsers, translateNeeded, validateTranslation, translateViaLightCLI, resolveMirrorDefaultModel,
 } from "../../scripts/mirror-translate.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -51,8 +51,17 @@ function mockOK(received) { return (cmd, args, opts) => { received.cmd = cmd; re
   if (env !== undefined) process.env.MIRROR_LLM_CLI = env; if (m !== undefined) process.env.MIRROR_SUB_MODEL = m;
 }
 { const rcv = {}; const prev = process.env.MIRROR_LLM_CLI; process.env.MIRROR_LLM_CLI = "gemini"; delete process.env.MIRROR_SUB_MODEL;
+  const modelDefaultsSrc = readFileSync(resolve(ROOT, "packages/shell/src/lib/llm/model-defaults.ts"), "utf8");
+  const expectedGeminiModel = modelDefaultsSrc.match(/export const MIRROR_TRANSLATE_GEMINI_MODEL = "([^"]+)"/)?.[1] ?? "";
   translateViaLightCLI("원문", mockOK(rcv));
-  check("gemini — -m gemini-3.1-flash-lite, input 빈문자(stdin 미사용)", rcv.args.includes("-m") && rcv.args.includes("gemini-3.1-flash-lite") && rcv.input === "");
+  check(
+    `gemini — -m ${expectedGeminiModel || "(missing)"} (model-defaults.ts), input 빈문자(stdin 미사용)`,
+    Boolean(expectedGeminiModel) &&
+      resolveMirrorDefaultModel("gemini", {}) === expectedGeminiModel &&
+      rcv.args.includes("-m") &&
+      rcv.args.includes(expectedGeminiModel) &&
+      rcv.input === "",
+  );
   prev === undefined ? delete process.env.MIRROR_LLM_CLI : (process.env.MIRROR_LLM_CLI = prev);
 }
 { const rcv = {}; const prev = process.env.MIRROR_LLM_CLI; process.env.MIRROR_LLM_CLI = "codex";
