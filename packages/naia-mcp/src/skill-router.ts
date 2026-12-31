@@ -334,51 +334,56 @@ async function readUpToBytes(filePath: string, maxBytes: number): Promise<{ buf:
 async function readFrontmatterHeaderOnly(filePath: string, maxHeaderBytes = 4096): Promise<string> {
 	const fh = await fs.open(filePath, "r");
 	try {
-		// Step 1: Read only the first 5 bytes to detect opening "---\n" or "---\r\n"
-		const prefixBuf = Buffer.alloc(5);
-		let prefixRead = 0;
-		while (prefixRead < 5) {
-			const { bytesRead } = await fh.read(prefixBuf, prefixRead, 5 - prefixRead, prefixRead);
-			if (bytesRead === 0) break;
-			prefixRead += bytesRead;
+		const oneByte = Buffer.allocUnsafe(1);
+		let pos = 0;
+
+		const readByte = async (): Promise<number> => {
+			if (pos >= maxHeaderBytes) return -1;
+			const { bytesRead } = await fh.read(oneByte, 0, 1, pos);
+			if (bytesRead === 0) return -1;
+			pos += 1;
+			return oneByte[0];
+		};
+
+		// Step 1: Match opening delimiter line ("---\n" or "---\r\n") strictly 1 byte at a time
+		const headerBytes: number[] = [];
+		for (let i = 0; i < 3; i += 1) {
+			const b = await readByte();
+			if (b !== 0x2d) return "";
+			headerBytes.push(b);
 		}
-		const prefix = prefixBuf.subarray(0, prefixRead).toString("utf8");
-		let openingLen = 0;
-		if (prefix.startsWith("---\r\n")) {
-			openingLen = 5;
-		} else if (prefix.startsWith("---\n")) {
-			openingLen = 4;
+
+		const b3 = await readByte();
+		if (b3 === 0x0a) {
+			headerBytes.push(b3);
+		} else if (b3 === 0x0d) {
+			headerBytes.push(b3);
+			const b4 = await readByte();
+			if (b4 !== 0x0a) return "";
+			headerBytes.push(b4);
 		} else {
 			return "";
 		}
 
-		// Step 2: Incrementally read small chunks until the closing frontmatter delimiter
-		const chunks: Buffer[] = [prefixBuf.subarray(0, prefixRead)];
-		let totalRead = prefixRead;
-		const chunkSize = 256;
-
-		while (totalRead < maxHeaderBytes) {
-			const toRead = Math.min(chunkSize, maxHeaderBytes - totalRead);
-			const chunkBuf = Buffer.alloc(toRead);
-			const { bytesRead } = await fh.read(chunkBuf, 0, toRead, totalRead);
-			if (bytesRead === 0) {
-				const accumulated = trimIncompleteTrailingUtf8(Buffer.concat(chunks)).toString("utf8");
-				const afterOpening = accumulated.slice(openingLen);
-				const eofMatch = /\r?\n---(?:\r?\n|$)/.exec(afterOpening);
-				if (eofMatch) {
-					return accumulated.slice(0, openingLen + eofMatch.index + eofMatch[0].length);
+		// Step 2: Read line-by-line until closing "---" line, stopping on its '\n' so 0 body bytes are read
+		let currentLine: number[] = [];
+		while (headerBytes.length < maxHeaderBytes) {
+			const b = await readByte();
+			if (b === -1) {
+				if (Buffer.from(currentLine).toString("utf8").replace(/\r$/, "") === "---") {
+					return Buffer.from(headerBytes).toString("utf8");
 				}
 				return "";
 			}
 
-			chunks.push(chunkBuf.subarray(0, bytesRead));
-			totalRead += bytesRead;
+			headerBytes.push(b);
+			currentLine.push(b);
 
-			const accumulated = trimIncompleteTrailingUtf8(Buffer.concat(chunks)).toString("utf8");
-			const afterOpening = accumulated.slice(openingLen);
-			const closeMatch = /\r?\n---\r?\n/.exec(afterOpening);
-			if (closeMatch) {
-				return accumulated.slice(0, openingLen + closeMatch.index + closeMatch[0].length);
+			if (b === 0x0a) {
+				if (Buffer.from(currentLine).toString("utf8").replace(/\r?\n$/, "") === "---") {
+					return Buffer.from(headerBytes).toString("utf8");
+				}
+				currentLine = [];
 			}
 		}
 
