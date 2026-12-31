@@ -92,6 +92,21 @@ describe("mobile-audio-session", () => {
 				autoGainControl: false,
 			});
 		});
+
+		it("supports default enabled constraints and explicit all-false overrides", () => {
+			expect(buildMobileMicConstraints({})).toEqual({
+				echoCancellation: true,
+				noiseSuppression: true,
+				autoGainControl: true,
+			});
+			expect(
+				buildMobileMicConstraints({ aec: false, ns: false, agc: false }),
+			).toEqual({
+				echoCancellation: false,
+				noiseSuppression: false,
+				autoGainControl: false,
+			});
+		});
 	});
 
 	describe("acquireMobileVoiceAudioSession", () => {
