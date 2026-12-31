@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as agentBridge from "../agent-bridge";
 import { bootWebRuntimeAndModel } from "../auto-install";
 import * as modelStart from "../model-start";
+import { setWebAssetsModeForTests } from "../web-assets";
 import { createMemoryWebFs, setWebFsForTests } from "../web-fs";
 import { resetWebModelStatusForTests } from "../web-model-status";
 import { INITIAL_WEB_WORKSPACE_CONFIG } from "../web-workspace-commands";
@@ -35,6 +36,8 @@ describe("auto-install — Option 1 unauthenticated boot never auto-loads WebGPU
 		if (gpuDescriptor) Object.defineProperty(navigator, "gpu", gpuDescriptor);
 		else Reflect.deleteProperty(navigator, "gpu");
 		setWebFsForTests(null);
+		setWebAssetsModeForTests(null);
+		delete (window as unknown as { Capacitor?: unknown }).Capacitor;
 		resetWebModelStatusForTests();
 		localStorage.clear();
 		vi.restoreAllMocks();
@@ -95,5 +98,112 @@ describe("auto-install — Option 1 unauthenticated boot never auto-loads WebGPU
 		await vi.waitFor(() => {
 			expect(startModelSpy).toHaveBeenCalledTimes(1);
 		});
+	});
+
+	it("skips syncPortalSession on airplane-mode/offline boot and still starts immediately", async () => {
+		setWebAssetsModeForTests(true);
+		const fs = createMemoryWebFs();
+		setWebFsForTests(fs);
+		await fs.writeBytes(
+			"naia-adk/naia-settings/config.json",
+			JSON.stringify(INITIAL_WEB_WORKSPACE_CONFIG),
+		);
+		const startModelSpy = vi.spyOn(modelStart, "startWebModel");
+		const syncPortalSpy = vi.fn(async () => {});
+
+		const res = await bootWebRuntimeAndModel({
+			consumeAuthCallback: async () => {},
+			syncPortalSession: syncPortalSpy,
+			checkAdkStartup: async () => {},
+			isLoginRequired: () => false,
+			isAuthenticated: () => false,
+			isOnline: () => false,
+		});
+
+		expect(res.startedImmediately).toBe(true);
+		expect(syncPortalSpy).not.toHaveBeenCalled();
+		await vi.waitFor(() => {
+			expect(postMessage).toHaveBeenCalledWith(
+				{ kind: "naia-agent-connect", model: null },
+				[expect.any(MessagePort)],
+			);
+		});
+		expect(startModelSpy).not.toHaveBeenCalled();
+	});
+
+	it("never invokes startWebModel on Capacitor mobile (allowOnDeviceLlm false) even when workspace selects provider=webllm", async () => {
+		const fs = createMemoryWebFs();
+		setWebFsForTests(fs);
+		await fs.writeBytes(
+			"naia-adk/naia-settings/config.json",
+			JSON.stringify({
+				...INITIAL_WEB_WORKSPACE_CONFIG,
+				provider: "webllm",
+				llmRoles: {
+					main: { provider: "webllm", model: WEB_LLM_FALLBACK_F32 },
+				},
+			}),
+		);
+		const startModelSpy = vi
+			.spyOn(modelStart, "startWebModel")
+			.mockResolvedValue(undefined);
+
+		await bootWebRuntimeAndModel({
+			consumeAuthCallback: async () => {},
+			syncPortalSession: async () => {},
+			checkAdkStartup: async () => {},
+			isLoginRequired: () => false,
+			isAuthenticated: () => false,
+			allowOnDeviceLlm: () => false,
+		});
+
+		await vi.waitFor(() => {
+			expect(postMessage).toHaveBeenCalledWith(
+				{ kind: "naia-agent-connect", model: null },
+				[expect.any(MessagePort)],
+			);
+		});
+		expect(startModelSpy).not.toHaveBeenCalled();
+	});
+
+	it("never invokes startWebModel on Capacitor native runtime via window.Capacitor even without allowOnDeviceLlm override", async () => {
+		(window as unknown as { Capacitor?: unknown }).Capacitor = {
+			isNativePlatform: () => true,
+		};
+		try {
+			const fs = createMemoryWebFs();
+			setWebFsForTests(fs);
+			await fs.writeBytes(
+				"naia-adk/naia-settings/config.json",
+				JSON.stringify({
+					...INITIAL_WEB_WORKSPACE_CONFIG,
+					provider: "webllm",
+					llmRoles: {
+						main: { provider: "webllm", model: WEB_LLM_FALLBACK_F32 },
+					},
+				}),
+			);
+			const startModelSpy = vi
+				.spyOn(modelStart, "startWebModel")
+				.mockResolvedValue(undefined);
+
+			await bootWebRuntimeAndModel({
+				consumeAuthCallback: async () => {},
+				syncPortalSession: async () => {},
+				checkAdkStartup: async () => {},
+				isLoginRequired: () => false,
+				isAuthenticated: () => false,
+			});
+
+			await vi.waitFor(() => {
+				expect(postMessage).toHaveBeenCalledWith(
+					{ kind: "naia-agent-connect", model: null },
+					[expect.any(MessagePort)],
+				);
+			});
+			expect(startModelSpy).not.toHaveBeenCalled();
+		} finally {
+			delete (window as unknown as { Capacitor?: unknown }).Capacitor;
+		}
 	});
 });

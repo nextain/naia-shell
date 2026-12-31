@@ -168,6 +168,7 @@ export function isWebLoginGateDisabled(envOverride?: string): boolean {
  */
 export function isWebLoginRequired(envOverride?: string): boolean {
 	if (isDesktopWebCore()) return false;
+	if (isCapacitorNativeRuntime()) return false;
 	if (webLoginRequiredOverride !== null) return webLoginRequiredOverride;
 	if (!isWebMode()) return false;
 	const raw =

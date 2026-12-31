@@ -1,5 +1,7 @@
 import { isKioskDemo } from "../kiosk-demo/flag";
 import { loadConfig } from "../config";
+import { isBrowserOnline } from "../mobile/embedded-boot";
+import { isMobileOnDeviceLlmAllowed } from "../mobile/capacitor-runtime";
 import { installWebRuntime } from "./install";
 import { startWebModel } from "./model-start";
 import { checkWebAdkStartup } from "./web-adk";
@@ -27,6 +29,8 @@ export interface BootWebRuntimeDeps {
 	isAuthenticated?: () => boolean;
 	startModel?: () => Promise<void>;
 	subscribeAuthChanged?: (onAuthChanged: () => void) => () => void;
+	isOnline?: () => boolean;
+	allowOnDeviceLlm?: () => boolean;
 }
 
 /** Workspace config is authoritative after cache loss or an interrupted hydration. */
@@ -95,6 +99,9 @@ export async function bootWebRuntimeAndModel(
 			}));
 	const loginRequired = deps?.isLoginRequired ?? (() => isWebLoginRequired());
 	const authenticated = deps?.isAuthenticated ?? (() => isWebAuthenticated());
+	const checkOnline = deps?.isOnline ?? (() => isBrowserOnline());
+	const canRunOnDeviceLlm =
+		deps?.allowOnDeviceLlm ?? (() => isMobileOnDeviceLlmAllowed());
 	const launchModel =
 		deps?.startModel ??
 		(async () => {
@@ -111,6 +118,7 @@ export async function bootWebRuntimeAndModel(
 			const effectiveProvider = selection?.provider ?? cachedProvider;
 			if (
 				isKioskDemo() ||
+				!canRunOnDeviceLlm() ||
 				effectiveProvider !== "webllm" ||
 				(isWebAuthenticated() && cachedProvider === "nextain")
 			) {
@@ -138,7 +146,7 @@ export async function bootWebRuntimeAndModel(
 		install();
 	}
 	await consumeCallback();
-	if (!authenticated() && isWebMode() && !isKioskDemo()) {
+	if (!authenticated() && isWebMode() && !isKioskDemo() && checkOnline()) {
 		const syncPortal =
 			deps?.syncPortalSession ?? (() => syncWebAuthFromPortalSession());
 		await syncPortal();

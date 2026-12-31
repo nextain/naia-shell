@@ -89,6 +89,12 @@ export function isCapacitorNativeRuntime(
  * sidecar is disabled and remote WSS relay pairing is required. Desktop/web
  * runtimes preserve existing local loopback behavior.
  */
+export function isMobileOnDeviceLlmAllowed(
+	win: CapacitorWindowLike | typeof UNSET_WINDOW = UNSET_WINDOW,
+): boolean {
+	return !isCapacitorNativeRuntime(win);
+}
+
 export function getMobileBridgeTransportPolicy(
 	win: CapacitorWindowLike | typeof UNSET_WINDOW = UNSET_WINDOW,
 ): MobileBridgeTransportPolicy {

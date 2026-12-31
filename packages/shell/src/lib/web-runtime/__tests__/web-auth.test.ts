@@ -71,6 +71,17 @@ describe("web-auth (item 5)", () => {
 		expect(isWebLoginRequired()).toBe(false);
 	});
 
+	it("never requires login inside Capacitor native mobile runtime even when gate is enabled", () => {
+		(window as unknown as { Capacitor?: unknown }).Capacitor = {
+			isNativePlatform: () => true,
+		};
+		try {
+			expect(isWebLoginRequired("1")).toBe(false);
+		} finally {
+			delete (window as unknown as { Capacitor?: unknown }).Capacitor;
+		}
+	});
+
 	it("builds same-tab login redirect URL with desktop-compatible query parameters and stores state", () => {
 		const nav = vi.fn();
 		const built = startWebLoginRedirect({
