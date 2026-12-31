@@ -12,18 +12,161 @@ export interface ClassifyApprovalTierOptions {
 	secretAdjacent?: boolean;
 }
 
-const AUTO_READ_ONLY_RE =
-	/(?:^|[._:-])(read|list|search|inspect|get|status|stat|glob|grep|view|fetch_local|outline|preview)(?:$|[._:-])/i;
+const EXPLICIT_CODE_TOKENS = new Set([
+	// Destructive
+	"delete",
+	"remove",
+	"rm",
+	"unlink",
+	"purge",
+	"drop",
+	"wipe",
+	"destroy",
+	"truncate",
+	"reset",
+	"format",
+	// External send / publish / network egress
+	"send",
+	"mail",
+	"gmail",
+	"email",
+	"dm",
+	"post",
+	"publish",
+	"tweet",
+	"broadcast",
+	"webhook",
+	"upload",
+	"deploy",
+	"push",
+	"share_external",
+	"submit",
+	// Secret / credential / privilege
+	"secret",
+	"credential",
+	"token",
+	"apikey",
+	"password",
+	"keyring",
+	"keychain",
+	"sudo",
+	"chmod",
+	"chown",
+	"revoke",
+]);
 
-const EXPLICIT_CODE_HIGH_RISK_RE =
-	/(?:^|[._:-])(delete|remove|rm|purge|drop|wipe|destroy|truncate|send_email|email_send|external_send|publish|webhook|export_external|upload_external|secret|credential|token_export|keychain|sudo|chmod_recursive|format_disk)(?:$|[._:-])/i;
+const EXPLICIT_CODE_COMPOUNDS = [
+	"share_external",
+	"export_external",
+	"upload_external",
+] as const;
+
+const CONFIRM_TOKENS = new Set([
+	"write",
+	"edit",
+	"modify",
+	"update",
+	"create",
+	"save",
+	"patch",
+	"append",
+	"move",
+	"rename",
+	"copy",
+	"mkdir",
+	"fill",
+	"exec",
+	"execute",
+	"run",
+	"spawn",
+	"shell",
+	"bash",
+	"command",
+	"install",
+	"uninstall",
+	"apply",
+	"commit",
+	"merge",
+	"sync",
+]);
+
+const AUTO_READ_ONLY_TOKENS = new Set([
+	"read",
+	"get",
+	"list",
+	"ls",
+	"search",
+	"find",
+	"grep",
+	"stat",
+	"inspect",
+	"probe",
+	"view",
+	"count",
+	"status",
+	"check",
+	"head",
+	"tail",
+	"cat",
+	"glob",
+	"outline",
+	"preview",
+]);
+
+const RAW_APPROVAL_CODE_RE = /\bAPPROVE-[A-Z0-9_-]+\b/gi;
 
 /**
- * Classifies a tool invocation into the 3-tier confirmation UX model:
- * - `"auto"`: read-only / low-risk inspection tools
- * - `"confirm"`: standard local file write / tool execution (1-click Allow Once / Allow Session / Deny;
- *   never exposes raw `APPROVE-...` codes in normal display)
- * - `"explicit_code"`: high-risk irreversible delete / external send / secret-adjacent actions
+ * Tokenizes a tool name across `.`, `_`, `-`, `/`, `:`, whitespace, AND camelCase
+ * boundaries (e.g., `gmail.send` -> `["gmail", "send"]`,
+ * `file.read_write` -> `["file", "read", "write"]`,
+ * `sendEmail` -> `["send", "email"]`).
+ */
+export function tokenizeToolName(toolName: string): string[] {
+	if (typeof toolName !== "string") {
+		return [];
+	}
+	const trimmed = toolName.trim();
+	if (trimmed.length === 0) {
+		return [];
+	}
+	const withCamelSpaces = trimmed
+		.replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+		.replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2");
+	return withCamelSpaces
+		.split(/[._\-/:\s]+/)
+		.map((part) => part.toLowerCase())
+		.filter((part) => part.length > 0);
+}
+
+/**
+ * Strips any raw `APPROVE-...` approval tokens from user-visible text and
+ * collapses leftover redundant whitespace or empty delimiters cleanly.
+ */
+export function redactApprovalCodes(text: string): string {
+	if (typeof text !== "string" || text.length === 0) {
+		return "";
+	}
+	return text
+		.replace(RAW_APPROVAL_CODE_RE, "")
+		.replace(/\(\s*\)/g, "")
+		.replace(/\[\s*\]/g, "")
+		.replace(/\s+([,.;:!?])/g, "$1")
+		.replace(/([:;,-])\s*([:;,-])+/g, "$1")
+		.replace(/^\s*[:;,-]+\s*/, "")
+		.replace(/\s*[:;,-]+\s*$/, "")
+		.replace(/\s{2,}/g, " ")
+		.trim();
+}
+
+/**
+ * Classifies a tool invocation into the 3-tier confirmation UX model,
+ * strictly **highest-risk first (fail-closed)**:
+ * 1. `"explicit_code"`: any destructive, external-send/egress, or secret/privilege token
+ *    (or explicit `irreversible` / `externalSideEffect` / `secretAdjacent` flag).
+ * 2. `"confirm"`: any mutating or command-execution token.
+ * 3. `"auto"`: ONLY when read-only (`opts.readOnly === true` or a read-only token matches)
+ *    AND ZERO `explicit_code` or `confirm` tokens match.
+ * 4. Any unrecognized or ambiguous tool name defaults fail-closed to `"confirm"`.
  */
 export function classifyApprovalTier(
 	toolName: string,
@@ -36,23 +179,41 @@ export function classifyApprovalTier(
 	) {
 		return "explicit_code";
 	}
-	const normalized = typeof toolName === "string" ? toolName.trim() : "";
-	if (normalized.length > 0 && EXPLICIT_CODE_HIGH_RISK_RE.test(normalized)) {
+
+	const tokens = tokenizeToolName(toolName);
+	const lowerRaw = typeof toolName === "string" ? toolName.toLowerCase() : "";
+
+	// 1. Highest risk first: explicit_code
+	if (
+		tokens.some((tok) => EXPLICIT_CODE_TOKENS.has(tok)) ||
+		EXPLICIT_CODE_COMPOUNDS.some((compound) => lowerRaw.includes(compound))
+	) {
 		return "explicit_code";
 	}
-	if (opts.readOnly === true) {
+
+	// 2. Medium risk: confirm
+	if (tokens.some((tok) => CONFIRM_TOKENS.has(tok))) {
+		return "confirm";
+	}
+
+	// 3. Low risk: auto (ONLY when zero explicit_code/confirm tokens matched)
+	if (
+		opts.readOnly === true ||
+		tokens.some((tok) => AUTO_READ_ONLY_TOKENS.has(tok))
+	) {
 		return "auto";
 	}
-	if (normalized.length > 0 && AUTO_READ_ONLY_RE.test(normalized)) {
-		return "auto";
-	}
+
+	// 4. Unrecognized / ambiguous -> fail-closed to confirm
 	return "confirm";
 }
 
 /**
  * Builds a host-agnostic approval card view model enforcing the 3-tier UX rules:
  * - `showRawCode` is `true` ONLY when `approval.tier === "explicit_code"` and a non-empty `code` is present.
- * - `displayCode` is strictly `undefined` on `"confirm"` and `"auto"` tiers even if `approval.code` was set.
+ * - Whenever `tier !== "explicit_code"` (`showRawCode === false`):
+ *   - `code` and `displayCode` are strictly `undefined`.
+ *   - Any raw `APPROVE-...` token embedded in `target` or `summary` is redacted.
  * - `allowOneClickConfirm` is `true` for `tier === "confirm"`.
  * - `copyCodeAllowed` respects `dlpPolicy?.blockClipboardCopy !== true`.
  * - `isExpired(nowMs)` returns `true` when `nowMs >= approval.expiresAt`.
@@ -69,18 +230,27 @@ export function buildApprovalCardViewModel(
 		dlpPolicy?.mode === "mode-b" ||
 		dlpPolicy?.mode === "mode-c";
 
+	const target = showRawCode
+		? approval.target
+		: redactApprovalCodes(approval.target);
+	const summary = showRawCode
+		? approval.summary
+		: redactApprovalCodes(approval.summary);
+
 	return {
 		requestId: approval.requestId,
 		toolName: approval.toolName,
 		tier: approval.tier,
-		target: approval.target,
-		summary: approval.summary,
+		target,
+		summary,
 		...(approval.byteLength !== undefined
 			? { byteLength: approval.byteLength }
 			: {}),
 		expiresAt: approval.expiresAt,
 		showRawCode,
-		...(showRawCode ? { displayCode: approval.code!.trim() } : {}),
+		...(showRawCode
+			? { code: approval.code!.trim(), displayCode: approval.code!.trim() }
+			: { code: undefined }),
 		allowOneClickConfirm: approval.tier === "confirm",
 		requiresExplicitCode: approval.tier === "explicit_code",
 		autoApproved: approval.tier === "auto",

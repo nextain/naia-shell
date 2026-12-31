@@ -245,5 +245,94 @@ describe("capacitor-native-bridge document-bridge", () => {
 			expect(await bridge.draftSync.get(keyA)).toBeNull();
 			expect(await bridge.draftSync.get(keyB)).not.toBeNull();
 		});
+
+		it("preserves a newer concurrent draft written while saveCopy confirmation is pending", async () => {
+			let resolveConfirm!: (value: boolean) => void;
+			const confirmPromise = new Promise<boolean>((resolve) => {
+				resolveConfirm = resolve;
+			});
+
+			const bridge = createInMemoryDocumentHostBridge({
+				confirmSave: () => confirmPromise,
+			});
+
+			const docKey = "local:baseRace:sess-race" as HostDocumentKey;
+			const v1Base64 = toBase64("draft-v1-content");
+			const v2Base64 = toBase64("draft-v2-newer-content");
+
+			const putV1 = await bridge.draftSync.put({
+				docKey,
+				fileName: "contract.docx",
+				mimeType:
+					"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+				bytesBase64: v1Base64,
+				baseSha256: sha256("orig"),
+				updatedAtIso: "2026-12-31T01:00:00.000Z",
+			});
+			expect(putV1).toEqual({ ok: true, docRevision: 1 });
+
+			// Start saveCopy(v1) while confirmation is deferred
+			const savePromise = bridge.saveCopy({
+				docKey,
+				fileName: "contract.docx",
+				mimeType:
+					"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+				bytesBase64: v1Base64,
+				docRevision: putV1.docRevision,
+			});
+
+			// Yield a microtask so saveCopy reaches confirmSave, then write a newer v2 draft
+			await Promise.resolve();
+			const putV2 = await bridge.draftSync.put({
+				docKey,
+				fileName: "contract.docx",
+				mimeType:
+					"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+				bytesBase64: v2Base64,
+				baseSha256: sha256("orig"),
+				updatedAtIso: "2026-12-31T01:00:05.000Z",
+			});
+			expect(putV2).toEqual({ ok: true, docRevision: 2 });
+
+			// Now confirm the earlier v1 saveCopy
+			resolveConfirm(true);
+			const saveRes = await savePromise;
+			expect(saveRes.ok).toBe(true);
+			expect(saveRes.confirmed).toBe(true);
+			expect(typeof saveRes.docRevision).toBe("number");
+
+			// The newer v2 draft MUST still be intact (not deleted by v1's confirmed save)
+			const remaining = await bridge.draftSync.get(docKey);
+			expect(remaining).not.toBeNull();
+			expect(remaining?.bytesBase64).toBe(v2Base64);
+		});
+
+		it("rejects malformed base64 cleanly without relying on Node Buffer", async () => {
+			const bridge = createInMemoryDocumentHostBridge();
+			const docKey = "new:malformed-b64" as HostDocumentKey;
+			expect(
+				await bridge.draftSync.put({
+					docKey,
+					fileName: "bad.docx",
+					mimeType: "application/octet-stream",
+					bytesBase64: "!!!not-valid-base64!!!",
+					baseSha256: sha256("orig"),
+					updatedAtIso: "2026-12-31T01:00:00.000Z",
+				}),
+			).toEqual({ ok: false });
+
+			expect(
+				await bridge.saveCopy({
+					docKey,
+					fileName: "bad.docx",
+					mimeType: "application/octet-stream",
+					bytesBase64: "abc",
+				}),
+			).toEqual({
+				ok: false,
+				confirmed: false,
+				error: "invalid_base64",
+			});
+		});
 	});
 });

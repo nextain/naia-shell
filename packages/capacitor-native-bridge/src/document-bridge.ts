@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { resolveTargetWindow, UNSET_WINDOW } from "./runtime.js";
 import type {
 	CapacitorDocumentHostBridge,
@@ -51,9 +50,49 @@ export function validateHostDocumentKey(key: string): key is HostDocumentKey {
 	return false;
 }
 
-function sha256OfBase64(bytesBase64: string): string {
-	const bytes = Buffer.from(bytesBase64, "base64");
-	return createHash("sha256").update(bytes).digest("hex");
+const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
+
+/**
+ * Decodes standard base64 into a `Uint8Array` using Web-standard `atob`
+ * (browser/WebView-safe with zero Node-only globals).
+ * Throws an `Error` on malformed base64 input.
+ */
+function decodeBase64ToBytes(bytesBase64: string): Uint8Array<ArrayBuffer> {
+	if (typeof bytesBase64 !== "string") {
+		throw new Error("Invalid base64 input: expected string");
+	}
+	const normalized = bytesBase64.replace(/\s+/g, "");
+	if (normalized.length === 0) {
+		return new Uint8Array(new ArrayBuffer(0));
+	}
+	if (normalized.length % 4 !== 0 || !BASE64_PATTERN.test(normalized)) {
+		throw new Error("Invalid base64 input: malformed encoding");
+	}
+	const atobFn = globalThis.atob;
+	if (typeof atobFn !== "function") {
+		throw new Error("Web API atob is unavailable in this runtime");
+	}
+	const binary = atobFn(normalized);
+	const buffer = new ArrayBuffer(binary.length);
+	const bytes = new Uint8Array(buffer);
+	for (let i = 0; i < binary.length; i += 1) {
+		bytes[i] = binary.charCodeAt(i);
+	}
+	return bytes;
+}
+
+async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+	const subtle = globalThis.crypto?.subtle;
+	if (!subtle || typeof subtle.digest !== "function") {
+		throw new Error("WebCrypto crypto.subtle.digest is unavailable in this runtime");
+	}
+	const digest = await subtle.digest("SHA-256", bytes);
+	const view = new Uint8Array(digest);
+	let hex = "";
+	for (let i = 0; i < view.length; i += 1) {
+		hex += view[i].toString(16).padStart(2, "0");
+	}
+	return hex;
 }
 
 /**
@@ -224,6 +263,19 @@ export function createInMemoryDocumentHostBridge(
 			if (!validateHostDocumentKey(req.docKey)) {
 				return { ok: false, confirmed: false, error: "invalid_doc_key" };
 			}
+			let savedBytes: Uint8Array<ArrayBuffer>;
+			try {
+				savedBytes = decodeBase64ToBytes(req.bytesBase64);
+			} catch {
+				return { ok: false, confirmed: false, error: "invalid_base64" };
+			}
+			const savedBytesSha256 = await sha256Hex(savedBytes);
+
+			// Capture the exact draft snapshot/revision before awaiting async OS save confirmation
+			// so a concurrent newer draft written during confirmation is never deleted.
+			const preSaveDraft = drafts.get(req.docKey);
+			const preSaveRevision = preSaveDraft?.docRevision;
+
 			const confirmed = opts.confirmSave
 				? Boolean(await opts.confirmSave(req))
 				: true;
@@ -237,15 +289,25 @@ export function createInMemoryDocumentHostBridge(
 				};
 			}
 
+			const latestDraft = drafts.get(req.docKey);
 			const prevRev = Math.max(
 				revisions.get(req.docKey) ?? 0,
-				drafts.get(req.docKey)?.docRevision ?? 0,
+				latestDraft?.docRevision ?? 0,
 				req.docRevision ?? 0,
 			);
 			const nextRev = prevRev + 1;
 			revisions.set(req.docKey, nextRev);
-			// Clear only the exact docKey draft upon confirmed save.
-			drafts.delete(req.docKey);
+
+			// Clear the draft ONLY IF it is still the exact snapshot/revision that was saved.
+			if (
+				latestDraft !== undefined &&
+				(latestDraft === preSaveDraft ||
+					(preSaveRevision !== undefined &&
+						latestDraft.docRevision === preSaveRevision &&
+						latestDraft.draftSha256 === savedBytesSha256))
+			) {
+				drafts.delete(req.docKey);
+			}
 
 			const savedUri = opts.buildSavedUri
 				? opts.buildSavedUri(req, nextRev)
@@ -302,11 +364,16 @@ export function createInMemoryDocumentHostBridge(
 				if (!validateHostDocumentKey(entry.docKey)) {
 					return { ok: false };
 				}
-				const decodedBytes = Buffer.from(entry.bytesBase64, "base64");
+				let decodedBytes: Uint8Array<ArrayBuffer>;
+				try {
+					decodedBytes = decodeBase64ToBytes(entry.bytesBase64);
+				} catch {
+					return { ok: false };
+				}
 				if (decodedBytes.byteLength > maxBytes) {
 					return { ok: false };
 				}
-				const draftSha256 = sha256OfBase64(entry.bytesBase64);
+				const draftSha256 = await sha256Hex(decodedBytes);
 				const prevRev = Math.max(
 					revisions.get(entry.docKey) ?? 0,
 					drafts.get(entry.docKey)?.docRevision ?? 0,

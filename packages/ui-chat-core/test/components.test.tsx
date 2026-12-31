@@ -1,0 +1,399 @@
+// @vitest-environment jsdom
+import {
+	cleanup,
+	createEvent,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	ChatApprovalCard,
+	ChatAttachmentBar,
+	ChatComposer,
+	ChatCore,
+	ChatTimeline,
+	ChatToolCallGroup,
+} from "../src/index.js";
+import type {
+	ChatApprovalRequest,
+	ChatStreamEvent,
+	ChatStreamTransport,
+	ChatTurnAttachment,
+} from "../src/types.js";
+
+afterEach(() => {
+	cleanup();
+});
+
+function createMockTransport(events: ChatStreamEvent[]): ChatStreamTransport {
+	return {
+		async *sendTurn() {
+			for (const evt of events) {
+				yield evt;
+			}
+		},
+		cancelTurn: vi.fn(async () => {}),
+	};
+}
+
+describe("ui-chat-core shared React UI components", () => {
+	it("ChatToolCallGroup toggles collapsed/expanded tool call details", () => {
+		render(
+			<ChatToolCallGroup
+				toolCalls={[
+					{
+						callId: "c1",
+						name: "word.read_section",
+						summary: "Reading section 2",
+						status: "succeeded",
+						resultSummary: "Read 420 bytes",
+					},
+					{
+						callId: "c2",
+						name: "word.apply_patch",
+						summary: "Applying table update",
+						status: "running",
+					},
+				]}
+			/>,
+		);
+
+		const group = screen.getByTestId("chat-tool-call-group");
+		expect(group.getAttribute("data-status")).toBe("running");
+		expect(screen.queryByTestId("chat-tool-call-list")).toBeNull();
+
+		const toggle = screen.getByTestId("chat-tool-call-group-toggle");
+		expect(toggle.textContent).toContain("2 tool calls");
+		fireEvent.click(toggle);
+
+		const list = screen.getByTestId("chat-tool-call-list");
+		expect(list.textContent).toContain("word.read_section");
+		expect(list.textContent).toContain("Read 420 bytes");
+		expect(list.textContent).toContain("word.apply_patch");
+
+		fireEvent.click(toggle);
+		expect(screen.queryByTestId("chat-tool-call-list")).toBeNull();
+	});
+
+	it("ChatApprovalCard hides and redacts APPROVE-... tokens on confirm tier and supports 1-click actions", async () => {
+		const onResolve = vi.fn(async () => {});
+		const approval: ChatApprovalRequest = {
+			requestId: "req-confirm-dom",
+			toolName: "skill_ax_doc_write",
+			tier: "confirm",
+			target: "proposal.hwpx (APPROVE-9F2A1B3C)",
+			summary: "Apply patch with APPROVE-9F2A1B3C to section 1",
+			expiresAt: Date.now() + 60_000,
+			code: "APPROVE-9F2A1B3C",
+		};
+
+		const { container } = render(
+			<ChatApprovalCard approval={approval} onResolveApproval={onResolve} />,
+		);
+
+		expect(container.textContent).not.toContain("APPROVE-9F2A1B3C");
+		expect(screen.queryByTestId("approval-explicit-code")).toBeNull();
+		expect(screen.queryByTestId("approval-code-input")).toBeNull();
+
+		fireEvent.click(screen.getByTestId("approval-allow-once"));
+		await waitFor(() => {
+			expect(onResolve).toHaveBeenCalledWith(
+				"req-confirm-dom",
+				"allow_once",
+				undefined,
+			);
+		});
+
+		fireEvent.click(screen.getByTestId("approval-allow-session"));
+		await waitFor(() => {
+			expect(onResolve).toHaveBeenCalledWith(
+				"req-confirm-dom",
+				"allow_session",
+				undefined,
+			);
+		});
+
+		fireEvent.click(screen.getByTestId("approval-deny"));
+		await waitFor(() => {
+			expect(onResolve).toHaveBeenCalledWith("req-confirm-dom", "deny", undefined);
+		});
+	});
+
+	it("ChatApprovalCard renders explicit_code input, gates copy button by DLP, and renders null for auto tier", async () => {
+		const onResolve = vi.fn(async () => {});
+		const explicitApproval: ChatApprovalRequest = {
+			requestId: "req-explicit-1",
+			toolName: "gmail.send",
+			tier: "explicit_code",
+			target: "external@partner.example",
+			summary: "Send external email",
+			expiresAt: Date.now() + 60_000,
+			code: "APPROVE-778899",
+		};
+
+		const { rerender } = render(
+			<ChatApprovalCard
+				approval={explicitApproval}
+				dlpPolicy={{ mode: "none" }}
+				onResolveApproval={onResolve}
+			/>,
+		);
+
+		expect(screen.getByTestId("approval-explicit-code").textContent).toBe(
+			"APPROVE-778899",
+		);
+		expect(screen.getByTestId("approval-copy-code")).toBeTruthy();
+
+		fireEvent.change(screen.getByTestId("approval-code-input"), {
+			target: { value: "APPROVE-778899" },
+		});
+		fireEvent.click(screen.getByTestId("approval-submit-code"));
+		await waitFor(() => {
+			expect(onResolve).toHaveBeenCalledWith(
+				"req-explicit-1",
+				"allow_once",
+				"APPROVE-778899",
+			);
+		});
+
+		// Under DLP clipboard block, copy button must be hidden
+		rerender(
+			<ChatApprovalCard
+				approval={explicitApproval}
+				dlpPolicy={{ mode: "mode-a", blockClipboardCopy: true }}
+				onResolveApproval={onResolve}
+			/>,
+		);
+		expect(screen.queryByTestId("approval-copy-code")).toBeNull();
+
+		// Auto tier renders nothing
+		rerender(
+			<ChatApprovalCard
+				approval={{ ...explicitApproval, tier: "auto" }}
+				onResolveApproval={onResolve}
+			/>,
+		);
+		expect(screen.queryByTestId("chat-approval-card")).toBeNull();
+	});
+
+	it("ChatAttachmentBar renders chips with docKey and returns null when attachmentsEnabled is false", () => {
+		const onRemove = vi.fn();
+		const attachments: ChatTurnAttachment[] = [
+			{
+				id: "att-1",
+				name: "spec.hwpx",
+				mimeType: "application/hwp+zip",
+				byteLength: 2048,
+				docKey: "local:abc:sess-1",
+			},
+		];
+
+		const { rerender } = render(
+			<ChatAttachmentBar
+				attachments={attachments}
+				features={{ attachmentsEnabled: true }}
+				onRemoveAttachment={onRemove}
+			/>,
+		);
+
+		expect(screen.getByTestId("chat-attachment-bar")).toBeTruthy();
+		expect(screen.getByTestId("chat-attachment-name").textContent).toBe(
+			"spec.hwpx",
+		);
+		expect(screen.getByTestId("chat-attachment-size").textContent).toContain(
+			"2.0 KB",
+		);
+		expect(screen.getByTestId("chat-attachment-dockey").textContent).toContain(
+			"local:abc:sess-1",
+		);
+
+		fireEvent.click(screen.getByTestId("chat-attachment-remove-att-1"));
+		expect(onRemove).toHaveBeenCalledWith("att-1");
+
+		rerender(
+			<ChatAttachmentBar
+				attachments={attachments}
+				features={{ attachmentsEnabled: false }}
+				onRemoveAttachment={onRemove}
+			/>,
+		);
+		expect(screen.queryByTestId("chat-attachment-bar")).toBeNull();
+	});
+
+	it("ChatTimeline strips external links and blocks clipboard copy under DLP", () => {
+		const messages = [
+			{
+				id: "m1",
+				role: "assistant" as const,
+				text: "See [Docs](https://example.com/docs) for details.",
+				createdAtIso: "2026-12-31T00:00:00.000Z",
+			},
+		];
+
+		const { rerender } = render(
+			<ChatTimeline
+				messages={messages}
+				features={{ approvalCardsEnabled: true, markdownLinksEnabled: true }}
+				dlpPolicy={{ mode: "none" }}
+			/>,
+		);
+		expect(screen.getByTestId("chat-external-link").getAttribute("href")).toBe(
+			"https://example.com/docs",
+		);
+
+		rerender(
+			<ChatTimeline
+				messages={messages}
+				features={{ approvalCardsEnabled: true, markdownLinksEnabled: true }}
+				dlpPolicy={{
+					mode: "mode-c",
+					blockClipboardCopy: true,
+					blockExternalLinks: true,
+				}}
+			/>,
+		);
+		expect(screen.queryByTestId("chat-external-link")).toBeNull();
+		expect(screen.getByTestId("dlp-blocked-link").textContent).toBe("Docs");
+
+		const timeline = screen.getByTestId("chat-timeline");
+		const copyEvent = createEvent.copy(timeline);
+		fireEvent(timeline, copyEvent);
+		expect(copyEvent.defaultPrevented).toBe(true);
+	});
+
+	it("ChatComposer hides voice button when features.voiceEnabled is false", () => {
+		const onSend = vi.fn();
+		const { rerender } = render(
+			<ChatComposer features={{ voiceEnabled: true }} onSend={onSend} />,
+		);
+		expect(screen.getByTestId("chat-voice-button")).toBeTruthy();
+
+		rerender(
+			<ChatComposer features={{ voiceEnabled: false }} onSend={onSend} />,
+		);
+		expect(screen.queryByTestId("chat-voice-button")).toBeNull();
+	});
+
+	it("ChatCore wires streaming, attachments, approvals, and host-specific DLP across land.naia.app, land.naia.word, and io.naia.team", async () => {
+		const onResolve = vi.fn(async () => {});
+		const transport = createMockTransport([
+			{ type: "thinking_delta", delta: "Analyzing request..." },
+			{ type: "tool_call", callId: "tc-1", name: "word.apply_patch", summary: "Patching" },
+			{ type: "tool_result", callId: "tc-1", ok: true, summary: "Patched" },
+			{
+				type: "approval_required",
+				approval: {
+					requestId: "apr-1",
+					toolName: "word.apply_patch",
+					tier: "confirm",
+					target: "draft.hwpx APPROVE-9F2A1B3C",
+					summary: "Confirm write APPROVE-9F2A1B3C",
+					expiresAt: Date.now() + 60_000,
+					code: "APPROVE-9F2A1B3C",
+				},
+			},
+			{ type: "text_delta", delta: "Ready to apply changes." },
+		]);
+
+		// 1. land.naia.word with attachments + voiceEnabled
+		const { rerender, container } = render(
+			<ChatCore
+				appId="land.naia.word"
+				sessionId="sess-word"
+				locale="ko-KR"
+				transport={transport}
+				features={{
+					voiceEnabled: true,
+					attachmentsEnabled: true,
+					approvalCardsEnabled: true,
+					markdownLinksEnabled: true,
+				}}
+				initialAttachments={[
+					{
+						id: "doc-att-1",
+						name: "draft.hwpx",
+						mimeType: "application/hwp+zip",
+						byteLength: 1024,
+						docKey: "local:hash1:sess-word",
+					},
+				]}
+				onResolveApproval={onResolve}
+			/>,
+		);
+
+		expect(screen.getByTestId("chat-voice-button")).toBeTruthy();
+		expect(screen.getByTestId("chat-attachment-bar")).toBeTruthy();
+
+		fireEvent.change(screen.getByTestId("chat-composer-input"), {
+			target: { value: "Update table" },
+		});
+		fireEvent.click(screen.getByTestId("chat-composer-send"));
+
+		await waitFor(() => {
+			expect(screen.getByTestId("chat-approval-card")).toBeTruthy();
+		});
+		expect(container.textContent).not.toContain("APPROVE-9F2A1B3C");
+		expect(screen.getByTestId("chat-streaming-text").textContent).toContain(
+			"Ready to apply changes.",
+		);
+
+		fireEvent.click(screen.getByTestId("approval-allow-once"));
+		await waitFor(() => {
+			expect(onResolve).toHaveBeenCalledWith("apr-1", "allow_once", undefined);
+		});
+
+		// 2. io.naia.team beta v1: voiceEnabled: false, mode-c DLP watermark, clipboard & link blocked
+		rerender(
+			<ChatCore
+				appId="io.naia.team"
+				sessionId="sess-team"
+				locale="en-US"
+				transport={createMockTransport([])}
+				features={{
+					voiceEnabled: false,
+					attachmentsEnabled: true,
+					approvalCardsEnabled: true,
+					markdownLinksEnabled: true,
+				}}
+				dlpPolicy={{
+					mode: "mode-c",
+					watermarkText: "CONFIDENTIAL-TEAM",
+					blockClipboardCopy: true,
+					blockExternalLinks: true,
+				}}
+			/>,
+		);
+
+		expect(screen.queryByTestId("chat-voice-button")).toBeNull();
+		expect(screen.getByTestId("chat-dlp-watermark").textContent).toBe(
+			"CONFIDENTIAL-TEAM",
+		);
+		expect(
+			screen.getByTestId("chat-core").getAttribute("data-app-id"),
+		).toBe("io.naia.team");
+		expect(
+			screen.getByTestId("chat-core").getAttribute("data-dlp-mode"),
+		).toBe("mode-c");
+
+		// 3. land.naia.app standard consumer mode
+		rerender(
+			<ChatCore
+				appId="land.naia.app"
+				sessionId="sess-app"
+				locale="en-US"
+				transport={createMockTransport([])}
+				features={{
+					voiceEnabled: true,
+					attachmentsEnabled: false,
+					approvalCardsEnabled: true,
+					markdownLinksEnabled: true,
+				}}
+			/>,
+		);
+		expect(screen.getByTestId("chat-voice-button")).toBeTruthy();
+		expect(screen.queryByTestId("chat-dlp-watermark")).toBeNull();
+		expect(screen.queryByTestId("chat-attachment-bar")).toBeNull();
+	});
+});

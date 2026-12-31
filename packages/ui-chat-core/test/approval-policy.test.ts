@@ -2,12 +2,34 @@ import { describe, expect, it } from "vitest";
 import {
 	buildApprovalCardViewModel,
 	classifyApprovalTier,
+	redactApprovalCodes,
+	tokenizeToolName,
 } from "../src/approval-policy.js";
 import type { ChatApprovalRequest } from "../src/types.js";
 
 describe("ui-chat-core approval-policy", () => {
+	describe("tokenizeToolName", () => {
+		it("splits across punctuation, whitespace, and camelCase boundaries", () => {
+			expect(tokenizeToolName("gmail.send")).toEqual(["gmail", "send"]);
+			expect(tokenizeToolName("file.read_write")).toEqual([
+				"file",
+				"read",
+				"write",
+			]);
+			expect(tokenizeToolName("sendEmail")).toEqual(["send", "email"]);
+			expect(tokenizeToolName("ns:api/v1-deleteItem")).toEqual([
+				"ns",
+				"api",
+				"v1",
+				"delete",
+				"item",
+			]);
+		});
+	});
+
 	describe("classifyApprovalTier", () => {
-		it("classifies read-only inspection tools as auto", () => {
+		it("classifies read-only inspection tools as auto when no higher-risk token is present", () => {
+			expect(classifyApprovalTier("file.read")).toBe("auto");
 			expect(classifyApprovalTier("fs.read")).toBe("auto");
 			expect(classifyApprovalTier("kb_search")).toBe("auto");
 			expect(classifyApprovalTier("doc.outline")).toBe("auto");
@@ -16,13 +38,21 @@ describe("ui-chat-core approval-policy", () => {
 			);
 		});
 
-		it("classifies standard local writes and edits as confirm", () => {
+		it("classifies compound read+write and standard mutating tools as confirm (highest-risk wins)", () => {
+			expect(classifyApprovalTier("file.read_write")).toBe("confirm");
+			expect(classifyApprovalTier("skill_ax_doc_write")).toBe("confirm");
 			expect(classifyApprovalTier("fs.write")).toBe("confirm");
 			expect(classifyApprovalTier("word.apply_patch")).toBe("confirm");
 			expect(classifyApprovalTier("shell.run_build")).toBe("confirm");
+			expect(classifyApprovalTier("unknown.custom_op")).toBe("confirm");
+			expect(classifyApprovalTier("")).toBe("confirm");
 		});
 
-		it("classifies irreversible deletes, external sends, and secret-adjacent actions as explicit_code", () => {
+		it("classifies external sends, destructive deletes, and secret-adjacent actions as explicit_code", () => {
+			expect(classifyApprovalTier("gmail.send")).toBe("explicit_code");
+			expect(classifyApprovalTier("mail.send")).toBe("explicit_code");
+			expect(classifyApprovalTier("sendEmail")).toBe("explicit_code");
+			expect(classifyApprovalTier("skill_ax_doc_delete")).toBe("explicit_code");
 			expect(classifyApprovalTier("fs.delete")).toBe("explicit_code");
 			expect(classifyApprovalTier("mail.send_email")).toBe("explicit_code");
 			expect(classifyApprovalTier("export_external")).toBe("explicit_code");
@@ -39,22 +69,36 @@ describe("ui-chat-core approval-policy", () => {
 		});
 	});
 
-	describe("buildApprovalCardViewModel", () => {
-		it("hides raw APPROVE codes on confirm tier and enables 1-click confirmation", () => {
+	describe("redactApprovalCodes & buildApprovalCardViewModel", () => {
+		it("redacts raw APPROVE-... tokens cleanly", () => {
+			expect(
+				redactApprovalCodes("Write file (APPROVE-9F2A1B3C) to disk"),
+			).toBe("Write file to disk");
+			expect(redactApprovalCodes("APPROVE-9F2A1B3C: proposal.hwpx")).toBe(
+				"proposal.hwpx",
+			);
+		});
+
+		it("hides and redacts raw APPROVE codes in target, summary, and code on confirm tier", () => {
 			const approval: ChatApprovalRequest = {
 				requestId: "req-confirm-1",
 				toolName: "word.apply_patch",
 				tier: "confirm",
-				target: "proposal.hwpx",
-				summary: "Update section 2 table",
+				target: "proposal.hwpx (APPROVE-9F2A1B3C)",
+				summary: "Update section 2 table using APPROVE-9F2A1B3C",
 				byteLength: 4096,
 				expiresAt: 2_000_000,
-				code: "APPROVE-123456",
+				code: "APPROVE-9F2A1B3C",
 			};
 
 			const vm = buildApprovalCardViewModel(approval);
 			expect(vm.showRawCode).toBe(false);
+			expect(vm.code).toBeUndefined();
 			expect(vm.displayCode).toBeUndefined();
+			expect(vm.target).not.toContain("APPROVE-9F2A1B3C");
+			expect(vm.summary).not.toContain("APPROVE-9F2A1B3C");
+			expect(vm.target).toBe("proposal.hwpx");
+			expect(vm.summary).toBe("Update section 2 table using");
 			expect(vm.allowOneClickConfirm).toBe(true);
 			expect(vm.requiresExplicitCode).toBe(false);
 			expect(vm.copyCodeAllowed).toBe(false);

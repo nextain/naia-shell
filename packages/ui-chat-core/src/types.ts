@@ -79,6 +79,9 @@ export interface ChatCoreProps {
 	features: ChatCoreFeatures;
 	/** Tenant / DLP policy hooks isolated inside host app (e.g., naia-team) */
 	dlpPolicy?: ChatDlpPolicy;
+	initialMessages?: readonly ChatMessageItem[];
+	initialAttachments?: readonly ChatTurnAttachment[];
+	onVoiceToggle?: (active: boolean) => void;
 	onResolveApproval?: (
 		requestId: string,
 		decision: ChatApprovalDecision,
@@ -139,6 +142,8 @@ export interface ChatApprovalCardViewModel {
 	/** True ONLY for tier === "explicit_code" with a non-empty code */
 	showRawCode: boolean;
 	/** Raw code exposed ONLY when showRawCode is true; undefined on confirm/auto tiers */
+	code?: string;
+	/** Alias for raw code exposed ONLY when showRawCode is true; undefined on confirm/auto tiers */
 	displayCode?: string;
 	/** True for tier === "confirm" (1-click Allow Once / Allow Session / Deny) */
 	allowOneClickConfirm: boolean;
