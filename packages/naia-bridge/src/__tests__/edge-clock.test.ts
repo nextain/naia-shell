@@ -396,6 +396,84 @@ describe("naia-bridge loopback mock-ESP32 HTTP integration", () => {
 		expect(jsonTooBig.audioUnavailableReason).toBe("audio_too_large");
 	});
 
+	it("directly rejects oversized HTTP 500 in requestLocalLlmChatCompletion and cancels stream", async () => {
+		const oversizedBytes = 2 * 1024 * 1024 + 1;
+
+		// Case 1: streamed HTTP 500 without Content-Length (2,097,153 bytes)
+		let streamBodyCancelled = false;
+		let emitted = 0;
+		const chunk = new Uint8Array(64 * 1024).fill(0x78);
+		const streamedRes = new Response(
+			new ReadableStream<Uint8Array>({
+				pull(controller) {
+					if (emitted >= oversizedBytes) {
+						// Leave stream open after exceeding the cap so reader.cancel() fires cancel()
+						return;
+					}
+					const remaining = oversizedBytes - emitted;
+					const sliceLen = Math.min(remaining, chunk.byteLength);
+					controller.enqueue(sliceLen === chunk.byteLength ? chunk : chunk.subarray(0, sliceLen));
+					emitted += sliceLen;
+				},
+				cancel() {
+					streamBodyCancelled = true;
+				},
+			}),
+			{
+				status: 500,
+				headers: { "Content-Type": "text/plain" },
+			},
+		);
+
+		let streamedErr: unknown;
+		try {
+			await requestLocalLlmChatCompletion(
+				{ messages: [{ role: "user", content: "hello" }] },
+				{ fetchImpl: async () => streamedRes },
+			);
+		} catch (err) {
+			streamedErr = err;
+		}
+		expect(streamedErr).toBeInstanceOf(LocalLlmError);
+		expect((streamedErr as LocalLlmError).status).toBe(502);
+		expect((streamedErr as LocalLlmError).code).toBe("upstream_response_too_large");
+		expect(streamBodyCancelled).toBe(true);
+
+		// Case 2: HTTP 500 with Content-Length: 2097153
+		let headerBodyCancelled = false;
+		const headerRes = new Response(
+			new ReadableStream<Uint8Array>({
+				pull() {
+					// Rejected up front by Content-Length before reading
+				},
+				cancel() {
+					headerBodyCancelled = true;
+				},
+			}),
+			{
+				status: 500,
+				headers: {
+					"Content-Type": "text/plain",
+					"Content-Length": String(oversizedBytes),
+				},
+			},
+		);
+
+		let headerErr: unknown;
+		try {
+			await requestLocalLlmChatCompletion(
+				{ messages: [{ role: "user", content: "hello" }] },
+				{ fetchImpl: async () => headerRes },
+			);
+		} catch (err) {
+			headerErr = err;
+		}
+		expect(headerErr).toBeInstanceOf(LocalLlmError);
+		expect((headerErr as LocalLlmError).status).toBe(502);
+		expect((headerErr as LocalLlmError).code).toBe("upstream_response_too_large");
+		expect(headerBodyCancelled).toBe(true);
+	});
+
 	it("rejects oversized HTTP 500 upstream responses with 502 upstream_response_too_large", async () => {
 		const oversizedBytes = 2 * 1024 * 1024 + 1;
 
