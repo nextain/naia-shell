@@ -523,7 +523,7 @@ fn sync_dir(_dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn atomic_write_file(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
+fn atomic_rename_file(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = dest.parent().ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "Destination has no parent")
     })?;
@@ -531,6 +531,14 @@ fn atomic_write_file(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
     tmp.persist(dest).map_err(|e| e.error)?;
+    Ok(())
+}
+
+fn atomic_write_file(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = dest.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "Destination has no parent")
+    })?;
+    atomic_rename_file(dest, bytes)?;
     sync_dir(parent)?;
     Ok(())
 }
@@ -1388,27 +1396,30 @@ impl DraftStoreCore {
         bytes: &[u8],
         now_ms: u64,
     ) -> Result<u64, DraftStoreErr> {
-        self.put_with_metadata_writer(
+        self.put_with_hooks(
             account_scope_hash,
             app_id,
             record,
             bytes,
             now_ms,
-            atomic_write_file,
+            atomic_rename_file,
+            sync_dir,
         )
     }
 
-    fn put_with_metadata_writer<F>(
+    fn put_with_hooks<F, S>(
         &self,
         account_scope_hash: &str,
         app_id: &str,
         mut record: TempRecoveryMetadata,
         bytes: &[u8],
         now_ms: u64,
-        write_metadata: F,
+        rename_metadata: F,
+        sync_metadata_dir: S,
     ) -> Result<u64, DraftStoreErr>
     where
         F: FnOnce(&Path, &[u8]) -> std::io::Result<()>,
+        S: FnOnce(&Path) -> std::io::Result<()>,
     {
         let _ = self.app_dir(account_scope_hash, app_id)?;
         if !validate_doc_key(&record.doc_key) {
@@ -1508,14 +1519,18 @@ impl DraftStoreCore {
             DraftStoreErr::new("IO_ERROR", format!("Failed to serialize draft metadata: {e}"))
         })?;
 
-        // Write new generation-stamped .bin atomically — NEVER overwrite prev_blob_path.
-        atomic_write_file(&new_blob_path, bytes).map_err(|e| {
-            DraftStoreErr::new("IO_ERROR", format!("Failed to write draft payload: {e}"))
-        })?;
+        // Step A: Stage new generation-stamped .bin and sync directory — NEVER overwrite prev_blob_path.
+        if let Err(e) = atomic_rename_file(&new_blob_path, bytes).and_then(|()| sync_dir(&app_dir)) {
+            let _ = fs::remove_file(&new_blob_path);
+            return Err(DraftStoreErr::new(
+                "IO_ERROR",
+                format!("Failed to write draft payload: {e}"),
+            ));
+        }
 
-        // Commit <leaf>.json atomically. On failure, delete ONLY new_blob_path so the
-        // previous <leaf>.json + prev_blob_path pair stays 100% untouched.
-        if let Err(e) = write_metadata(&json_path, &envelope_bytes) {
+        // Step B: Atomically rename <leaf>.json. On failure (rename did not occur), delete ONLY
+        // new_blob_path so the previous <leaf>.json + prev_blob_path pair stays 100% untouched.
+        if let Err(e) = rename_metadata(&json_path, &envelope_bytes) {
             let _ = fs::remove_file(&new_blob_path);
             return Err(DraftStoreErr::new(
                 "IO_ERROR",
@@ -1523,7 +1538,18 @@ impl DraftStoreCore {
             ));
         }
 
-        // Only AFTER <leaf>.json commits: best-effort delete previous blob and any stale blobs.
+        // Step C: Sync parent directory after <leaf>.json rename. If this fails, <leaf>.json has
+        // ALREADY been atomically replaced to point at new_blob_path, so we MUST NOT delete
+        // new_blob_path or prev_blob_path (nor run stale-blob cleanup or eviction).
+        if let Err(e) = sync_metadata_dir(&app_dir) {
+            return Err(DraftStoreErr::new(
+                "IO_ERROR",
+                format!("Failed to sync draft directory after metadata rename: {e}"),
+            ));
+        }
+
+        // Step D: Only AFTER both metadata rename and directory sync succeed: best-effort delete
+        // previous blob and any stale blobs, then evict oldest excess entries.
         if let Some(prev_blob) = prev_blob_path {
             if prev_blob != new_blob_path {
                 let _ = fs::remove_file(&prev_blob);
@@ -2258,13 +2284,14 @@ mod tests {
         let bytes_v2 = make_zip(b"version-2-payload-longer");
 
         let err = store
-            .put_with_metadata_writer(
+            .put_with_hooks(
                 &scope,
                 app_id,
                 rec_v2,
                 &bytes_v2,
                 2_000,
                 |_path, _bytes| Err(std::io::Error::other("injected metadata write failure")),
+                sync_dir,
             )
             .unwrap_err();
         assert_eq!(err.code, "IO_ERROR");
@@ -2497,13 +2524,14 @@ mod tests {
         rec_v2.byte_length = bytes_v2.len() as u64;
 
         let err = store
-            .put_with_metadata_writer(
+            .put_with_hooks(
                 &scope,
                 app_id,
                 rec_v2.clone(),
                 &bytes_v2,
                 2_000,
                 |_path, _bytes| Err(std::io::Error::other("injected legacy upgrade failure")),
+                sync_dir,
             )
             .unwrap_err();
         assert_eq!(err.code, "IO_ERROR");
@@ -2575,6 +2603,80 @@ mod tests {
 
         let err = store.get(&scope, app_id, doc_key, 1_500).unwrap_err();
         assert_eq!(err.code, "IO_ERROR");
+    }
+
+    #[test]
+    fn put_overwrite_post_rename_dir_sync_failure_preserves_committed_pair() {
+        let tmp = TempDir::new().unwrap();
+        let store = DraftStoreCore::new(tmp.path().to_path_buf());
+        let scope = sample_scope_a();
+        let app_id = "land.naia.word";
+        let doc_key = "new:30000003-0000-0000-0000-000000000003";
+        let leaf = DraftStoreCore::leaf_key(doc_key);
+
+        let app_dir = tmp
+            .path()
+            .join(EXT_DRAFTS_DIR_NAME)
+            .join(&scope)
+            .join(app_id);
+        fs::create_dir_all(&app_dir).unwrap();
+
+        let legacy_bytes = make_zip(b"legacy-v1-before-sync-fail");
+        let mut legacy_rec = make_record(doc_key, 1_000);
+        legacy_rec.doc_revision = 1;
+        legacy_rec.byte_length = legacy_bytes.len() as u64;
+        legacy_rec.preview_snippet = Some("legacy-preview".to_string());
+
+        let legacy_json_path = app_dir.join(format!("{leaf}.json"));
+        let legacy_bin_path = app_dir.join(format!("{leaf}.bin"));
+        fs::write(&legacy_json_path, serde_json::to_vec(&legacy_rec).unwrap()).unwrap();
+        fs::write(&legacy_bin_path, &legacy_bytes).unwrap();
+
+        let mut rec_v2 = make_record(doc_key, 2_000);
+        rec_v2.doc_revision = 2;
+        rec_v2.preview_snippet = Some("v2-post-rename-sync-fail".to_string());
+        let bytes_v2 = make_zip(b"v2-committed-payload-bytes");
+        rec_v2.byte_length = bytes_v2.len() as u64;
+
+        let err = store
+            .put_with_hooks(
+                &scope,
+                app_id,
+                rec_v2.clone(),
+                &bytes_v2,
+                2_000,
+                atomic_rename_file,
+                |_dir| {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::Other,
+                        "simulated dir sync failure",
+                    ))
+                },
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "IO_ERROR");
+
+        // Legacy <leaf>.bin STILL exists immediately after the failed put_with_hooks.
+        assert!(legacy_bin_path.exists());
+
+        // Newly created <leaf>-<rand32hex>.bin STILL exists and is referenced by <leaf>.json.
+        let committed_envelope: StoredDraftEnvelope =
+            serde_json::from_slice(&fs::read(&legacy_json_path).unwrap()).unwrap();
+        assert_eq!(committed_envelope.record, rec_v2);
+        assert!(committed_envelope.blob_file.starts_with(&format!("{leaf}-")));
+        assert!(committed_envelope.blob_file.ends_with(".bin"));
+        let new_blob_path = app_dir.join(&committed_envelope.blob_file);
+        assert!(new_blob_path.exists());
+
+        // get() returns the exact intact (record_v2, bytes_v2) pair.
+        let (got_rec, got_bytes) = store.get(&scope, app_id, doc_key, 2_000).unwrap();
+        assert_eq!(got_rec.unwrap(), rec_v2);
+        assert_eq!(got_bytes.unwrap(), bytes_v2);
+
+        // list() succeeds and returns [record_v2] without losing the draft.
+        let listed = store.list(&scope, app_id, None, 2_000).unwrap();
+        assert_eq!(listed, vec![rec_v2]);
+        assert!(new_blob_path.exists());
     }
 
     #[test]
