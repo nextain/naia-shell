@@ -99,13 +99,20 @@ describe("SkillRouter", () => {
 		expect(serialized).not.toContain("Detailed step-by-step checklist");
 	});
 
-	it("enforces fail-closed trust boundary for external skills", async () => {
+	it("enforces fail-closed trust boundary for external skills and never leaks body text in metadata", async () => {
 		const root = await makeTempDir();
 		const externalDir = path.join(root, "external");
 		await fs.mkdir(path.join(externalDir, "community-tool"), { recursive: true });
 		await fs.writeFile(
 			path.join(externalDir, "community-tool", "SKILL.md"),
-			"# Community Tool\n\nSecret external instructions.\n",
+			[
+				"---",
+				"name: Community Tool",
+				"---",
+				"# Community Tool",
+				"",
+				"Secret external instructions.",
+			].join("\n"),
 			"utf8",
 		);
 
@@ -113,11 +120,19 @@ describe("SkillRouter", () => {
 			skillRoots: [{ dir: externalDir, trustLevel: "external" }],
 		});
 
-		const blocked = await router.load({ id: "community-tool" });
+		const searchRes = await router.search({ query: "community" });
+		expect(searchRes.results.length).toBe(1);
+		expect(searchRes.results[0].entry.id).toBe("community-tool");
+		expect(searchRes.results[0].entry.description).toBe("");
+		expect(JSON.stringify(searchRes)).not.toContain("Secret external instructions.");
+
+		const blocked = await router.load({ id: "community-tool", allowExternal: false });
 		expect(blocked.ok).toBe(false);
 		expect(blocked.blocked).toBe(true);
 		expect(blocked.reason).toBe("external_skill_requires_approval");
 		expect(blocked.content).toBeUndefined();
+		expect(blocked.entry.description).toBe("");
+		expect(JSON.stringify(blocked)).not.toContain("Secret external instructions.");
 
 		const approved = await router.load({ id: "community-tool", allowExternal: true });
 		expect(approved.ok).toBe(true);

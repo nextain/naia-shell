@@ -105,6 +105,7 @@ interface ZipCentralEntry {
 	name: string;
 	flags: number;
 	compressionMethod: number;
+	crc32: number;
 	compressedSize: number;
 	uncompressedSize: number;
 	localHeaderOffset: number;
@@ -178,6 +179,7 @@ function parseZipCentralDirectory(buf: Buffer): ZipCentralEntry[] {
 			throw new Error("Encrypted ZIP entries are not supported");
 		}
 		const compressionMethod = buf.readUInt16LE(offset + 10);
+		const crc32 = buf.readUInt32LE(offset + 16);
 		const compressedSize = buf.readUInt32LE(offset + 20);
 		const uncompressedSize = buf.readUInt32LE(offset + 24);
 		const fileNameLen = buf.readUInt16LE(offset + 28);
@@ -199,6 +201,7 @@ function parseZipCentralDirectory(buf: Buffer): ZipCentralEntry[] {
 			name,
 			flags,
 			compressionMethod,
+			crc32,
 			compressedSize,
 			uncompressedSize,
 			localHeaderOffset,
@@ -253,6 +256,13 @@ function extractZipEntriesText(buf: Buffer, targetEntries: ZipCentralEntry[]): s
 			}
 		} else {
 			throw new Error(`Unsupported ZIP compression method: ${entry.compressionMethod}`);
+		}
+
+		const actualCrc32 = zlib.crc32(uncompressed) >>> 0;
+		if (actualCrc32 !== entry.crc32) {
+			throw new Error(
+				`ZIP entry "${entry.name}" failed CRC-32 integrity check (expected 0x${entry.crc32.toString(16).padStart(8, "0")}, got 0x${actualCrc32.toString(16).padStart(8, "0")})`,
+			);
 		}
 
 		remainingBudget -= uncompressed.length;

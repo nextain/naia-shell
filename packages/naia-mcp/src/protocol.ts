@@ -695,6 +695,10 @@ export class McpProtocolServer {
 	): Promise<Array<{ uri: string; mimeType: string; text: string }>> {
 		if (uri.startsWith("naia://memory/")) {
 			const namespace = uri.slice("naia://memory/".length);
+			const exists = await this.deps.memoryStore.hasNamespace(namespace);
+			if (!exists) {
+				throw new Error(`Memory namespace not found: ${namespace}`);
+			}
 			const entries = await this.deps.memoryStore.listEntries(namespace);
 			return [
 				{

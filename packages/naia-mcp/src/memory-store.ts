@@ -125,12 +125,33 @@ export class MemoryStore {
 	private readonly stateDir: string;
 	private readonly defaultNamespace: string;
 	private readonly now: () => number;
+	private readonly namespaceLocks = new Map<string, Promise<void>>();
 
 	private constructor(options: MemoryStoreOptions) {
 		this.stateDir = options.stateDir;
 		this.defaultNamespace = options.defaultNamespace ?? "personal";
 		validateNamespace(this.defaultNamespace);
 		this.now = options.now ?? (() => Date.now());
+	}
+
+	private async withNamespaceLock<T>(namespace: string, fn: () => Promise<T>): Promise<T> {
+		const previous = this.namespaceLocks.get(namespace) ?? Promise.resolve();
+		let release!: () => void;
+		const current = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const tail = previous.then(() => current);
+		this.namespaceLocks.set(namespace, tail);
+
+		await previous;
+		try {
+			return await fn();
+		} finally {
+			release();
+			if (this.namespaceLocks.get(namespace) === tail) {
+				this.namespaceLocks.delete(namespace);
+			}
+		}
 	}
 
 	static async create(options: MemoryStoreOptions): Promise<MemoryStore> {
@@ -190,29 +211,32 @@ export class MemoryStore {
 		const tags = Array.isArray(input.tags)
 			? input.tags.filter((t): t is string => typeof t === "string" && t.trim().length > 0)
 			: [];
-		const timestamp = this.now();
-		const entries = await this.loadNamespaceEntries(namespace);
 		const id = input.id?.trim() || crypto.randomUUID();
-		const existingIdx = entries.findIndex((e) => e.id === id);
 
-		const entry: MemoryEntry = {
-			id,
-			namespace,
-			content: maskedContent,
-			tags,
-			...(input.sourcePath ? { sourcePath: input.sourcePath } : {}),
-			createdAt: existingIdx >= 0 ? entries[existingIdx].createdAt : timestamp,
-			updatedAt: timestamp,
-		};
+		return this.withNamespaceLock(namespace, async () => {
+			const timestamp = this.now();
+			const entries = await this.loadNamespaceEntries(namespace);
+			const existingIdx = entries.findIndex((e) => e.id === id);
 
-		if (existingIdx >= 0) {
-			entries[existingIdx] = entry;
-		} else {
-			entries.push(entry);
-		}
+			const entry: MemoryEntry = {
+				id,
+				namespace,
+				content: maskedContent,
+				tags,
+				...(input.sourcePath ? { sourcePath: input.sourcePath } : {}),
+				createdAt: existingIdx >= 0 ? entries[existingIdx].createdAt : timestamp,
+				updatedAt: timestamp,
+			};
 
-		await this.persistNamespaceEntries(namespace, entries);
-		return entry;
+			if (existingIdx >= 0) {
+				entries[existingIdx] = entry;
+			} else {
+				entries.push(entry);
+			}
+
+			await this.persistNamespaceEntries(namespace, entries);
+			return entry;
+		});
 	}
 
 	async searchMemory(input: SearchMemoryInput): Promise<MemorySearchResult[]> {
@@ -271,19 +295,38 @@ export class MemoryStore {
 			throw new Error("Memory id must be a non-empty string");
 		}
 
-		const entries = await this.loadNamespaceEntries(namespace);
-		const nextEntries = entries.filter((entry) => entry.id !== id);
-		const deleted = nextEntries.length !== entries.length;
-		if (deleted) {
-			await this.persistNamespaceEntries(namespace, nextEntries);
-		}
+		return this.withNamespaceLock(namespace, async () => {
+			const entries = await this.loadNamespaceEntries(namespace);
+			const nextEntries = entries.filter((entry) => entry.id !== id);
+			const deleted = nextEntries.length !== entries.length;
+			if (deleted) {
+				await this.persistNamespaceEntries(namespace, nextEntries);
+			}
 
-		return {
-			deleted,
-			id,
-			namespace,
-			remaining: nextEntries.length,
-		};
+			return {
+				deleted,
+				id,
+				namespace,
+				remaining: nextEntries.length,
+			};
+		});
+	}
+
+	async hasNamespace(namespace: string): Promise<boolean> {
+		validateNamespace(namespace);
+		if (namespace === this.defaultNamespace) {
+			return true;
+		}
+		const filePath = this.filePathForNamespace(namespace);
+		try {
+			await fs.access(filePath);
+			return true;
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+				return false;
+			}
+			throw err;
+		}
 	}
 
 	async listEntries(namespace?: string): Promise<MemoryEntry[]> {

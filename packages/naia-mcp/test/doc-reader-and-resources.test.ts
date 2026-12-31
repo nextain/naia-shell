@@ -31,6 +31,7 @@ interface ZipInputEntry {
 	data: Buffer;
 	method?: 0 | 8;
 	flags?: number;
+	crcOverride?: number;
 }
 
 function buildTestZip(entries: ZipInputEntry[]): Buffer {
@@ -42,6 +43,7 @@ function buildTestZip(entries: ZipInputEntry[]): Buffer {
 		const nameBuf = Buffer.from(entry.name, "utf8");
 		const method = entry.method ?? 8;
 		const flags = entry.flags ?? 0;
+		const crc = (entry.crcOverride ?? zlib.crc32(entry.data)) >>> 0;
 		const payload = method === 8 ? zlib.deflateRawSync(entry.data) : entry.data;
 
 		const localHeader = Buffer.alloc(30);
@@ -49,6 +51,7 @@ function buildTestZip(entries: ZipInputEntry[]): Buffer {
 		localHeader.writeUInt16LE(20, 4);
 		localHeader.writeUInt16LE(flags, 6);
 		localHeader.writeUInt16LE(method, 8);
+		localHeader.writeUInt32LE(crc, 14);
 		localHeader.writeUInt32LE(payload.length, 18);
 		localHeader.writeUInt32LE(entry.data.length, 22);
 		localHeader.writeUInt16LE(nameBuf.length, 26);
@@ -62,6 +65,7 @@ function buildTestZip(entries: ZipInputEntry[]): Buffer {
 		centralHeader.writeUInt16LE(20, 6);
 		centralHeader.writeUInt16LE(flags, 8);
 		centralHeader.writeUInt16LE(method, 10);
+		centralHeader.writeUInt32LE(crc, 16);
 		centralHeader.writeUInt32LE(payload.length, 20);
 		centralHeader.writeUInt32LE(entry.data.length, 24);
 		centralHeader.writeUInt16LE(nameBuf.length, 28);
@@ -116,6 +120,36 @@ describe("MemoryStore deleteMemory & namespace listing", () => {
 		const namespaces = await store.listNamespaces();
 		expect(namespaces).toEqual(["org:acme", "personal"]);
 	});
+
+	it("serializes concurrent deleteMemory and saveMemory mutations per namespace without resurrection", async () => {
+		const stateDir = await makeTempDir();
+		const store = await MemoryStore.create({ stateDir });
+
+		await store.saveMemory({ id: "c1", content: "Entry 1" });
+		await store.saveMemory({ id: "c2", content: "Entry 2" });
+		await store.saveMemory({ id: "c3", content: "Entry 3" });
+
+		const [del1, del2] = await Promise.all([
+			store.deleteMemory({ id: "c1" }),
+			store.deleteMemory({ id: "c2" }),
+		]);
+		expect(del1.deleted).toBe(true);
+		expect(del2.deleted).toBe(true);
+
+		const afterDeletes = await store.listEntries();
+		expect(afterDeletes.map((e) => e.id)).toEqual(["c3"]);
+
+		const saved = await Promise.all([
+			store.saveMemory({ id: "s1", content: "Concurrent save 1" }),
+			store.saveMemory({ id: "s2", content: "Concurrent save 2" }),
+			store.saveMemory({ id: "s3", content: "Concurrent save 3" }),
+			store.saveMemory({ id: "s4", content: "Concurrent save 4" }),
+		]);
+		expect(saved).toHaveLength(4);
+
+		const afterSaves = await store.listEntries();
+		expect(afterSaves.map((e) => e.id).sort()).toEqual(["c3", "s1", "s2", "s3", "s4"]);
+	});
 });
 
 describe("KbStore readDocument (.md/.txt/.json/.docx/.hwpx & ZIP safety)", () => {
@@ -141,22 +175,30 @@ describe("KbStore readDocument (.md/.txt/.json/.docx/.hwpx & ZIP safety)", () =>
 			"<w:p><w:r><w:t>Second paragraph &#x2713;</w:t></w:r></w:p>",
 			"</w:body></w:document>",
 		].join("");
-		await fs.writeFile(
-			docxPath,
-			buildTestZip([{ name: "word/document.xml", data: Buffer.from(docxXml, "utf8"), method: 8 }]),
-		);
+		const docxXmlBuf = Buffer.from(docxXml, "utf8");
+		const docxZipBuf = buildTestZip([{ name: "word/document.xml", data: docxXmlBuf, method: 8 }]);
+		const expectedDocxCrc = zlib.crc32(docxXmlBuf) >>> 0;
+		expect(expectedDocxCrc).not.toBe(0);
+		expect(docxZipBuf.readUInt32LE(14)).toBe(expectedDocxCrc);
+		const docxCdOffset = docxZipBuf.readUInt32LE(docxZipBuf.length - 6);
+		expect(docxZipBuf.readUInt32LE(docxCdOffset + 16)).toBe(expectedDocxCrc);
+		await fs.writeFile(docxPath, docxZipBuf);
 
 		const sec0 = "<hs:sec><hp:p><hp:t>첫 번째 섹션</hp:t></hp:p></hs:sec>";
 		const sec2 = "<hs:sec><hp:p><hp:t>세 번째 섹션</hp:t></hp:p></hs:sec>";
 		const sec10 = "<hs:sec><hp:p><hp:t>열 번째 섹션</hp:t></hp:p></hs:sec>";
-		await fs.writeFile(
-			hwpxPath,
-			buildTestZip([
-				{ name: "Contents/section10.xml", data: Buffer.from(sec10, "utf8"), method: 8 },
-				{ name: "Contents/section0.xml", data: Buffer.from(sec0, "utf8"), method: 0 },
-				{ name: "Contents/section2.xml", data: Buffer.from(sec2, "utf8"), method: 8 },
-			]),
-		);
+		const sec10Buf = Buffer.from(sec10, "utf8");
+		const hwpxZipBuf = buildTestZip([
+			{ name: "Contents/section10.xml", data: sec10Buf, method: 8 },
+			{ name: "Contents/section0.xml", data: Buffer.from(sec0, "utf8"), method: 0 },
+			{ name: "Contents/section2.xml", data: Buffer.from(sec2, "utf8"), method: 8 },
+		]);
+		const expectedSec10Crc = zlib.crc32(sec10Buf) >>> 0;
+		expect(expectedSec10Crc).not.toBe(0);
+		expect(hwpxZipBuf.readUInt32LE(14)).toBe(expectedSec10Crc);
+		const hwpxCdOffset = hwpxZipBuf.readUInt32LE(hwpxZipBuf.length - 6);
+		expect(hwpxZipBuf.readUInt32LE(hwpxCdOffset + 16)).toBe(expectedSec10Crc);
+		await fs.writeFile(hwpxPath, hwpxZipBuf);
 
 		const kb = new KbStore({ workspaceAllow: [wsDir] });
 
@@ -220,6 +262,20 @@ describe("KbStore readDocument (.md/.txt/.json/.docx/.hwpx & ZIP safety)", () =>
 			]),
 		);
 
+		const badCrcXml = Buffer.from("<w:document><w:body><w:p><w:r><w:t>Tampered</w:t></w:r></w:p></w:body></w:document>", "utf8");
+		const badCrcPath = path.join(wsDir, "bad-crc.docx");
+		await fs.writeFile(
+			badCrcPath,
+			buildTestZip([
+				{
+					name: "word/document.xml",
+					data: badCrcXml,
+					method: 8,
+					crcOverride: (zlib.crc32(badCrcXml) ^ 0x1) >>> 0,
+				},
+			]),
+		);
+
 		const privateDoc = path.join(wsDir, "data-private", "secret.txt");
 		await fs.writeFile(privateDoc, "private", "utf8");
 
@@ -233,6 +289,7 @@ describe("KbStore readDocument (.md/.txt/.json/.docx/.hwpx & ZIP safety)", () =>
 		await expect(kb.readDocument(bombPath)).rejects.toThrow(/2 MiB/i);
 		await expect(kb.readDocument(traversalPath)).rejects.toThrow(/Unsafe ZIP entry/i);
 		await expect(kb.readDocument(encryptedPath)).rejects.toThrow(/Encrypted ZIP/i);
+		await expect(kb.readDocument(badCrcPath)).rejects.toThrow(/CRC-32/i);
 		await expect(kb.readDocument(privateDoc)).rejects.toThrow(/sensitive/i);
 		await expect(kb.readDocument(escapedLink)).rejects.toThrow(/escapes/i);
 	});
@@ -308,10 +365,36 @@ describe("MCP resources/list and resources/read", () => {
 		const kbText = (kbRead?.result as { contents: Array<{ text: string }> }).contents[0].text;
 		expect(kbText).toContain("Resource body text.");
 
+		// Missing org namespace returns JSON-RPC -32602; existing org namespace succeeds
+		const missingOrgRes = await server.handleMessage({
+			jsonrpc: "2.0",
+			id: 5,
+			method: "resources/read",
+			params: { uri: "naia://memory/org:missing" },
+		});
+		expect(missingOrgRes?.error?.code).toBe(-32602);
+
+		await memoryStore.saveMemory({
+			id: "org-1",
+			namespace: "org:existing",
+			content: "Existing org knowledge",
+		});
+		const existingOrgRes = await server.handleMessage({
+			jsonrpc: "2.0",
+			id: 6,
+			method: "resources/read",
+			params: { uri: "naia://memory/org:existing" },
+		});
+		expect(existingOrgRes?.error).toBeUndefined();
+		const existingOrgText = (existingOrgRes?.result as { contents: Array<{ text: string }> })
+			.contents[0].text;
+		expect(existingOrgText).toContain("Existing org knowledge");
+
 		// Invalid / escaped / unknown URIs -> JSON-RPC -32602
 		const invalidUris = [
 			"naia://unknown/foo",
 			"naia://memory/invalid..ns",
+			"naia://memory/org:missing",
 			"naia://kb/0/../secret.md",
 			"naia://kb/99/guide.md",
 			"naia://kb/0/missing.md",

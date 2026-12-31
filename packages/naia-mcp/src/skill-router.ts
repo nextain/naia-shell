@@ -138,7 +138,11 @@ interface ParsedSkillMetadata {
 	tags: string[];
 }
 
-function parseSkillMarkdown(rawText: string, fallbackDirName: string): ParsedSkillMetadata {
+function parseSkillMetadata(
+	rawText: string,
+	fallbackDirName: string,
+	trustLevel: SkillTrustLevel,
+): ParsedSkillMetadata {
 	let body = rawText;
 	let fmName = "";
 	let fmDescription = "";
@@ -194,6 +198,17 @@ function parseSkillMarkdown(rawText: string, fallbackDirName: string): ParsedSki
 		}
 	}
 
+	const triggers = Array.from(new Set(fmTriggers.map((t) => maskSecrets(t)))).filter(Boolean);
+	const tags = Array.from(new Set(fmTags.map((t) => maskSecrets(t)))).filter(Boolean);
+
+	// Fail-closed external trust boundary: parse YAML frontmatter ONLY.
+	// Never scan or copy untrusted body lines (heading or paragraph) into name/description.
+	if (trustLevel === "external") {
+		const name = maskSecrets(fmName || fallbackDirName || "skill");
+		const description = maskSecrets(fmDescription.trim());
+		return { name, description, triggers, tags };
+	}
+
 	const bodyLines = body.split(/\r?\n/);
 	let headingName = "";
 	const paragraphLines: string[] = [];
@@ -220,8 +235,6 @@ function parseSkillMarkdown(rawText: string, fallbackDirName: string): ParsedSki
 	const name = maskSecrets(fmName || headingName || fallbackDirName || "skill");
 	const rawDesc = fmDescription || paragraphLines.join(" ").slice(0, 240);
 	const description = maskSecrets(rawDesc.trim());
-	const triggers = Array.from(new Set(fmTriggers.map((t) => maskSecrets(t)))).filter(Boolean);
-	const tags = Array.from(new Set(fmTags.map((t) => maskSecrets(t)))).filter(Boolean);
 
 	return { name, description, triggers, tags };
 }
@@ -459,7 +472,7 @@ export class SkillRouter {
 					const parentDir = path.dirname(fileReal);
 					const fallbackDirName =
 						parentDir === rootReal ? path.basename(rootReal) : path.basename(parentDir);
-					const parsed = parseSkillMarkdown(headText, fallbackDirName);
+					const parsed = parseSkillMetadata(headText, fallbackDirName, rootCfg.trustLevel);
 					const baseSlug = toSkillSlug(
 						parentDir === rootReal ? parsed.name : fallbackDirName || parsed.name,
 					);
