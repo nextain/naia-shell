@@ -1679,5 +1679,74 @@ describe("stage-capacitor-app native voice plugin staging", () => {
 		expect(appSourcesB).not.toContain("DEADBEEF0000000000000002");
 		assertZeroDanglingIds(patchedB);
 		expect(patchIosXcodePbxproj(patchedB)).toBe(patchedB);
+
+		// Case C: damaged project from previous staging version — custom PBXFileReference DEADBEEF0000000000000001
+		// + existing PBXBuildFile A1A100050000000000000002 pointing to missing A1A100050000000000000001
+		// + AppTests PBXSourcesBuildPhase referencing A1A100050000000000000002
+		const pbxCaseC = pbxCaseA
+			.replace(
+				"/* End PBXBuildFile section */",
+				"\t\tA1A100050000000000000002 /* NaiaExtBridgePluginTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1A100050000000000000001 /* NaiaExtBridgePluginTests.swift */; };\n/* End PBXBuildFile section */",
+			)
+			.replace(
+				"\t\t\t\t604EC3081FED79650016851F /* AppTests.swift in Sources */,",
+				"\t\t\t\t604EC3081FED79650016851F /* AppTests.swift in Sources */,\n\t\t\t\tA1A100050000000000000002 /* NaiaExtBridgePluginTests.swift in Sources */,",
+			);
+
+		const patchedC = patchIosXcodePbxproj(pbxCaseC);
+		expect(patchedC).toContain(
+			"A1A100050000000000000002 /* NaiaExtBridgePluginTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEADBEEF0000000000000001 /* NaiaExtBridgePluginTests.swift */; };",
+		);
+		expect(patchedC).not.toContain("A1A100050000000000000001");
+		expect(
+			patchedC.match(
+				/isa = PBXFileReference;[^\r\n]*NaiaExtBridgePluginTests\.swift/g,
+			)?.length,
+		).toBe(1);
+		expect(
+			patchedC.match(
+				/isa = PBXBuildFile;[^\r\n]*NaiaExtBridgePluginTests\.swift/g,
+			)?.length,
+		).toBe(1);
+		expect(patchedC).toMatch(
+			/604EC3001FED79650016851F \/\* Sources \*\/ = \{[\s\S]*?files = \([\s\S]*?A1A100050000000000000002 \/\* NaiaExtBridgePluginTests\.swift in Sources \*\/,[\s\S]*?\);/,
+		);
+		assertZeroDanglingIds(patchedC);
+		expect(patchIosXcodePbxproj(patchedC)).toBe(patchedC);
+
+		// Case D: self-heal main App plugin (NaiaExtBridgePlugin.swift) with custom PBXFileReference,
+		// dangling PBXBuildFile.fileRef, and stale IDs in App PBXGroup + App PBXSourcesBuildPhase
+		const pbxCaseD = pbxCaseA
+			.replace(
+				"/* End PBXFileReference section */",
+				'\t\tCAFEBABE0000000000000001 /* NaiaExtBridgePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Plugins/NaiaExtBridgePlugin.swift; sourceTree = "<group>"; };\n/* End PBXFileReference section */',
+			)
+			.replace(
+				"/* End PBXBuildFile section */",
+				"\t\tA1A100040000000000000002 /* NaiaExtBridgePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1A100040000000000000001 /* NaiaExtBridgePlugin.swift */; };\n/* End PBXBuildFile section */",
+			)
+			.replace(
+				"\t\t\t\t504EC3071FED79650016851F /* AppDelegate.swift */,",
+				"\t\t\t\t504EC3071FED79650016851F /* AppDelegate.swift */,\n\t\t\t\tA1A100040000000000000001 /* NaiaExtBridgePlugin.swift */,",
+			)
+			.replace(
+				"\t\t\t\t504EC3081FED79650016851F /* AppDelegate.swift in Sources */,",
+				"\t\t\t\t504EC3081FED79650016851F /* AppDelegate.swift in Sources */,\n\t\t\t\tBBBBBBBB0000000000000002 /* NaiaExtBridgePlugin.swift in Sources */,",
+			);
+
+		const patchedD = patchIosXcodePbxproj(pbxCaseD);
+		expect(patchedD).toContain(
+			"A1A100040000000000000002 /* NaiaExtBridgePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAFEBABE0000000000000001 /* NaiaExtBridgePlugin.swift */; };",
+		);
+		expect(patchedD).not.toContain("A1A100040000000000000001");
+		expect(patchedD).not.toContain("BBBBBBBB0000000000000002");
+		expect(patchedD).toMatch(
+			/\/\* App \*\/\s*=\s*\{\s*isa = PBXGroup;\s*children = \([\s\S]*?CAFEBABE0000000000000001 \/\* NaiaExtBridgePlugin\.swift \*\/,[\s\S]*?\);/,
+		);
+		expect(patchedD).toMatch(
+			/504EC3001FED79650016851F \/\* Sources \*\/ = \{[\s\S]*?files = \([\s\S]*?A1A100040000000000000002 \/\* NaiaExtBridgePlugin\.swift in Sources \*\/,[\s\S]*?\);/,
+		);
+		assertZeroDanglingIds(patchedD);
+		expect(patchIosXcodePbxproj(patchedD)).toBe(patchedD);
 	});
 });

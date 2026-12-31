@@ -759,6 +759,91 @@ function findExistingPbxBuildFileId(buildSection, spec, effectiveFileRefId) {
 	return null;
 }
 
+function repairPbxBuildFileRef(content, buildFileId, effectiveFileRefId, spec) {
+	const startMarker = "/* Begin PBXBuildFile section */";
+	const endMarker = "/* End PBXBuildFile section */";
+	const startIdx = content.indexOf(startMarker);
+	const endIdx = content.indexOf(endMarker);
+	if (startIdx < 0 || endIdx < 0 || endIdx <= startIdx) return content;
+
+	const section = content.slice(startIdx, endIdx);
+	const lineRe = new RegExp(
+		`^([ \\t]*${escapeRegExp(buildFileId)}\\b[^\\r\\n]*)$`,
+		"gm",
+	);
+	const repairedSection = section.replace(lineRe, (line) =>
+		line.replace(
+			/\bfileRef\s*=\s*([A-Fa-f0-9]{16,32})(?:\s*\/\*[^*]*\*\/)?\s*;/,
+			(fileRefMatch, currentRefId) => {
+				if (currentRefId === effectiveFileRefId) {
+					return fileRefMatch;
+				}
+				return `fileRef = ${effectiveFileRefId} /* ${spec.name} */;`;
+			},
+		),
+	);
+	if (repairedSection === section) return content;
+	return content.slice(0, startIdx) + repairedSection + content.slice(endIdx);
+}
+
+function upsertPbxGroupChild(childrenBody, effectiveFileRefId, spec) {
+	const commentRe = new RegExp(
+		`^([ \\t]*)([A-Fa-f0-9]{16,32})(\\s*/\\*\\s*${escapeRegExp(spec.name)}\\s*\\*/[^\\r\\n]*)$`,
+		"gm",
+	);
+	let matchedComment = false;
+	const repaired = childrenBody.replace(
+		commentRe,
+		(line, indent, currentId, rest) => {
+			matchedComment = true;
+			if (currentId === effectiveFileRefId) {
+				return line;
+			}
+			return `${indent}${effectiveFileRefId}${rest}`;
+		},
+	);
+	if (matchedComment) {
+		return repaired;
+	}
+	if (
+		childrenBody.includes(effectiveFileRefId) ||
+		childrenBody.includes(spec.name)
+	) {
+		return childrenBody;
+	}
+	const trailingNewline = childrenBody.endsWith("\n") ? "" : "\n";
+	return `${childrenBody}${trailingNewline}\t\t\t\t${effectiveFileRefId} /* ${spec.name} */,`;
+}
+
+function upsertPbxSourcesPhaseFile(filesBody, effectiveBuildFileId, spec) {
+	const commentRe = new RegExp(
+		`^([ \\t]*)([A-Fa-f0-9]{16,32})(\\s*/\\*\\s*${escapeRegExp(spec.name)} in Sources\\s*\\*/[^\\r\\n]*)$`,
+		"gm",
+	);
+	let matchedComment = false;
+	const repaired = filesBody.replace(
+		commentRe,
+		(line, indent, currentId, rest) => {
+			matchedComment = true;
+			if (currentId === effectiveBuildFileId) {
+				return line;
+			}
+			return `${indent}${effectiveBuildFileId}${rest}`;
+		},
+	);
+	if (matchedComment) {
+		return repaired;
+	}
+	if (
+		filesBody.includes(effectiveBuildFileId) ||
+		filesBody.includes(`${spec.name} in Sources`)
+	) {
+		return filesBody;
+	}
+	const trailingNewline = filesBody.endsWith("\n") ? "" : "\n";
+	return `${filesBody}${trailingNewline}\t\t\t\t${effectiveBuildFileId} /* ${spec.name} in Sources */,`;
+}
+
 function ensurePbxprojPluginEntries(content, spec) {
 	let out = content;
 
@@ -786,36 +871,27 @@ function ensurePbxprojPluginEntries(content, spec) {
 			/(\/\* End PBXBuildFile section \*\/)/,
 			`${buildFileLine}$1`,
 		);
+	} else {
+		out = repairPbxBuildFileRef(
+			out,
+			existingBuildFileId,
+			effectiveFileRefId,
+			spec,
+		);
 	}
 
-	// Add file reference to the App PBXGroup children list
+	// Add or repair file reference in the App PBXGroup children list
 	out = out.replace(
 		/(\/\* App \*\/\s*=\s*\{\s*isa = PBXGroup;\s*children = \()([\s\S]*?)(\n[ \t]*\);)/,
-		(match, prefix, childrenBody, suffix) => {
-			if (
-				childrenBody.includes(effectiveFileRefId) ||
-				childrenBody.includes(spec.name)
-			) {
-				return match;
-			}
-			const trailingNewline = childrenBody.endsWith("\n") ? "" : "\n";
-			return `${prefix}${childrenBody}${trailingNewline}\t\t\t\t${effectiveFileRefId} /* ${spec.name} */,${suffix}`;
-		},
+		(_match, prefix, childrenBody, suffix) =>
+			`${prefix}${upsertPbxGroupChild(childrenBody, effectiveFileRefId, spec)}${suffix}`,
 	);
 
-	// Add build file to PBXSourcesBuildPhase files list
+	// Add or repair build file in PBXSourcesBuildPhase files list
 	out = out.replace(
 		/(isa = PBXSourcesBuildPhase;[\s\S]*?files = \()([\s\S]*?)(\n[ \t]*\);)/,
-		(match, prefix, filesBody, suffix) => {
-			if (
-				filesBody.includes(effectiveBuildFileId) ||
-				filesBody.includes(`${spec.name} in Sources`)
-			) {
-				return match;
-			}
-			const trailingNewline = filesBody.endsWith("\n") ? "" : "\n";
-			return `${prefix}${filesBody}${trailingNewline}\t\t\t\t${effectiveBuildFileId} /* ${spec.name} in Sources */,${suffix}`;
-		},
+		(_match, prefix, filesBody, suffix) =>
+			`${prefix}${upsertPbxSourcesPhaseFile(filesBody, effectiveBuildFileId, spec)}${suffix}`,
 	);
 
 	return out;
@@ -866,16 +942,8 @@ function ensurePbxprojAppTestsEntries(content, spec) {
 	if (hasGroup) {
 		out = out.replace(
 			/(\/\* AppTests \*\/\s*=\s*\{\s*isa = PBXGroup;\s*children = \()([\s\S]*?)(\n[ \t]*\);)/,
-			(match, prefix, childrenBody, suffix) => {
-				if (
-					childrenBody.includes(effectiveFileRefId) ||
-					childrenBody.includes(spec.name)
-				) {
-					return match;
-				}
-				const trailingNewline = childrenBody.endsWith("\n") ? "" : "\n";
-				return `${prefix}${childrenBody}${trailingNewline}\t\t\t\t${effectiveFileRefId} /* ${spec.name} */,${suffix}`;
-			},
+			(_match, prefix, childrenBody, suffix) =>
+				`${prefix}${upsertPbxGroupChild(childrenBody, effectiveFileRefId, spec)}${suffix}`,
 		);
 	}
 
@@ -893,21 +961,23 @@ function ensurePbxprojAppTestsEntries(content, spec) {
 				/(\/\* End PBXBuildFile section \*\/)/,
 				`${buildFileLine}$1`,
 			);
+		} else {
+			out = repairPbxBuildFileRef(
+				out,
+				existingBuildFileId,
+				effectiveFileRefId,
+				spec,
+			);
 		}
 
 		const phaseRe = new RegExp(
 			`(${escapeRegExp(sourcesPhaseId)}\\s*/\\*\\s*Sources\\s*\\*/\\s*=\\s*\\{[^}]*?isa = PBXSourcesBuildPhase;[^}]*?files = \\()([\\s\\S]*?)(\\n[ \\t]*\\);)`,
 		);
-		out = out.replace(phaseRe, (match, prefix, filesBody, suffix) => {
-			if (
-				filesBody.includes(effectiveBuildFileId) ||
-				filesBody.includes(`${spec.name} in Sources`)
-			) {
-				return match;
-			}
-			const trailingNewline = filesBody.endsWith("\n") ? "" : "\n";
-			return `${prefix}${filesBody}${trailingNewline}\t\t\t\t${effectiveBuildFileId} /* ${spec.name} in Sources */,${suffix}`;
-		});
+		out = out.replace(
+			phaseRe,
+			(_match, prefix, filesBody, suffix) =>
+				`${prefix}${upsertPbxSourcesPhaseFile(filesBody, effectiveBuildFileId, spec)}${suffix}`,
+		);
 	}
 
 	return out;
