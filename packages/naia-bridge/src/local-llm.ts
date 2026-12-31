@@ -457,6 +457,22 @@ export async function proxyLocalLlmChatCompletions(
 const DEFAULT_MAX_COMPLETION_RESPONSE_BYTES = 2 * 1024 * 1024;
 
 async function readBoundedResponseText(res: Response, maxBytes: number): Promise<string> {
+	const rawContentLength = res.headers.get("content-length");
+	if (rawContentLength !== null) {
+		const trimmed = rawContentLength.trim();
+		if (/^\d+$/.test(trimmed)) {
+			const declaredBytes = Number(trimmed);
+			if (Number.isFinite(declaredBytes) && Number.isInteger(declaredBytes) && declaredBytes > maxBytes) {
+				await res.body?.cancel("response_too_large").catch(() => {});
+				throw new LocalLlmError(
+					502,
+					"upstream_response_too_large",
+					`Upstream response exceeded ${maxBytes} bytes`,
+				);
+			}
+		}
+	}
+
 	if (!res.body) {
 		const text = await res.text();
 		if (Buffer.byteLength(text, "utf8") > maxBytes) {
@@ -593,11 +609,21 @@ export async function requestLocalLlmChatCompletion(
 	}
 
 	if (upstreamRes.status >= 300 && upstreamRes.status < 400) {
+		await upstreamRes.body?.cancel().catch(() => {});
 		throw new LocalLlmError(403, "redirect_blocked", "HTTP redirects are blocked for local LLM proxy");
 	}
 
+	const maxBytes = options.maxResponseBytes ?? DEFAULT_MAX_COMPLETION_RESPONSE_BYTES;
+
 	if (!upstreamRes.ok) {
-		const errText = await upstreamRes.text().catch(() => "");
+		let errText = "";
+		try {
+			errText = await readBoundedResponseText(upstreamRes, maxBytes);
+		} catch (err) {
+			if (err instanceof LocalLlmError) {
+				throw err;
+			}
+		}
 		throw new LocalLlmError(
 			upstreamRes.status >= 400 && upstreamRes.status < 600 ? upstreamRes.status : 502,
 			"upstream_http_error",
@@ -605,7 +631,6 @@ export async function requestLocalLlmChatCompletion(
 		);
 	}
 
-	const maxBytes = options.maxResponseBytes ?? DEFAULT_MAX_COMPLETION_RESPONSE_BYTES;
 	const rawText = await readBoundedResponseText(upstreamRes, maxBytes);
 
 	let parsed: unknown;

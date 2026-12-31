@@ -138,6 +138,7 @@ describe("naia-bridge loopback mock-ESP32 HTTP integration", () => {
 
 	async function startEdgeServer(opts: {
 		llmContent?: string;
+		llmResponse?: () => Response;
 		voiceEnabled?: boolean;
 		voiceAudioBytes?: Buffer;
 	} = {}) {
@@ -150,6 +151,9 @@ describe("naia-bridge loopback mock-ESP32 HTTP integration", () => {
 		const mockFetch: typeof fetch = async (input) => {
 			const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
 			if (url.endsWith("/v1/chat/completions")) {
+				if (opts.llmResponse) {
+					return opts.llmResponse();
+				}
 				return new Response(
 					JSON.stringify({
 						id: "cmpl-edge-1",
@@ -389,5 +393,138 @@ describe("naia-bridge loopback mock-ESP32 HTTP integration", () => {
 		const jsonTooBig = (await resTooBig.json()) as EdgeClockTurnResponse;
 		expect(jsonTooBig.audio).toBeUndefined();
 		expect(jsonTooBig.audioUnavailableReason).toBe("audio_too_large");
+	});
+
+	it("rejects oversized HTTP 500 upstream responses with 502 upstream_response_too_large", async () => {
+		const oversizedBytes = 2 * 1024 * 1024 + 1;
+
+		// Case 1: streamed HTTP 500 without Content-Length
+		const makeOversizedStream = () =>
+			new ReadableStream<Uint8Array>({
+				start(controller) {
+					const chunk = new Uint8Array(64 * 1024).fill(0x78);
+					let remaining = oversizedBytes;
+					while (remaining > 0) {
+						const sliceLen = Math.min(remaining, chunk.byteLength);
+						controller.enqueue(sliceLen === chunk.byteLength ? chunk : chunk.subarray(0, sliceLen));
+						remaining -= sliceLen;
+					}
+					controller.close();
+				},
+			});
+
+		const srvStreamed = await startEdgeServer({
+			llmResponse: () =>
+				new Response(makeOversizedStream(), {
+					status: 500,
+					headers: { "Content-Type": "text/plain" },
+				}),
+		});
+		const streamedRes = await fetch(`${srvStreamed.baseUrl}/v1/edge/clock/turn`, {
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${srvStreamed.token}`,
+				"Content-Type": "application/json",
+			},
+			body: JSON.stringify({ text: "hello" }),
+		});
+		expect(streamedRes.status).toBe(502);
+		const streamedJson = (await streamedRes.json()) as { error?: string };
+		expect(streamedJson.error).toBe("upstream_response_too_large");
+
+		await handle?.close();
+		handle = null;
+
+		// Case 2: HTTP 500 with Content-Length exceeding 2 MiB
+		let bodyCancelled = false;
+		const srvHeader = await startEdgeServer({
+			llmResponse: () =>
+				new Response(
+					new ReadableStream<Uint8Array>({
+						pull() {
+							// Never needs to emit chunks when rejected up front by Content-Length
+						},
+						cancel() {
+							bodyCancelled = true;
+						},
+					}),
+					{
+						status: 500,
+						headers: {
+							"Content-Type": "text/plain",
+							"Content-Length": String(oversizedBytes),
+						},
+					},
+				),
+		});
+		const headerRes = await fetch(`${srvHeader.baseUrl}/v1/edge/clock/turn`, {
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${srvHeader.token}`,
+				"Content-Type": "application/json",
+			},
+			body: JSON.stringify({ text: "hello" }),
+		});
+		expect(headerRes.status).toBe(502);
+		const headerJson = (await headerRes.json()) as { error?: string };
+		expect(headerJson.error).toBe("upstream_response_too_large");
+		expect(bodyCancelled).toBe(true);
+	});
+
+	it("returns 500 upstream_http_error for normal small HTTP 500 upstream responses", async () => {
+		const { baseUrl, token } = await startEdgeServer({
+			llmResponse: () =>
+				new Response("model runner crashed", {
+					status: 500,
+					headers: { "Content-Type": "text/plain" },
+				}),
+		});
+		const res = await fetch(`${baseUrl}/v1/edge/clock/turn`, {
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${token}`,
+				"Content-Type": "application/json",
+			},
+			body: JSON.stringify({ text: "hello" }),
+		});
+		expect(res.status).toBe(500);
+		const json = (await res.json()) as { error?: string };
+		expect(json.error).toBe("upstream_http_error");
+	});
+
+	it("rejects oversized HTTP 200 upstream responses with 502 upstream_response_too_large", async () => {
+		const oversizedBytes = 2 * 1024 * 1024 + 1;
+		const { baseUrl, token } = await startEdgeServer({
+			llmResponse: () =>
+				new Response(
+					new ReadableStream<Uint8Array>({
+						start(controller) {
+							const chunk = new Uint8Array(64 * 1024).fill(0x61);
+							let remaining = oversizedBytes;
+							while (remaining > 0) {
+								const sliceLen = Math.min(remaining, chunk.byteLength);
+								controller.enqueue(sliceLen === chunk.byteLength ? chunk : chunk.subarray(0, sliceLen));
+								remaining -= sliceLen;
+							}
+							controller.close();
+						},
+					}),
+					{
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					},
+				),
+		});
+		const res = await fetch(`${baseUrl}/v1/edge/clock/turn`, {
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${token}`,
+				"Content-Type": "application/json",
+			},
+			body: JSON.stringify({ text: "hello" }),
+		});
+		expect(res.status).toBe(502);
+		const json = (await res.json()) as { error?: string };
+		expect(json.error).toBe("upstream_response_too_large");
 	});
 });
