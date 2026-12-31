@@ -1496,4 +1496,188 @@ describe("stage-capacitor-app native voice plugin staging", () => {
 		});
 		expect(readFileSync(withTestsPbxPath, "utf8")).toBe(pbxWithAppTests1);
 	});
+
+	it("reuses pre-existing custom PBXFileReference and PBXBuildFile IDs in AppTests without creating dangling references", async () => {
+		const { patchIosXcodePbxproj } = await loadStageModule();
+
+		const assertZeroDanglingIds = (pbx: string) => {
+			const fileRefSection = pbx.match(
+				/\/\* Begin PBXFileReference section \*\/([\s\S]*?)\/\* End PBXFileReference section \*\//,
+			)?.[1];
+			const buildFileSection = pbx.match(
+				/\/\* Begin PBXBuildFile section \*\/([\s\S]*?)\/\* End PBXBuildFile section \*\//,
+			)?.[1];
+			const groupSection = pbx.match(
+				/\/\* Begin PBXGroup section \*\/([\s\S]*?)\/\* End PBXGroup section \*\//,
+			)?.[1];
+			const sourcesSection = pbx.match(
+				/\/\* Begin PBXSourcesBuildPhase section \*\/([\s\S]*?)\/\* End PBXSourcesBuildPhase section \*\//,
+			)?.[1];
+
+			expect(fileRefSection).toBeTruthy();
+			expect(buildFileSection).toBeTruthy();
+			expect(groupSection).toBeTruthy();
+			expect(sourcesSection).toBeTruthy();
+
+			const definedFileRefIds = new Set(
+				[...(fileRefSection ?? "").matchAll(/^[ \t]*([A-Fa-f0-9]{16,32})\b/gm)].map(
+					(m) => m[1],
+				),
+			);
+			const definedBuildFileIds = new Set(
+				[...(buildFileSection ?? "").matchAll(/^[ \t]*([A-Fa-f0-9]{16,32})\b/gm)].map(
+					(m) => m[1],
+				),
+			);
+
+			for (const match of (buildFileSection ?? "").matchAll(
+				/\bfileRef\s*=\s*([A-Fa-f0-9]{16,32})\b/g,
+			)) {
+				expect(definedFileRefIds.has(match[1])).toBe(true);
+			}
+			for (const groupMatch of (groupSection ?? "").matchAll(
+				/children = \(([\s\S]*?)\);/g,
+			)) {
+				for (const childMatch of groupMatch[1].matchAll(
+					/^[ \t]*([A-Fa-f0-9]{16,32})\b/gm,
+				)) {
+					expect(definedFileRefIds.has(childMatch[1])).toBe(true);
+				}
+			}
+			for (const phaseMatch of (sourcesSection ?? "").matchAll(
+				/files = \(([\s\S]*?)\);/g,
+			)) {
+				for (const fileMatch of phaseMatch[1].matchAll(
+					/^[ \t]*([A-Fa-f0-9]{16,32})\b/gm,
+				)) {
+					expect(definedBuildFileIds.has(fileMatch[1])).toBe(true);
+				}
+			}
+		};
+
+		// Case A: pre-existing custom PBXFileReference ID in AppTests group, with NO PBXBuildFile and NO AppTests Sources entry
+		const pbxCaseA = [
+			"// !$*UTF8*$!",
+			"{",
+			"\tobjects = {",
+			"/* Begin PBXBuildFile section */",
+			"\t\t504EC3081FED79650016851F /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 504EC3071FED79650016851F /* AppDelegate.swift */; };",
+			"\t\t604EC3081FED79650016851F /* AppTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 604EC3071FED79650016851F /* AppTests.swift */; };",
+			"/* End PBXBuildFile section */",
+			"/* Begin PBXFileReference section */",
+			'\t\t504EC3071FED79650016851F /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };',
+			'\t\t604EC3071FED79650016851F /* AppTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppTests.swift; sourceTree = "<group>"; };',
+			'\t\tDEADBEEF0000000000000001 /* NaiaExtBridgePluginTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NaiaExtBridgePluginTests.swift; sourceTree = "<group>"; };',
+			"/* End PBXFileReference section */",
+			"/* Begin PBXGroup section */",
+			"\t\t504EC3061FED79650016851F /* App */ = {",
+			"\t\t\tisa = PBXGroup;",
+			"\t\t\tchildren = (",
+			"\t\t\t\t504EC3071FED79650016851F /* AppDelegate.swift */,",
+			"\t\t\t);",
+			"\t\t\tpath = App;",
+			'\t\t\tsourceTree = "<group>";',
+			"\t\t};",
+			"\t\t604EC3061FED79650016851F /* AppTests */ = {",
+			"\t\t\tisa = PBXGroup;",
+			"\t\t\tchildren = (",
+			"\t\t\t\t604EC3071FED79650016851F /* AppTests.swift */,",
+			"\t\t\t\tDEADBEEF0000000000000001 /* NaiaExtBridgePluginTests.swift */,",
+			"\t\t\t);",
+			"\t\t\tpath = AppTests;",
+			'\t\t\tsourceTree = "<group>";',
+			"\t\t};",
+			"/* End PBXGroup section */",
+			"/* Begin PBXNativeTarget section */",
+			"\t\t504EC3031FED79650016851F /* App */ = {",
+			"\t\t\tisa = PBXNativeTarget;",
+			"\t\t\tbuildPhases = (",
+			"\t\t\t\t504EC3001FED79650016851F /* Sources */,",
+			"\t\t\t);",
+			"\t\t\tname = App;",
+			"\t\t};",
+			"\t\t604EC3031FED79650016851F /* AppTests */ = {",
+			"\t\t\tisa = PBXNativeTarget;",
+			"\t\t\tbuildPhases = (",
+			"\t\t\t\t604EC3001FED79650016851F /* Sources */,",
+			"\t\t\t);",
+			"\t\t\tname = AppTests;",
+			"\t\t};",
+			"/* End PBXNativeTarget section */",
+			"/* Begin PBXSourcesBuildPhase section */",
+			"\t\t504EC3001FED79650016851F /* Sources */ = {",
+			"\t\t\tisa = PBXSourcesBuildPhase;",
+			"\t\t\tbuildActionMask = 2147483647;",
+			"\t\t\tfiles = (",
+			"\t\t\t\t504EC3081FED79650016851F /* AppDelegate.swift in Sources */,",
+			"\t\t\t);",
+			"\t\t\trunOnlyForDeploymentPostprocessing = 0;",
+			"\t\t};",
+			"\t\t604EC3001FED79650016851F /* Sources */ = {",
+			"\t\t\tisa = PBXSourcesBuildPhase;",
+			"\t\t\tbuildActionMask = 2147483647;",
+			"\t\t\tfiles = (",
+			"\t\t\t\t604EC3081FED79650016851F /* AppTests.swift in Sources */,",
+			"\t\t\t);",
+			"\t\t\trunOnlyForDeploymentPostprocessing = 0;",
+			"\t\t};",
+			"/* End PBXSourcesBuildPhase section */",
+			"\t};",
+			"}",
+			"",
+		].join("\n");
+
+		const patchedA = patchIosXcodePbxproj(pbxCaseA);
+		expect(patchedA).not.toContain("A1A100050000000000000001");
+		expect(
+			patchedA.match(
+				/isa = PBXFileReference;[^\r\n]*NaiaExtBridgePluginTests\.swift/g,
+			)?.length,
+		).toBe(1);
+		expect(patchedA).toContain(
+			"A1A100050000000000000002 /* NaiaExtBridgePluginTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEADBEEF0000000000000001 /* NaiaExtBridgePluginTests.swift */; };",
+		);
+		expect(patchedA).toMatch(
+			/604EC3001FED79650016851F \/\* Sources \*\/ = \{[\s\S]*?files = \([\s\S]*?A1A100050000000000000002 \/\* NaiaExtBridgePluginTests\.swift in Sources \*\/,[\s\S]*?\);/,
+		);
+		const appSourcesA = patchedA.match(
+			/504EC3001FED79650016851F \/\* Sources \*\/ = \{[\s\S]*?\};/,
+		)?.[0];
+		expect(appSourcesA).toBeTruthy();
+		expect(appSourcesA).not.toContain("NaiaExtBridgePluginTests.swift");
+		expect(appSourcesA).not.toContain("A1A100050000000000000002");
+		assertZeroDanglingIds(patchedA);
+		expect(patchIosXcodePbxproj(patchedA)).toBe(patchedA);
+
+		// Case B: pre-existing custom PBXFileReference ID AND custom PBXBuildFile ID, missing from AppTests Sources phase
+		const pbxCaseB = pbxCaseA.replace(
+			"/* End PBXBuildFile section */",
+			"\t\tDEADBEEF0000000000000002 /* NaiaExtBridgePluginTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEADBEEF0000000000000001 /* NaiaExtBridgePluginTests.swift */; };\n/* End PBXBuildFile section */",
+		);
+
+		const patchedB = patchIosXcodePbxproj(pbxCaseB);
+		expect(patchedB).not.toContain("A1A100050000000000000001");
+		expect(patchedB).not.toContain("A1A100050000000000000002");
+		expect(
+			patchedB.match(
+				/isa = PBXFileReference;[^\r\n]*NaiaExtBridgePluginTests\.swift/g,
+			)?.length,
+		).toBe(1);
+		expect(
+			patchedB.match(
+				/isa = PBXBuildFile;[^\r\n]*NaiaExtBridgePluginTests\.swift/g,
+			)?.length,
+		).toBe(1);
+		expect(patchedB).toMatch(
+			/604EC3001FED79650016851F \/\* Sources \*\/ = \{[\s\S]*?files = \([\s\S]*?DEADBEEF0000000000000002 \/\* NaiaExtBridgePluginTests\.swift in Sources \*\/,[\s\S]*?\);/,
+		);
+		const appSourcesB = patchedB.match(
+			/504EC3001FED79650016851F \/\* Sources \*\/ = \{[\s\S]*?\};/,
+		)?.[0];
+		expect(appSourcesB).toBeTruthy();
+		expect(appSourcesB).not.toContain("NaiaExtBridgePluginTests.swift");
+		expect(appSourcesB).not.toContain("DEADBEEF0000000000000002");
+		assertZeroDanglingIds(patchedB);
+		expect(patchIosXcodePbxproj(patchedB)).toBe(patchedB);
+	});
 });

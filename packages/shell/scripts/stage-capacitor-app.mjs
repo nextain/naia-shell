@@ -715,30 +715,76 @@ function getPbxSection(content, sectionName) {
 	return content.slice(startIdx, endIdx);
 }
 
+function findExistingPbxFileRefId(fileRefSection, spec) {
+	if (!fileRefSection) return null;
+	const lineRe = /^[ \t]*([A-Fa-f0-9]{16,32})\b([^\r\n]*)$/gm;
+	const commentMarker = `/* ${spec.name} */`;
+	const escapedPath = escapeRegExp(spec.path);
+	const pathRe = new RegExp(
+		`\\bpath\\s*=\\s*(?:"${escapedPath}"|${escapedPath})\\s*;`,
+	);
+	let match = lineRe.exec(fileRefSection);
+	while (match !== null) {
+		const [, id, rest] = match;
+		if (
+			id === spec.fileRefId ||
+			rest.includes(commentMarker) ||
+			pathRe.test(rest)
+		) {
+			return id;
+		}
+		match = lineRe.exec(fileRefSection);
+	}
+	return null;
+}
+
+function findExistingPbxBuildFileId(buildSection, spec, effectiveFileRefId) {
+	if (!buildSection) return null;
+	const lineRe = /^[ \t]*([A-Fa-f0-9]{16,32})\b([^\r\n]*)$/gm;
+	const commentMarker = `/* ${spec.name} in Sources */`;
+	const escapedFileRefId = escapeRegExp(effectiveFileRefId);
+	const fileRefRe = new RegExp(`\\bfileRef\\s*=\\s*${escapedFileRefId}\\b`);
+	let match = lineRe.exec(buildSection);
+	while (match !== null) {
+		const [, id, rest] = match;
+		if (
+			id === spec.buildFileId ||
+			fileRefRe.test(rest) ||
+			rest.includes(commentMarker)
+		) {
+			return id;
+		}
+		match = lineRe.exec(buildSection);
+	}
+	return null;
+}
+
 function ensurePbxprojPluginEntries(content, spec) {
 	let out = content;
 
-	const buildSection = getPbxSection(out, "PBXBuildFile") ?? "";
-	const buildFileLine = `\t\t${spec.buildFileId} /* ${spec.name} in Sources */ = {isa = PBXBuildFile; fileRef = ${spec.fileRefId} /* ${spec.name} */; };\n`;
-	if (
-		!buildSection.includes(spec.buildFileId) &&
-		!buildSection.includes(`${spec.name} in Sources`)
-	) {
-		out = out.replace(
-			/(\/\* End PBXBuildFile section \*\/)/,
-			`${buildFileLine}$1`,
-		);
-	}
-
 	const fileRefSection = getPbxSection(out, "PBXFileReference") ?? "";
-	const fileRefLine = `\t\t${spec.fileRefId} /* ${spec.name} */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ${spec.path}; sourceTree = "<group>"; };\n`;
-	if (
-		!fileRefSection.includes(spec.fileRefId) &&
-		!fileRefSection.includes(spec.path)
-	) {
+	const existingFileRefId = findExistingPbxFileRefId(fileRefSection, spec);
+	const effectiveFileRefId = existingFileRefId ?? spec.fileRefId;
+	if (existingFileRefId === null) {
+		const fileRefLine = `\t\t${effectiveFileRefId} /* ${spec.name} */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ${spec.path}; sourceTree = "<group>"; };\n`;
 		out = out.replace(
 			/(\/\* End PBXFileReference section \*\/)/,
 			`${fileRefLine}$1`,
+		);
+	}
+
+	const buildSection = getPbxSection(out, "PBXBuildFile") ?? "";
+	const existingBuildFileId = findExistingPbxBuildFileId(
+		buildSection,
+		spec,
+		effectiveFileRefId,
+	);
+	const effectiveBuildFileId = existingBuildFileId ?? spec.buildFileId;
+	if (existingBuildFileId === null) {
+		const buildFileLine = `\t\t${effectiveBuildFileId} /* ${spec.name} in Sources */ = {isa = PBXBuildFile; fileRef = ${effectiveFileRefId} /* ${spec.name} */; };\n`;
+		out = out.replace(
+			/(\/\* End PBXBuildFile section \*\/)/,
+			`${buildFileLine}$1`,
 		);
 	}
 
@@ -747,13 +793,13 @@ function ensurePbxprojPluginEntries(content, spec) {
 		/(\/\* App \*\/\s*=\s*\{\s*isa = PBXGroup;\s*children = \()([\s\S]*?)(\n[ \t]*\);)/,
 		(match, prefix, childrenBody, suffix) => {
 			if (
-				childrenBody.includes(spec.fileRefId) ||
+				childrenBody.includes(effectiveFileRefId) ||
 				childrenBody.includes(spec.name)
 			) {
 				return match;
 			}
 			const trailingNewline = childrenBody.endsWith("\n") ? "" : "\n";
-			return `${prefix}${childrenBody}${trailingNewline}\t\t\t\t${spec.fileRefId} /* ${spec.name} */,${suffix}`;
+			return `${prefix}${childrenBody}${trailingNewline}\t\t\t\t${effectiveFileRefId} /* ${spec.name} */,${suffix}`;
 		},
 	);
 
@@ -762,13 +808,13 @@ function ensurePbxprojPluginEntries(content, spec) {
 		/(isa = PBXSourcesBuildPhase;[\s\S]*?files = \()([\s\S]*?)(\n[ \t]*\);)/,
 		(match, prefix, filesBody, suffix) => {
 			if (
-				filesBody.includes(spec.buildFileId) ||
+				filesBody.includes(effectiveBuildFileId) ||
 				filesBody.includes(`${spec.name} in Sources`)
 			) {
 				return match;
 			}
 			const trailingNewline = filesBody.endsWith("\n") ? "" : "\n";
-			return `${prefix}${filesBody}${trailingNewline}\t\t\t\t${spec.buildFileId} /* ${spec.name} in Sources */,${suffix}`;
+			return `${prefix}${filesBody}${trailingNewline}\t\t\t\t${effectiveBuildFileId} /* ${spec.name} in Sources */,${suffix}`;
 		},
 	);
 
@@ -807,11 +853,10 @@ function ensurePbxprojAppTestsEntries(content, spec) {
 	let out = content;
 
 	const fileRefSection = getPbxSection(out, "PBXFileReference") ?? "";
-	const fileRefLine = `\t\t${spec.fileRefId} /* ${spec.name} */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ${spec.path}; sourceTree = "<group>"; };\n`;
-	if (
-		!fileRefSection.includes(spec.fileRefId) &&
-		!fileRefSection.includes(spec.name)
-	) {
+	const existingFileRefId = findExistingPbxFileRefId(fileRefSection, spec);
+	const effectiveFileRefId = existingFileRefId ?? spec.fileRefId;
+	if (existingFileRefId === null) {
+		const fileRefLine = `\t\t${effectiveFileRefId} /* ${spec.name} */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ${spec.path}; sourceTree = "<group>"; };\n`;
 		out = out.replace(
 			/(\/\* End PBXFileReference section \*\/)/,
 			`${fileRefLine}$1`,
@@ -823,24 +868,27 @@ function ensurePbxprojAppTestsEntries(content, spec) {
 			/(\/\* AppTests \*\/\s*=\s*\{\s*isa = PBXGroup;\s*children = \()([\s\S]*?)(\n[ \t]*\);)/,
 			(match, prefix, childrenBody, suffix) => {
 				if (
-					childrenBody.includes(spec.fileRefId) ||
+					childrenBody.includes(effectiveFileRefId) ||
 					childrenBody.includes(spec.name)
 				) {
 					return match;
 				}
 				const trailingNewline = childrenBody.endsWith("\n") ? "" : "\n";
-				return `${prefix}${childrenBody}${trailingNewline}\t\t\t\t${spec.fileRefId} /* ${spec.name} */,${suffix}`;
+				return `${prefix}${childrenBody}${trailingNewline}\t\t\t\t${effectiveFileRefId} /* ${spec.name} */,${suffix}`;
 			},
 		);
 	}
 
 	if (sourcesPhaseId) {
 		const buildSection = getPbxSection(out, "PBXBuildFile") ?? "";
-		const buildFileLine = `\t\t${spec.buildFileId} /* ${spec.name} in Sources */ = {isa = PBXBuildFile; fileRef = ${spec.fileRefId} /* ${spec.name} */; };\n`;
-		if (
-			!buildSection.includes(spec.buildFileId) &&
-			!buildSection.includes(`${spec.name} in Sources`)
-		) {
+		const existingBuildFileId = findExistingPbxBuildFileId(
+			buildSection,
+			spec,
+			effectiveFileRefId,
+		);
+		const effectiveBuildFileId = existingBuildFileId ?? spec.buildFileId;
+		if (existingBuildFileId === null) {
+			const buildFileLine = `\t\t${effectiveBuildFileId} /* ${spec.name} in Sources */ = {isa = PBXBuildFile; fileRef = ${effectiveFileRefId} /* ${spec.name} */; };\n`;
 			out = out.replace(
 				/(\/\* End PBXBuildFile section \*\/)/,
 				`${buildFileLine}$1`,
@@ -852,13 +900,13 @@ function ensurePbxprojAppTestsEntries(content, spec) {
 		);
 		out = out.replace(phaseRe, (match, prefix, filesBody, suffix) => {
 			if (
-				filesBody.includes(spec.buildFileId) ||
+				filesBody.includes(effectiveBuildFileId) ||
 				filesBody.includes(`${spec.name} in Sources`)
 			) {
 				return match;
 			}
 			const trailingNewline = filesBody.endsWith("\n") ? "" : "\n";
-			return `${prefix}${filesBody}${trailingNewline}\t\t\t\t${spec.buildFileId} /* ${spec.name} in Sources */,${suffix}`;
+			return `${prefix}${filesBody}${trailingNewline}\t\t\t\t${effectiveBuildFileId} /* ${spec.name} in Sources */,${suffix}`;
 		});
 	}
 
