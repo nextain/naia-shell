@@ -1650,6 +1650,7 @@ pub fn app_remove_installed(app: tauri::AppHandle, app_id: String) -> Result<(),
     let _global_lock = lock_store_global(&root)?;
     let _lock = lock_store_app(&root, &app_id)?;
     remove_installed_from_selected(&adk, &app_id)?;
+    let _ = crate::ext_bridge::purge_app_across_all_accounts(&app, &app_id);
     use tauri::Emitter;
     let _ = app.emit("installed-apps-changed", ());
     Ok(())

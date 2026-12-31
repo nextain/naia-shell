@@ -8,17 +8,20 @@ import {
 	type ExtBridgePlatformAdapter,
 	type ExtBridgeSaveCopyCommitResult,
 	type ExtBridgeTwoPhasePrepareResult,
+	type TauriInvokeFn,
 	type TempRecoveryMetadata,
 	base64ToUint8Array,
 	computeAccountScopeHash,
 	createDefaultExtBridgePlatformAdapter,
 	createInMemoryExtBridgeDraftStore,
+	createTauriPlatformAdapter,
 	createWebIndexedDbDraftStore,
 	purgeExtBridgeDraftsForApp,
 	setExtBridgeDraftStoreForTests,
 	sha256HexUtf8,
 	uint8ArrayToBase64,
 } from "../../lib/ext-bridge-adapter";
+import { setWebAssetsModeForTests } from "../../lib/web-runtime/web-assets";
 import {
 	WEB_REMOTE_KEY_STORAGE_KEY,
 	WEB_REMOTE_USER_ID_STORAGE_KEY,
@@ -181,6 +184,10 @@ describe("naia-ext-bridge:v1 (v1.2) host security & contract suite", () => {
 		globalThis,
 		"IDBKeyRange",
 	);
+	const originalTauriInternalsDescriptor = Object.getOwnPropertyDescriptor(
+		window,
+		"__TAURI_INTERNALS__",
+	);
 
 	beforeEach(() => {
 		localStorage.clear();
@@ -217,6 +224,17 @@ describe("naia-ext-bridge:v1 (v1.2) host security & contract suite", () => {
 		} else {
 			delete (globalThis as unknown as Record<string, unknown>).IDBKeyRange;
 		}
+		if (originalTauriInternalsDescriptor) {
+			Object.defineProperty(
+				window,
+				"__TAURI_INTERNALS__",
+				originalTauriInternalsDescriptor,
+			);
+		} else {
+			delete (window as unknown as Record<string, unknown>)
+				.__TAURI_INTERNALS__;
+		}
+		setWebAssetsModeForTests(null);
 	});
 
 	// -------------------------------------------------------------------------
@@ -2894,5 +2912,475 @@ describe("naia-ext-bridge:v1 (v1.2) host security & contract suite", () => {
 		expect(spyPurgeAccount).toHaveBeenCalledTimes(1);
 		expect(nativeDraftPutSpy).toHaveBeenCalledTimes(0);
 		expect(nativeDraftGetSpy).toHaveBeenCalledTimes(0);
+	});
+
+	// -------------------------------------------------------------------------
+	// Case 19: Desktop Tauri adapter openFile (success, CANCELLED, malformed base64)
+	// -------------------------------------------------------------------------
+	it("19. createTauriPlatformAdapter handles openFile base64 round-trip, CANCELLED, and malformed base64 -> IO_ERROR", async () => {
+		const docBytes = makeZipBytes("tauri-open-file-content");
+		let mode: "ok" | "cancel" | "bad-b64" = "ok";
+
+		const invokeSpy = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+			expect(cmd).toBe("ext_bridge_open_file");
+			expect(args).toEqual({ accept: [".docx", ".hwpx"] });
+			if (mode === "ok") {
+				return {
+					ok: true,
+					fileName: "contract.docx",
+					bytesBase64: uint8ArrayToBase64(docBytes),
+					source: "host-file",
+					sourcePath: "docs/contract.docx",
+				};
+			}
+			if (mode === "cancel") {
+				return {
+					ok: false,
+					errorCode: "CANCELLED",
+					error: "User cancelled file picker",
+				};
+			}
+			return {
+				ok: true,
+				fileName: "broken.docx",
+				bytesBase64: "!!!not-valid-base64!!!",
+				source: "local-file",
+				sourcePath: null,
+			};
+		});
+
+		const adapter = createTauriPlatformAdapter(invokeSpy as TauriInvokeFn);
+		const harness = createMockFrame();
+		disposers.push(
+			installExtBridgeHost(harness.frame, FRAME_SRC, APP_ID, ["files.pick"], {
+				adapter,
+				accountId: "desktop-user",
+				getAccountId: () => "desktop-user",
+			}),
+		);
+
+		// 1. Success round-trip
+		mode = "ok";
+		harness.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "tauri-open-ok",
+			action: "openFile",
+			payload: { accept: [".docx", ".hwpx"] },
+		});
+		const okReply = await harness.waitForMessage(
+			(m) => m.requestId === "tauri-open-ok",
+		);
+		expect(okReply).toMatchObject({
+			ok: true,
+			action: "openFile",
+			fileName: "contract.docx",
+			source: "host-file",
+			sourcePath: "docs/contract.docx",
+		});
+		expect(Array.from(okReply.bytes as Uint8Array)).toEqual(
+			Array.from(docBytes),
+		);
+
+		// 2. CANCELLED
+		mode = "cancel";
+		harness.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "tauri-open-cancel",
+			action: "openFile",
+			payload: { accept: [".docx", ".hwpx"] },
+		});
+		expect(
+			await harness.waitForMessage((m) => m.requestId === "tauri-open-cancel"),
+		).toMatchObject({
+			ok: false,
+			action: "openFile",
+			errorCode: "CANCELLED",
+		});
+
+		// 3. Malformed base64 -> IO_ERROR
+		mode = "bad-b64";
+		harness.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "tauri-open-bad-b64",
+			action: "openFile",
+			payload: { accept: [".docx", ".hwpx"] },
+		});
+		expect(
+			await harness.waitForMessage((m) => m.requestId === "tauri-open-bad-b64"),
+		).toMatchObject({
+			ok: false,
+			action: "openFile",
+			errorCode: "IO_ERROR",
+		});
+	});
+
+	// -------------------------------------------------------------------------
+	// Case 20: Desktop Tauri adapter two_phase saveCopy (commit & abort paths)
+	// -------------------------------------------------------------------------
+	it("20. createTauriPlatformAdapter runs full two_phase saveCopy commit lifecycle and abort path with 0 commit calls", async () => {
+		const saveBytes = makeZipBytes("tauri-two-phase-save");
+		const committedSessions: string[] = [];
+		const abortedSessions: string[] = [];
+		let seq = 0;
+
+		const invokeSpy = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+			if (cmd === "ext_bridge_prepare_save_copy") {
+				seq += 1;
+				expect(base64ToUint8Array(String(args?.bytesBase64))).toEqual(saveBytes);
+				return { ok: true, sessionId: `tauri-sess-${seq}` };
+			}
+			if (cmd === "ext_bridge_commit_save_copy") {
+				const sid = String(args?.sessionId);
+				committedSessions.push(sid);
+				return {
+					ok: true,
+					confirmed: true,
+					savedPath: `/Users/demo/${sid}.docx`,
+					docRevision: 15,
+				};
+			}
+			if (cmd === "ext_bridge_abort_save_copy") {
+				abortedSessions.push(String(args?.sessionId));
+				return { ok: true, aborted: true };
+			}
+			throw new Error(`Unexpected command: ${cmd}`);
+		});
+
+		const adapter = createTauriPlatformAdapter(invokeSpy as TauriInvokeFn);
+		expect(adapter.saveCommitMode).toBe("two_phase");
+		expect(
+			await adapter.shareFile({
+				fileName: "a.docx",
+				mimeType:
+					"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+				bytes: saveBytes,
+			}),
+		).toMatchObject({ ok: false, errorCode: "UNSUPPORTED_HOST" });
+
+		const harness = createMockFrame();
+		disposers.push(
+			installExtBridgeHost(harness.frame, FRAME_SRC, APP_ID, ["downloads"], {
+				adapter,
+				accountId: "desktop-user",
+				getAccountId: () => "desktop-user",
+			}),
+		);
+
+		// (a) Full commit lifecycle
+		harness.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "tauri-save-commit",
+			action: "saveCopy",
+			payload: {
+				fileName: "final.docx",
+				mimeType:
+					"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+				bytes: saveBytes,
+				docRevision: 15,
+				supportsCommitHandshake: true,
+			},
+		});
+
+		const openedEvt = await harness.waitForMessage(
+			(m) => m.requestId === "tauri-save-commit" && m.event === "dialogOpened",
+		);
+		expect(openedEvt.payload).toEqual({ commitMode: "two_phase" });
+
+		await harness.waitForMessage(
+			(m) => m.requestId === "tauri-save-commit" && m.event === "readyToCommit",
+		);
+		expect(committedSessions).toEqual([]);
+
+		harness.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "tauri-save-commit-ack",
+			action: "commitSave",
+			payload: { targetRequestId: "tauri-save-commit" },
+		});
+
+		const commitReply = await harness.waitForMessage(
+			(m) => m.requestId === "tauri-save-commit" && m.ok === true,
+		);
+		expect(commitReply).toMatchObject({
+			ok: true,
+			action: "saveCopy",
+			confirmed: true,
+			savedPath: "/Users/demo/tauri-sess-1.docx",
+			docRevision: 15,
+		});
+		expect(committedSessions).toEqual(["tauri-sess-1"]);
+		expect(abortedSessions).toEqual([]);
+
+		// (b) Guest cancel -> ext_bridge_abort_save_copy with 0 additional commit calls
+		harness.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "tauri-save-abort",
+			action: "saveCopy",
+			payload: {
+				fileName: "aborted.docx",
+				mimeType:
+					"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+				bytes: saveBytes,
+				docRevision: 16,
+				supportsCommitHandshake: true,
+			},
+		});
+
+		await harness.waitForMessage(
+			(m) => m.requestId === "tauri-save-abort" && m.event === "readyToCommit",
+		);
+
+		harness.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "tauri-save-abort-cmd",
+			action: "cancel",
+			payload: { targetRequestId: "tauri-save-abort" },
+		});
+
+		const abortReply = await harness.waitForMessage(
+			(m) => m.requestId === "tauri-save-abort" && m.ok === false,
+		);
+		expect(abortReply).toMatchObject({
+			ok: false,
+			action: "saveCopy",
+			errorCode: "CANCELLED",
+		});
+		expect(committedSessions).toEqual(["tauri-sess-1"]);
+		expect(abortedSessions).toEqual(["tauri-sess-2"]);
+	});
+
+	// -------------------------------------------------------------------------
+	// Case 21: Desktop Tauri adapter all 7 draftSync commands + QUOTA_EXCEEDED
+	// -------------------------------------------------------------------------
+	it("21. createTauriPlatformAdapter routes all 7 draftSync/purge commands and propagates QUOTA_EXCEEDED cleanly", async () => {
+		const nowMs = Date.now();
+		const backing = createInMemoryExtBridgeDraftStore({
+			quotaBytes: 40,
+			maxSnapshots: 5,
+			ttlDays: 7,
+			now: () => nowMs,
+		});
+		const calledCmds: string[] = [];
+
+		const invokeSpy = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+			calledCmds.push(cmd);
+			const scope = String(args?.accountScopeHash ?? "");
+			const appId = String(args?.appId ?? "");
+			try {
+				switch (cmd) {
+					case "ext_bridge_draft_probe":
+						return { ok: true, ...(await backing.probe(scope, appId)) };
+					case "ext_bridge_draft_put": {
+						const res = await backing.put(
+							scope,
+							appId,
+							args?.record as TempRecoveryMetadata,
+							base64ToUint8Array(String(args?.bytesBase64 ?? "")),
+						);
+						return { ok: true, ...res };
+					}
+					case "ext_bridge_draft_get": {
+						const res = await backing.get(
+							scope,
+							appId,
+							String(args?.docKey ?? ""),
+						);
+						return {
+							ok: true,
+							record: res.record,
+							...(res.bytes
+								? { bytesBase64: uint8ArrayToBase64(res.bytes) }
+								: {}),
+						};
+					}
+					case "ext_bridge_draft_list":
+						return {
+							ok: true,
+							...(await backing.list(
+								scope,
+								appId,
+								args?.keyPrefix as string | undefined,
+							)),
+						};
+					case "ext_bridge_draft_discard":
+						return {
+							ok: true,
+							...(await backing.discard(
+								scope,
+								appId,
+								String(args?.docKey ?? ""),
+							)),
+						};
+					case "ext_bridge_draft_purge_app":
+						return {
+							ok: true,
+							removed: await backing.purgeApp(scope, appId),
+						};
+					case "ext_bridge_draft_purge_account":
+						return {
+							ok: true,
+							removed: await backing.purgeAccount(scope),
+						};
+					default:
+						throw new Error(`Unexpected command: ${cmd}`);
+				}
+			} catch (err) {
+				const code = (err as { code?: string })?.code ?? "IO_ERROR";
+				return {
+					ok: false,
+					errorCode: code,
+					error: err instanceof Error ? err.message : String(err),
+				};
+			}
+		});
+
+		const adapter = createTauriPlatformAdapter(invokeSpy as TauriInvokeFn);
+		const harness = createMockFrame();
+		disposers.push(
+			installExtBridgeHost(harness.frame, FRAME_SRC, APP_ID, ["storage"], {
+				adapter,
+				accountId: "desktop-draft-user",
+				getAccountId: () => "desktop-draft-user",
+			}),
+		);
+
+		const k1 = "new:21000001-0000-0000-0000-000000000001";
+		const k2 = "new:21000002-0000-0000-0000-000000000002";
+		const smallBytes = new Uint8Array(20).fill(7);
+		const overflowBytes = new Uint8Array(30).fill(8);
+
+		// 1. probe
+		harness.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "td-probe",
+			action: "draftSync",
+			payload: { op: "probe" },
+		});
+		expect(
+			await harness.waitForMessage((m) => m.requestId === "td-probe"),
+		).toMatchObject({ ok: true, available: true, maxSnapshots: 5, ttlDays: 7 });
+
+		// 2. put (20 bytes -> ok)
+		harness.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "td-put-1",
+			action: "draftSync",
+			payload: {
+				op: "put",
+				record: makeDraftRecord(k1, { savedAtMs: nowMs }),
+				bytes: smallBytes,
+				docRevision: 1,
+			},
+		});
+		expect(
+			await harness.waitForMessage((m) => m.requestId === "td-put-1"),
+		).toMatchObject({ ok: true, savedAtMs: nowMs });
+
+		// 3. put overflow (20 + 30 > 40 -> QUOTA_EXCEEDED)
+		harness.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "td-put-quota",
+			action: "draftSync",
+			payload: {
+				op: "put",
+				record: makeDraftRecord(k2, { savedAtMs: nowMs + 1 }),
+				bytes: overflowBytes,
+				docRevision: 1,
+			},
+		});
+		expect(
+			await harness.waitForMessage((m) => m.requestId === "td-put-quota"),
+		).toMatchObject({
+			ok: false,
+			action: "draftSync",
+			errorCode: "QUOTA_EXCEEDED",
+		});
+
+		// 4. get
+		harness.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "td-get-1",
+			action: "draftSync",
+			payload: { op: "get", docKey: k1 },
+		});
+		const getReply = await harness.waitForMessage(
+			(m) => m.requestId === "td-get-1",
+		);
+		expect(getReply).toMatchObject({ ok: true });
+		expect(Array.from(getReply.bytes as Uint8Array)).toEqual(
+			Array.from(smallBytes),
+		);
+
+		// 5. list
+		harness.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "td-list-1",
+			action: "draftSync",
+			payload: { op: "list", keyPrefix: "new:" },
+		});
+		const listReply = await harness.waitForMessage(
+			(m) => m.requestId === "td-list-1",
+		);
+		expect(listReply).toMatchObject({ ok: true });
+		expect(
+			(listReply.records as TempRecoveryMetadata[]).map((r) => r.docKey),
+		).toEqual([k1]);
+
+		// 6. discard
+		harness.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "td-discard-1",
+			action: "draftSync",
+			payload: { op: "discard", docKey: k1 },
+		});
+		expect(
+			await harness.waitForMessage((m) => m.requestId === "td-discard-1"),
+		).toMatchObject({ ok: true, discarded: true });
+
+		// 7. purgeApp & purgeAccount
+		const scope = await computeAccountScopeHash("desktop-draft-user");
+		await adapter.draftStore.put(scope, APP_ID, makeDraftRecord(k1), smallBytes);
+		expect(await adapter.purgeApp(scope, APP_ID)).toBe(1);
+		await adapter.draftStore.put(scope, APP_ID, makeDraftRecord(k1), smallBytes);
+		expect(await adapter.purgeAccount(scope)).toBe(1);
+
+		expect(calledCmds).toEqual(
+			expect.arrayContaining([
+				"ext_bridge_draft_probe",
+				"ext_bridge_draft_put",
+				"ext_bridge_draft_get",
+				"ext_bridge_draft_list",
+				"ext_bridge_draft_discard",
+				"ext_bridge_draft_purge_app",
+				"ext_bridge_draft_purge_account",
+			]),
+		);
+	});
+
+	// -------------------------------------------------------------------------
+	// Case 22: createDefaultExtBridgePlatformAdapter() Tauri vs Web selection
+	// -------------------------------------------------------------------------
+	it("22. createDefaultExtBridgePlatformAdapter selects Tauri two_phase adapter when __TAURI_INTERNALS__ is present and !isWebMode(), and stays on web fallback when absent", () => {
+		// Absent -> web fallback ("unsupported")
+		delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+		setWebAssetsModeForTests(false);
+		const fallbackAdapter = createDefaultExtBridgePlatformAdapter();
+		expect(fallbackAdapter.saveCommitMode).toBe("unsupported");
+
+		// Present + !isWebMode() -> Tauri adapter ("two_phase")
+		Object.defineProperty(window, "__TAURI_INTERNALS__", {
+			value: {},
+			configurable: true,
+			writable: true,
+		});
+		setWebAssetsModeForTests(false);
+		const tauriAdapter = createDefaultExtBridgePlatformAdapter();
+		expect(tauriAdapter.saveCommitMode).toBe("two_phase");
+		expect(typeof tauriAdapter.prepareTwoPhaseSave).toBe("function");
+
+		// Present + isWebMode() === true -> stays on web fallback ("unsupported")
+		setWebAssetsModeForTests(true);
+		const webModeAdapter = createDefaultExtBridgePlatformAdapter();
+		expect(webModeAdapter.saveCommitMode).toBe("unsupported");
 	});
 });

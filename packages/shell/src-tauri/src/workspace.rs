@@ -132,7 +132,7 @@ fn get_workspace_root() -> String {
     }
 }
 
-fn canonical_workspace_root() -> Result<PathBuf, String> {
+pub(crate) fn canonical_workspace_root() -> Result<PathBuf, String> {
     dunce::canonicalize(get_workspace_root())
         .map_err(|e| format!("Workspace root inaccessible: {e}"))
 }

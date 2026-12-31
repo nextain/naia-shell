@@ -7,7 +7,7 @@
  */
 
 import { isCapacitorNativeRuntime } from "./mobile/capacitor-runtime";
-import { isWebMode } from "./web-runtime/web-assets";
+import { isTauriDesktopHost, isWebMode } from "./web-runtime/web-assets";
 import { getWebAuthenticatedUserId } from "./web-runtime/web-auth";
 
 export const EXT_BRIDGE_CHANNEL = "naia-ext-bridge:v1" as const;
@@ -1490,6 +1490,372 @@ function createCapacitorPlatformAdapter(
 	};
 }
 
+// ---------------------------------------------------------------------------
+// Desktop Tauri Native Platform Adapter (zero `@capacitor/*` / `node:*` imports)
+// ---------------------------------------------------------------------------
+
+export type TauriInvokeFn = <T>(
+	cmd: string,
+	args?: Record<string, unknown>,
+) => Promise<T>;
+
+interface TauriErrorEnvelope {
+	ok: false;
+	errorCode?: ExtBridgeErrorCode;
+	error?: string;
+}
+
+type TauriOpenFileEnvelope =
+	| {
+			ok: true;
+			fileName: string;
+			bytesBase64: string;
+			source?: "host-file" | "local-file";
+			sourcePath?: string | null;
+	  }
+	| TauriErrorEnvelope;
+
+type TauriPrepareSaveEnvelope =
+	| { ok: true; sessionId: string }
+	| TauriErrorEnvelope;
+
+type TauriCommitSaveEnvelope =
+	| {
+			ok: true;
+			confirmed?: boolean;
+			savedPath?: string;
+			docRevision?: number;
+	  }
+	| TauriErrorEnvelope;
+
+type TauriAbortSaveEnvelope =
+	| { ok: true; aborted?: boolean }
+	| TauriErrorEnvelope;
+
+type TauriDraftProbeEnvelope =
+	| ({ ok: true } & ExtBridgeDraftProbeResult)
+	| TauriErrorEnvelope;
+
+type TauriDraftGetEnvelope =
+	| {
+			ok: true;
+			record: TempRecoveryMetadata | null;
+			bytesBase64?: string;
+	  }
+	| TauriErrorEnvelope;
+
+type TauriDraftListEnvelope =
+	| ({ ok: true } & ExtBridgeDraftListResult)
+	| TauriErrorEnvelope;
+
+type TauriDraftPutEnvelope =
+	| ({ ok: true } & ExtBridgeDraftPutResult)
+	| TauriErrorEnvelope;
+
+type TauriDraftDiscardEnvelope =
+	| ({ ok: true } & ExtBridgeDraftDiscardResult)
+	| TauriErrorEnvelope;
+
+type TauriDraftPurgeEnvelope =
+	| { ok: true; removed?: number }
+	| TauriErrorEnvelope;
+
+async function defaultTauriInvoke<T>(
+	cmd: string,
+	args?: Record<string, unknown>,
+): Promise<T> {
+	const { invoke } = await import("@tauri-apps/api/core");
+	return invoke<T>(cmd, args);
+}
+
+function throwTauriDraftError(
+	res: TauriErrorEnvelope,
+	fallbackMessage: string,
+): never {
+	throw new ExtBridgeDraftStoreError(
+		res.errorCode ?? "IO_ERROR",
+		res.error ?? fallbackMessage,
+	);
+}
+
+export function createTauriPlatformAdapter(
+	invokeFn?: TauriInvokeFn,
+	draftStoreOverride?: ExtBridgeDraftStore,
+): ExtBridgePlatformAdapter {
+	const invoke: TauriInvokeFn = invokeFn ?? defaultTauriInvoke;
+
+	const draftStore: ExtBridgeDraftStore = draftStoreOverride ?? {
+		async probe(
+			accountScopeHash: string,
+			appId: string,
+		): Promise<ExtBridgeDraftProbeResult> {
+			const res = await invoke<TauriDraftProbeEnvelope>(
+				"ext_bridge_draft_probe",
+				{ accountScopeHash, appId },
+			);
+			if (!res.ok) {
+				throwTauriDraftError(res, "ext_bridge_draft_probe failed");
+			}
+			return {
+				available: res.available === true,
+				maxBytesPerSnapshot: res.maxBytesPerSnapshot,
+				maxSnapshots: res.maxSnapshots,
+				ttlDays: res.ttlDays,
+			};
+		},
+
+		async get(
+			accountScopeHash: string,
+			appId: string,
+			docKey: string,
+		): Promise<ExtBridgeDraftGetResult> {
+			const res = await invoke<TauriDraftGetEnvelope>("ext_bridge_draft_get", {
+				accountScopeHash,
+				appId,
+				docKey,
+			});
+			if (!res.ok) {
+				throwTauriDraftError(res, "ext_bridge_draft_get failed");
+			}
+			if (!res.record) {
+				return { record: null };
+			}
+			if (res.bytesBase64 === undefined) {
+				return { record: res.record };
+			}
+			try {
+				return {
+					record: res.record,
+					bytes: base64ToUint8Array(res.bytesBase64),
+				};
+			} catch (err) {
+				throw new ExtBridgeDraftStoreError(
+					"IO_ERROR",
+					`Invalid base64 payload from ext_bridge_draft_get: ${err instanceof Error ? err.message : String(err)}`,
+				);
+			}
+		},
+
+		async list(
+			accountScopeHash: string,
+			appId: string,
+			keyPrefix?: string,
+		): Promise<ExtBridgeDraftListResult> {
+			const res = await invoke<TauriDraftListEnvelope>(
+				"ext_bridge_draft_list",
+				{
+					accountScopeHash,
+					appId,
+					...(keyPrefix !== undefined ? { keyPrefix } : {}),
+				},
+			);
+			if (!res.ok) {
+				throwTauriDraftError(res, "ext_bridge_draft_list failed");
+			}
+			return { records: res.records ?? [] };
+		},
+
+		async put(
+			accountScopeHash: string,
+			appId: string,
+			record: TempRecoveryMetadata,
+			bytes: Uint8Array,
+		): Promise<ExtBridgeDraftPutResult> {
+			const res = await invoke<TauriDraftPutEnvelope>("ext_bridge_draft_put", {
+				accountScopeHash,
+				appId,
+				record,
+				bytesBase64: uint8ArrayToBase64(bytes),
+			});
+			if (!res.ok) {
+				throwTauriDraftError(res, "ext_bridge_draft_put failed");
+			}
+			return { savedAtMs: res.savedAtMs };
+		},
+
+		async discard(
+			accountScopeHash: string,
+			appId: string,
+			docKey: string,
+		): Promise<ExtBridgeDraftDiscardResult> {
+			const res = await invoke<TauriDraftDiscardEnvelope>(
+				"ext_bridge_draft_discard",
+				{ accountScopeHash, appId, docKey },
+			);
+			if (!res.ok) {
+				throwTauriDraftError(res, "ext_bridge_draft_discard failed");
+			}
+			return { discarded: res.discarded === true };
+		},
+
+		async purgeApp(
+			accountScopeHash: string,
+			appId: string,
+		): Promise<number> {
+			const res = await invoke<TauriDraftPurgeEnvelope>(
+				"ext_bridge_draft_purge_app",
+				{ accountScopeHash, appId },
+			);
+			if (!res.ok) {
+				throwTauriDraftError(res, "ext_bridge_draft_purge_app failed");
+			}
+			return res.removed ?? 0;
+		},
+
+		async purgeAccount(accountScopeHash: string): Promise<number> {
+			const res = await invoke<TauriDraftPurgeEnvelope>(
+				"ext_bridge_draft_purge_account",
+				{ accountScopeHash },
+			);
+			if (!res.ok) {
+				throwTauriDraftError(res, "ext_bridge_draft_purge_account failed");
+			}
+			return res.removed ?? 0;
+		},
+	};
+
+	return {
+		saveCommitMode: "two_phase",
+		draftStore,
+		async openFile(
+			req: ExtBridgeOpenFileRequest,
+		): Promise<ExtBridgeOpenFileAdapterResult> {
+			try {
+				const res = await invoke<TauriOpenFileEnvelope>(
+					"ext_bridge_open_file",
+					req.accept !== undefined ? { accept: [...req.accept] } : {},
+				);
+				if (!res.ok) {
+					return {
+						ok: false,
+						errorCode: res.errorCode ?? "IO_ERROR",
+						error: res.error ?? "Native openFile failed",
+					};
+				}
+				try {
+					const bytes = base64ToUint8Array(res.bytesBase64);
+					return {
+						ok: true,
+						fileName: res.fileName,
+						bytes,
+						...(res.source !== undefined ? { source: res.source } : {}),
+						sourcePath: res.sourcePath ?? null,
+					};
+				} catch (err) {
+					return {
+						ok: false,
+						errorCode: "IO_ERROR",
+						error: `Invalid base64 payload from ext_bridge_open_file: ${err instanceof Error ? err.message : String(err)}`,
+					};
+				}
+			} catch (err) {
+				return {
+					ok: false,
+					errorCode: "IO_ERROR",
+					error: err instanceof Error ? err.message : String(err),
+				};
+			}
+		},
+
+		async prepareTwoPhaseSave(
+			req: ExtBridgeSaveCopyRequest,
+		): Promise<ExtBridgeTwoPhasePrepareResult> {
+			try {
+				const res = await invoke<TauriPrepareSaveEnvelope>(
+					"ext_bridge_prepare_save_copy",
+					{
+						fileName: req.fileName,
+						mimeType: req.mimeType,
+						bytesBase64: uint8ArrayToBase64(req.bytes),
+						...(req.suggestedPath !== undefined
+							? { suggestedPath: req.suggestedPath }
+							: {}),
+						...(req.docRevision !== undefined
+							? { docRevision: req.docRevision }
+							: {}),
+					},
+				);
+				if (!res.ok) {
+					return {
+						ok: false,
+						errorCode: res.errorCode ?? "IO_ERROR",
+						error: res.error ?? "Native prepare_save_copy failed",
+					};
+				}
+				if (
+					typeof res.sessionId !== "string" ||
+					res.sessionId.trim().length === 0
+				) {
+					return {
+						ok: false,
+						errorCode: "IO_ERROR",
+						error: "Native prepare_save_copy returned empty sessionId",
+					};
+				}
+				const sessionId = res.sessionId;
+				return {
+					ok: true,
+					commitWrite: async (): Promise<ExtBridgeSaveCopyCommitResult> => {
+						try {
+							const commitRes = await invoke<TauriCommitSaveEnvelope>(
+								"ext_bridge_commit_save_copy",
+								{ sessionId },
+							);
+							if (!commitRes.ok) {
+								return {
+									ok: false,
+									errorCode: commitRes.errorCode ?? "IO_ERROR",
+									error: commitRes.error ?? "Native commit_save_copy failed",
+								};
+							}
+							return {
+								ok: true,
+								confirmed: commitRes.confirmed === true,
+								...(commitRes.savedPath !== undefined
+									? { savedPath: commitRes.savedPath }
+									: {}),
+								...(commitRes.docRevision !== undefined
+									? { docRevision: commitRes.docRevision }
+									: {}),
+							};
+						} catch (err) {
+							return {
+								ok: false,
+								errorCode: "IO_ERROR",
+								error: err instanceof Error ? err.message : String(err),
+							};
+						}
+					},
+					abort: async (): Promise<void> => {
+						await invoke<TauriAbortSaveEnvelope>("ext_bridge_abort_save_copy", {
+							sessionId,
+						}).catch(() => {});
+					},
+				};
+			} catch (err) {
+				return {
+					ok: false,
+					errorCode: "IO_ERROR",
+					error: err instanceof Error ? err.message : String(err),
+				};
+			}
+		},
+
+		async shareFile(): Promise<ExtBridgeShareFileAdapterResult> {
+			return {
+				ok: false,
+				errorCode: "UNSUPPORTED_HOST",
+				error: "shareFile is not supported on desktop host",
+			};
+		},
+
+		purgeApp: (accountScopeHash, appId) =>
+			draftStore.purgeApp(accountScopeHash, appId),
+		purgeAccount: (accountScopeHash) =>
+			draftStore.purgeAccount(accountScopeHash),
+	};
+}
+
 export function createDefaultExtBridgePlatformAdapter(
 	draftStoreOverride?: ExtBridgeDraftStore,
 ): ExtBridgePlatformAdapter {
@@ -1501,7 +1867,15 @@ export function createDefaultExtBridgePlatformAdapter(
 		return createCapacitorPlatformAdapter(capPlugin, store);
 	}
 
-	// 2. Web mode & Desktop fallback (until Rust native dialog commands are wired)
+	// 2. Desktop Tauri native runtime
+	if (isTauriDesktopHost()) {
+		return createTauriPlatformAdapter(
+			undefined,
+			draftStoreOverride ?? activeDraftStoreOverride ?? undefined,
+		);
+	}
+
+	// 3. Web fallback
 	const runtimeLabel = isWebMode() ? "web" : "desktop";
 	return {
 		saveCommitMode: "unsupported",

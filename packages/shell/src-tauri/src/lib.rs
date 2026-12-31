@@ -22,6 +22,7 @@ mod device_pairing;
 mod distribution;
 mod ego_host;
 mod ego_host_bridge;
+mod ext_bridge;
 mod herdr;
 mod memory;
 mod mas_adk_ipc;
@@ -15001,6 +15002,17 @@ pub fn run() {
             ego_host_bridge::ego_host_op_cancel, ego_host_bridge::ego_host_op_complete,
             ego_host_bridge::ego_host_reconcile_lease, ego_host_bridge::ego_host_ensure_dirs,
             ego_host_bridge::ego_host_write_env_files, ego_host_bridge::ego_host_wait_pid_exit,
+            ext_bridge::ext_bridge_open_file,
+            ext_bridge::ext_bridge_prepare_save_copy,
+            ext_bridge::ext_bridge_commit_save_copy,
+            ext_bridge::ext_bridge_abort_save_copy,
+            ext_bridge::ext_bridge_draft_probe,
+            ext_bridge::ext_bridge_draft_get,
+            ext_bridge::ext_bridge_draft_list,
+            ext_bridge::ext_bridge_draft_put,
+            ext_bridge::ext_bridge_draft_discard,
+            ext_bridge::ext_bridge_draft_purge_app,
+            ext_bridge::ext_bridge_draft_purge_account,
             list_skills,
             project_catalog::projects_scan_adk,
             frontend_log,
