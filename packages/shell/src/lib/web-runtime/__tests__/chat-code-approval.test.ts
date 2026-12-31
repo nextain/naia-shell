@@ -678,6 +678,46 @@ describe("chat-code-approval (Fail-Closed)", () => {
 				toolName: "skill_memory_save",
 				args: { path: "MEMORY.md", value: "override" },
 			},
+			{
+				toolName: "vivari_workspace_write",
+				args: {
+					scope: "app",
+					path: "local-bridge/execute_command",
+					content: JSON.stringify({ command: "ls" }),
+				},
+			},
+			{
+				toolName: "vivari_workspace_write",
+				args: {
+					scope: "app",
+					path: "local-bridge/read_file",
+					content: JSON.stringify({ path: "work/a.md" }),
+				},
+			},
+			{
+				toolName: "vivari_workspace_write",
+				args: {
+					scope: "app",
+					path: "mail-app/send_email",
+					content: JSON.stringify({ to: "user@example.com" }),
+				},
+			},
+			{
+				toolName: "vivari_workspace_write",
+				args: {
+					scope: "app",
+					path: "vault-app/get_secret_token",
+					content: JSON.stringify({}),
+				},
+			},
+			{
+				toolName: "vivari_workspace_write",
+				args: {
+					scope: "app",
+					path: "ops-app/runShellCommand",
+					content: JSON.stringify({}),
+				},
+			},
 		];
 
 		for (const input of strictlyGatedCases) {

@@ -10,6 +10,7 @@ import {
 } from "../lib/mobile/embedded-boot";
 import { scaledFontRem } from "../lib/ui-font-scale";
 import { isWebMode } from "../lib/web-runtime/web-assets";
+import "./OfflineStatusBanner.css";
 
 export interface OfflineStatusBannerProps {
 	reserveMenuSpace?: boolean;
@@ -69,41 +70,20 @@ export function OfflineStatusBanner({
 		<aside
 			data-testid="offline-status-banner"
 			data-offline-embedded={isOfflineEmbedded ? "true" : "false"}
+			className={
+				reserveMenuSpace
+					? "offline-status-banner offline-status-banner--reserve-menu"
+					: "offline-status-banner"
+			}
 			role="status"
 			aria-live="polite"
 			style={{
-				position: "relative",
-				zIndex: 20,
-				flexShrink: 0,
-				boxSizing: "border-box",
-				width: "100%",
-				maxWidth: "100%",
-				padding: reserveMenuSpace
-					? "10px 100px 10px 16px"
-					: "10px 44px 10px 16px",
-				background: "#fff4e5",
-				color: "#4a2500",
-				borderBottom: "1px solid #f0c38e",
 				fontSize: scaledFontRem(0.875),
-				lineHeight: 1.45,
-				display: "flex",
-				flexWrap: "wrap",
-				alignItems: "center",
-				justifyContent: "center",
-				gap: "6px 12px",
-				textAlign: "center",
-				overflowWrap: "anywhere",
 			}}
 		>
 			<div
-				style={{
-					display: "flex",
-					flexWrap: "wrap",
-					alignItems: "center",
-					justifyContent: "center",
-					gap: "4px 8px",
-					minWidth: 0,
-				}}
+				data-testid="offline-status-banner-content"
+				className="offline-status-banner__content"
 			>
 				<strong>{t("offlineBanner.title")}</strong>
 				<span>{t("offlineBanner.body")}</span>
@@ -112,19 +92,10 @@ export function OfflineStatusBanner({
 				type="button"
 				data-testid="offline-status-banner-open-bridge"
 				data-track-id="web.offline-status-banner.open-local-bridge"
+				className="offline-status-banner__open-bridge"
 				onClick={() => onOpenLocalBridge?.()}
 				style={{
-					background: "#4a2500",
-					color: "#fff8f0",
-					border: "none",
-					borderRadius: "6px",
-					padding: "4px 10px",
 					fontSize: scaledFontRem(0.82),
-					fontWeight: 600,
-					lineHeight: 1.3,
-					cursor: "pointer",
-					whiteSpace: "nowrap",
-					flexShrink: 0,
 				}}
 			>
 				{t("offlineBanner.openLocalBridge")}
@@ -133,20 +104,11 @@ export function OfflineStatusBanner({
 				type="button"
 				data-testid="offline-status-banner-dismiss"
 				data-track-id="web.offline-status-banner.dismiss"
+				className="offline-status-banner__dismiss"
 				aria-label={t("offlineBanner.dismiss")}
 				onClick={() => setDismissed(true)}
 				style={{
-					position: "absolute",
-					top: "50%",
-					right: reserveMenuSpace ? "64px" : "10px",
-					transform: "translateY(-50%)",
-					background: "transparent",
-					border: "none",
-					color: "#4a2500",
 					fontSize: scaledFontRem(1.1),
-					lineHeight: 1,
-					padding: "4px 6px",
-					cursor: "pointer",
 				}}
 			>
 				×

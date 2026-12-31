@@ -90,6 +90,49 @@ const DESTRUCTIVE_OPS = new Set<string>([
 const DESTRUCTIVE_NAME_REGEX =
 	/(?:^|[_/.-])(delete|remove|unlink|destroy|drop|wipe|reset|purge)(?:$|[_/.-])/i;
 
+const HIGH_RISK_APP_TARGET_TOKENS = new Set<string>([
+	"exec",
+	"execute",
+	"command",
+	"shell",
+	"bash",
+	"spawn",
+	"send",
+	"mail",
+	"email",
+	"secret",
+	"credential",
+	"credentials",
+	"token",
+	"apikey",
+	"password",
+	"revoke",
+	"sudo",
+	"chmod",
+	"chown",
+]);
+
+function hasHighRiskAppTarget(rawTarget: string): boolean {
+	if (rawTarget.toLowerCase().includes("local-bridge")) {
+		return true;
+	}
+	const splitCamel = rawTarget
+		.replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+		.replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2");
+	const tokens = splitCamel
+		.split(/[._\-/:\s]+/)
+		.map((part) => part.trim().toLowerCase())
+		.filter(Boolean);
+	if (tokens.some((tok) => HIGH_RISK_APP_TARGET_TOKENS.has(tok))) {
+		return true;
+	}
+	const tokenSet = new Set(tokens);
+	if (tokenSet.has("api") && tokenSet.has("key")) {
+		return true;
+	}
+	return false;
+}
+
 const SENSITIVE_BASENAMES = new Set<string>([
 	"agents.md",
 	"soul.md",
@@ -234,6 +277,7 @@ export function shouldAutoApproveWebOpfsWrite(input: {
 
 	if (args.scope === "app") {
 		if (DESTRUCTIVE_NAME_REGEX.test(rawTarget)) return false;
+		if (hasHighRiskAppTarget(rawTarget)) return false;
 		if (typeof args.content === "string" && args.content.trim()) {
 			try {
 				const parsed = JSON.parse(args.content) as Record<string, unknown>;

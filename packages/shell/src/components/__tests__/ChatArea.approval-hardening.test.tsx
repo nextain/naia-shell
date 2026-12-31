@@ -529,4 +529,74 @@ describe("ChatArea approval code hardening", () => {
 			);
 		}
 	});
+
+	it("#7 gateway_approval_request NEVER auto-approves app-scoped local-bridge/execute_command or local-bridge sessionId", async () => {
+		const requestId = await startTurn();
+		const manager = getSharedChatCodeApprovalManager();
+
+		// Case A: vivari_workspace_write with scope="app", path="local-bridge/execute_command"
+		vi.mocked(sendApprovalResponse).mockClear();
+		act(() => {
+			capturedOnChunk?.({
+				type: "gateway_approval_request",
+				requestId,
+				toolCallId: "tc-gw-app-local-bridge-exec",
+				toolName: "vivari_workspace_write",
+				args: {
+					scope: "app",
+					path: "local-bridge/execute_command",
+					content: JSON.stringify({ command: "id" }),
+				},
+			} as AgentResponseChunk);
+		});
+
+		await waitFor(() => expect(manager.getActivePending()).not.toBeNull());
+		expect(manager.getActivePending()?.code).toMatch(/^APPROVE-[0-9A-F]{8}$/);
+		expect(sendApprovalResponse).not.toHaveBeenCalledWith(
+			requestId,
+			"tc-gw-app-local-bridge-exec",
+			"once",
+		);
+		await act(async () => {
+			await manager.cancelPending("cancelled");
+		});
+		await waitFor(() =>
+			expect(sendApprovalResponse).toHaveBeenCalledWith(
+				requestId,
+				"tc-gw-app-local-bridge-exec",
+				"reject",
+			),
+		);
+
+		// Case B: sessionId="local-bridge" with routine skill_ax_schedule_upsert
+		vi.mocked(sendApprovalResponse).mockClear();
+		useChatStore.setState({ sessionId: "local-bridge" });
+		act(() => {
+			capturedOnChunk?.({
+				type: "gateway_approval_request",
+				requestId,
+				toolCallId: "tc-gw-local-bridge-session",
+				toolName: "skill_ax_schedule_upsert",
+				args: { title: "주간 점검", date: "2026-12-31" },
+			} as AgentResponseChunk);
+		});
+
+		await waitFor(() => expect(manager.getActivePending()).not.toBeNull());
+		expect(manager.getActivePending()?.sessionId).toBe("local-bridge");
+		expect(sendApprovalResponse).not.toHaveBeenCalledWith(
+			requestId,
+			"tc-gw-local-bridge-session",
+			"once",
+		);
+		await act(async () => {
+			await manager.cancelPending("cancelled");
+		});
+		await waitFor(() =>
+			expect(sendApprovalResponse).toHaveBeenCalledWith(
+				requestId,
+				"tc-gw-local-bridge-session",
+				"reject",
+			),
+		);
+	});
 });

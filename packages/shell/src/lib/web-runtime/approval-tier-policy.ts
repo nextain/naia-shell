@@ -1,5 +1,5 @@
 import {
-	LOCAL_BRIDGE_APPROVAL_SESSION_ID,
+	isSessionAutoApprovalForbidden,
 	shouldAutoApproveWebOpfsWrite,
 } from "./chat-code-approval";
 
@@ -232,7 +232,7 @@ export function classifyShellApprovalTier(
 	input: ClassifyShellApprovalTierInput,
 ): ShellApprovalTier {
 	// 1. explicit_code FIRST (highest risk / fail-closed)
-	if (input.sessionId === LOCAL_BRIDGE_APPROVAL_SESSION_ID) {
+	if (isSessionAutoApprovalForbidden(input.sessionId ?? "")) {
 		return "explicit_code";
 	}
 	const targets = collectCandidateTargets(input);
@@ -242,6 +242,20 @@ export function classifyShellApprovalTier(
 	const tokens = tokenizeApprovalToolName(input.toolName);
 	if (hasExplicitCodeTokens(tokens)) {
 		return "explicit_code";
+	}
+	if (
+		input.args?.scope === "app" ||
+		input.toolName === "vivari_workspace_write"
+	) {
+		if (
+			targets.some(
+				(t) =>
+					t.toLowerCase().includes("local-bridge") ||
+					hasExplicitCodeTokens(tokenizeApprovalToolName(t)),
+			)
+		) {
+			return "explicit_code";
+		}
 	}
 
 	// 2. auto SECOND (strict allowlist only)

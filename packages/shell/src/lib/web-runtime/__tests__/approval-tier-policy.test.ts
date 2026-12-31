@@ -163,6 +163,31 @@ describe("approval-tier-policy", () => {
 				args: { path: "SOUL.md", content: "secret" },
 			}),
 		).toBe("explicit_code");
+		expect(
+			classifyShellApprovalTier({
+				toolName: "vivari_workspace_write",
+				args: { scope: "app", path: "local-bridge/execute_command" },
+			}),
+		).toBe("explicit_code");
+		expect(
+			classifyShellApprovalTier({
+				toolName: "vivari_workspace_write",
+				args: { scope: "app", path: "local-bridge/status" },
+			}),
+		).toBe("explicit_code");
+		expect(
+			classifyShellApprovalTier({
+				toolName: "vivari_workspace_write",
+				args: { scope: "app", path: "mail-app/send_message" },
+			}),
+		).toBe("explicit_code");
+		expect(
+			classifyShellApprovalTier({
+				toolName: "skill_ax_schedule_upsert",
+				sessionId: LOCAL_BRIDGE_APPROVAL_SESSION_ID,
+				args: { title: "회의" },
+			}),
+		).toBe("explicit_code");
 	});
 
 	it("classifies non-destructive mutations and unknown tools as confirm (fail-closed)", () => {

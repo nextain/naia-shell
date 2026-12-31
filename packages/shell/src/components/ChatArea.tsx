@@ -49,8 +49,10 @@ import {
 	APPROVAL_CODE_REGEX,
 	LOCAL_BRIDGE_APPROVAL_SESSION_ID,
 	getSharedChatCodeApprovalManager,
+	isSessionAutoApprovalForbidden,
 	shouldAutoApproveWebOpfsWrite,
 } from "../lib/web-runtime/chat-code-approval";
+import { classifyShellApprovalTier } from "../lib/web-runtime/approval-tier-policy";
 import { getWebChatEngine } from "../lib/web-runtime/web-engine-select";
 import { shouldAutoApproveWebAxWrite } from "../apps/ax-dashboard/ax-store";
 import { ChatApprovalCard } from "./ChatApprovalCard";
@@ -5765,7 +5767,17 @@ export function ChatArea({
 			}
 			case "gateway_approval_request":
 				if (usesWebAgentCore()) {
+					const sessionId = store.sessionId ?? store.localSessionId;
+					const target =
+						typeof chunk.args?.path === "string" ? chunk.args.path : undefined;
 					if (
+						!isSessionAutoApprovalForbidden(sessionId) &&
+						classifyShellApprovalTier({
+							toolName: chunk.toolName,
+							target,
+							sessionId,
+							args: chunk.args,
+						}) === "auto" &&
 						shouldAutoApproveWebOpfsWrite({
 							toolName: chunk.toolName,
 							args: chunk.args,
@@ -5775,7 +5787,6 @@ export function ChatArea({
 						break;
 					}
 					setApprovalNotice(null);
-					const sessionId = store.sessionId ?? store.localSessionId;
 					void chatApprovalManager
 						.requestApproval({
 							sessionId,
