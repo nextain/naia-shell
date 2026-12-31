@@ -4,7 +4,10 @@ import {
 	getShellApprovalTierLabel,
 	redactApprovalCodeTokens,
 } from "../lib/web-runtime/approval-tier-policy";
-import type { PendingChatApproval } from "../lib/web-runtime/chat-code-approval";
+import {
+	type PendingChatApproval,
+	isSessionAutoApprovalForbidden,
+} from "../lib/web-runtime/chat-code-approval";
 
 interface Props {
 	pending: PendingChatApproval;
@@ -53,11 +56,20 @@ function describeApprovalAction(pending: PendingChatApproval): string {
 
 /**
  * System approval request card displayed directly in the chat timeline.
- * Fail-Closed: intentionally contains NO click-to-approve button. The user
- * must submit the one-time APPROVE-XXXXXXXX code via the chat input.
+ * - Fail-Closed #5: intentionally contains zero per-request click-to-approve
+ *   buttons (`Allow Once` / `Always Allow`); single-request approval requires
+ *   submitting the one-time `APPROVE-XXXXXXXX` code via the chat input.
+ * - Spec §2.4 defense-in-depth: `onAllowSession` ("이번 세션 모두 허용") is
+ *   strictly suppressed whenever `isSessionAutoApprovalForbidden(pending.sessionId)`
+ *   is true (`LOCAL_BRIDGE_APPROVAL_SESSION_ID`), even if a caller passes
+ *   `onAllowSession`, while non-local-bridge web OPFS sessions preserve
+ *   Spec §2.4 opt-in behavior when `onAllowSession` is provided.
  */
 export function ChatApprovalCard({ pending, onAllowSession }: Props) {
 	const [copied, setCopied] = useState(false);
+	const canAllowSession =
+		Boolean(onAllowSession) &&
+		!isSessionAutoApprovalForbidden(pending.sessionId);
 	const actionDescription = describeApprovalAction(pending);
 	const safeTarget = redactApprovalCodeTokens(pending.target);
 	const tier = classifyShellApprovalTier({
@@ -152,7 +164,7 @@ export function ChatApprovalCard({ pending, onAllowSession }: Props) {
 				>
 					{copied ? "복사됨" : "코드 복사"}
 				</button>
-				{onAllowSession && (
+				{canAllowSession && (
 					<button
 						type="button"
 						className="chat-approval-card__allow-session-btn"

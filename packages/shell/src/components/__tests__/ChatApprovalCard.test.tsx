@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
-import type { PendingChatApproval } from "../../lib/web-runtime/chat-code-approval";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	LOCAL_BRIDGE_APPROVAL_SESSION_ID,
+	type PendingChatApproval,
+} from "../../lib/web-runtime/chat-code-approval";
 import { ChatApprovalCard } from "../ChatApprovalCard";
 
 const samplePending: PendingChatApproval = {
@@ -140,6 +143,60 @@ describe("ChatApprovalCard request/turn identity (r4-fx1 §6)", () => {
 		for (const btn of buttons) {
 			const label = `${btn.textContent ?? ""} ${btn.getAttribute("aria-label") ?? ""}`;
 			expect(label).not.toMatch(/이번만 허용|항상 허용|Allow Once|Always Allow|승인하기/i);
+		}
+	});
+
+	it("suppresses session-allow button for local-bridge approvals even when onAllowSession is passed (Spec §2.4 defense-in-depth)", () => {
+		const onAllowSession = vi.fn();
+		const { container } = render(
+			<ChatApprovalCard
+				pending={{
+					...samplePending,
+					sessionId: LOCAL_BRIDGE_APPROVAL_SESSION_ID,
+					toolName: "execute_command",
+					target: "rm -rf /tmp/demo",
+					args: { command: "rm -rf /tmp/demo" },
+					code: "APPROVE-AABBCCDD",
+				}}
+				onAllowSession={onAllowSession}
+			/>,
+		);
+
+		expect(screen.queryByTestId("chat-approval-allow-session")).toBeNull();
+		const buttons = Array.from(container.querySelectorAll("button"));
+		for (const btn of buttons) {
+			const label = `${btn.textContent ?? ""} ${btn.getAttribute("aria-label") ?? ""}`;
+			expect(label).not.toMatch(
+				/이번만 허용|항상 허용|Allow Once|Always Allow|승인하기|이번 세션 모두 허용/i,
+			);
+		}
+		expect(onAllowSession).not.toHaveBeenCalled();
+	});
+
+	it("renders session-allow opt-in for standard web OPFS session when onAllowSession is passed while keeping zero per-request click-to-approve buttons", () => {
+		const onAllowSession = vi.fn();
+		const { container } = render(
+			<ChatApprovalCard
+				pending={{
+					...samplePending,
+					sessionId: "sess-1",
+				}}
+				onAllowSession={onAllowSession}
+			/>,
+		);
+
+		const allowSessionBtn = screen.getByTestId("chat-approval-allow-session");
+		expect(allowSessionBtn).toBeDefined();
+		fireEvent.click(allowSessionBtn);
+		expect(onAllowSession).toHaveBeenCalledTimes(1);
+
+		// Fail-Closed #5: zero per-request click-to-approve buttons
+		const buttons = Array.from(container.querySelectorAll("button"));
+		for (const btn of buttons) {
+			const label = `${btn.textContent ?? ""} ${btn.getAttribute("aria-label") ?? ""}`;
+			expect(label).not.toMatch(
+				/이번만 허용|항상 허용|Allow Once|Always Allow|승인하기/i,
+			);
 		}
 	});
 });
