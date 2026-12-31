@@ -12,7 +12,7 @@ All transport, auth, DLP, and telemetry hooks are injected via `ChatCoreProps` w
 
 - `src/types.ts` — v1.1 contract types (`ChatDlpMode`, `ChatTurnAttachment`, `ChatStreamTransport`, `ChatStreamEvent`, `ChatApprovalRequest`, `ChatCoreProps`, `ChatMessageItem`, `ChatToolCallState`, `ChatTurnState`).
 - `src/approval-policy.ts` — 3-tier approval classification (`auto` / `confirm` / `explicit_code`) and `buildApprovalCardViewModel()` (hides raw `APPROVE-...` codes on `confirm` tier).
-- `src/dlp-policy.ts` — Pure DLP guard evaluation across `none` / `mode-a` / `mode-b` / `mode-c` with non-bypassable `voiceEnabled` and clipboard/link gating.
+- `src/dlp-policy.ts` — Pure DLP guard evaluation across `none` / `mode-a` / `mode-b` / `mode-c` following the canonical `naia-team` polarity (`mode-a` strictest isolation: clipboard, external links, approval code copy, and voice blocked; `mode-b` guarded: clipboard, external links, and approval code copy blocked while voice follows host features; `mode-c`/`none` flexible unless explicit flags tighten).
 - `src/stream-state.ts` — Immutable streaming turn state machine and `runChatTurnWithTransport()` runner with clean `AbortSignal` / `cancelTurn` handling.
 
 ## Build & Test

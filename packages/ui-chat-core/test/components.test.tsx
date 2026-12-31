@@ -158,11 +158,31 @@ describe("ui-chat-core shared React UI components", () => {
 			);
 		});
 
-		// Under DLP clipboard block, copy button must be hidden
+		// Under mode-c without explicit clipboard block, copy button remains available
 		rerender(
 			<ChatApprovalCard
 				approval={explicitApproval}
-				dlpPolicy={{ mode: "mode-a", blockClipboardCopy: true }}
+				dlpPolicy={{ mode: "mode-c" }}
+				onResolveApproval={onResolve}
+			/>,
+		);
+		expect(screen.getByTestId("approval-copy-code")).toBeTruthy();
+
+		// Under mode-c with explicit blockClipboardCopy tightening, copy button must be hidden
+		rerender(
+			<ChatApprovalCard
+				approval={explicitApproval}
+				dlpPolicy={{ mode: "mode-c", blockClipboardCopy: true }}
+				onResolveApproval={onResolve}
+			/>,
+		);
+		expect(screen.queryByTestId("approval-copy-code")).toBeNull();
+
+		// Under mode-a (strictest isolation), copy button must be hidden even without explicit flag
+		rerender(
+			<ChatApprovalCard
+				approval={explicitApproval}
+				dlpPolicy={{ mode: "mode-a" }}
 				onResolveApproval={onResolve}
 			/>,
 		);
@@ -243,15 +263,44 @@ describe("ui-chat-core shared React UI components", () => {
 			"https://example.com/docs",
 		);
 
+		// Flexible mode-c without explicit blocks allows external links and clipboard copy
 		rerender(
 			<ChatTimeline
 				messages={messages}
 				features={{ approvalCardsEnabled: true, markdownLinksEnabled: true }}
-				dlpPolicy={{
-					mode: "mode-c",
-					blockClipboardCopy: true,
-					blockExternalLinks: true,
-				}}
+				dlpPolicy={{ mode: "mode-c" }}
+			/>,
+		);
+		expect(screen.getByTestId("chat-external-link").getAttribute("href")).toBe(
+			"https://example.com/docs",
+		);
+		const modeCTimeline = screen.getByTestId("chat-timeline");
+		const modeCCopyEvent = createEvent.copy(modeCTimeline);
+		fireEvent(modeCTimeline, modeCCopyEvent);
+		expect(modeCCopyEvent.defaultPrevented).toBe(false);
+
+		// mode-c with explicit blockClipboardCopy tightening blocks copy while keeping external link
+		rerender(
+			<ChatTimeline
+				messages={messages}
+				features={{ approvalCardsEnabled: true, markdownLinksEnabled: true }}
+				dlpPolicy={{ mode: "mode-c", blockClipboardCopy: true }}
+			/>,
+		);
+		expect(screen.getByTestId("chat-external-link").getAttribute("href")).toBe(
+			"https://example.com/docs",
+		);
+		const tightenedTimeline = screen.getByTestId("chat-timeline");
+		const tightenedCopyEvent = createEvent.copy(tightenedTimeline);
+		fireEvent(tightenedTimeline, tightenedCopyEvent);
+		expect(tightenedCopyEvent.defaultPrevented).toBe(true);
+
+		// Strictest mode-a strips external links and blocks clipboard copy even without explicit flags
+		rerender(
+			<ChatTimeline
+				messages={messages}
+				features={{ approvalCardsEnabled: true, markdownLinksEnabled: true }}
+				dlpPolicy={{ mode: "mode-a" }}
 			/>,
 		);
 		expect(screen.queryByTestId("chat-external-link")).toBeNull();
@@ -347,7 +396,7 @@ describe("ui-chat-core shared React UI components", () => {
 			expect(onResolve).toHaveBeenCalledWith("apr-1", "allow_once", undefined);
 		});
 
-		// 2. io.naia.team beta v1: voiceEnabled: false, mode-c DLP watermark, clipboard & link blocked
+		// 2. io.naia.team strict mode-a: watermark visible, voice absent even if features requests voice, clipboard & link blocked
 		rerender(
 			<ChatCore
 				appId="io.naia.team"
@@ -355,16 +404,14 @@ describe("ui-chat-core shared React UI components", () => {
 				locale="en-US"
 				transport={createMockTransport([])}
 				features={{
-					voiceEnabled: false,
+					voiceEnabled: true,
 					attachmentsEnabled: true,
 					approvalCardsEnabled: true,
 					markdownLinksEnabled: true,
 				}}
 				dlpPolicy={{
-					mode: "mode-c",
+					mode: "mode-a",
 					watermarkText: "CONFIDENTIAL-TEAM",
-					blockClipboardCopy: true,
-					blockExternalLinks: true,
 				}}
 			/>,
 		);
@@ -378,7 +425,7 @@ describe("ui-chat-core shared React UI components", () => {
 		).toBe("io.naia.team");
 		expect(
 			screen.getByTestId("chat-core").getAttribute("data-dlp-mode"),
-		).toBe("mode-c");
+		).toBe("mode-a");
 
 		// 3. land.naia.app standard consumer mode
 		rerender(
