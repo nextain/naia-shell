@@ -240,4 +240,24 @@ describe("ChatApprovalCard request/turn identity (r4-fx1 §6)", () => {
 		).toBe("explicit_code");
 		expect(screen.queryByTestId("chat-approval-allow-session")).toBeNull();
 	});
+
+	it('clamps rawTier "auto" to "confirm" so an active code-approval card never displays "자동 허용 (Auto)"', () => {
+		render(
+			<ChatApprovalCard
+				pending={{
+					...samplePending,
+					toolName: "read_file",
+					target: "work/readme.md",
+					args: { path: "work/readme.md" },
+					code: "APPROVE-55667788",
+				}}
+			/>,
+		);
+		const card = screen.getByTestId("chat-approval-card");
+		const tierBadge = screen.getByTestId("chat-approval-tier");
+		expect(card.getAttribute("data-approval-tier")).toBe("confirm");
+		expect(tierBadge.textContent).not.toContain("자동 허용");
+		expect(tierBadge.textContent).not.toContain("Auto");
+		expect(tierBadge.textContent).toContain("확인 필요 (Confirm)");
+	});
 });

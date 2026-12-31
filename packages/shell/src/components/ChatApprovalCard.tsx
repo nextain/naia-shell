@@ -72,13 +72,14 @@ export function ChatApprovalCard({ pending, onAllowSession }: Props) {
 		!isSessionAutoApprovalForbidden(pending.sessionId);
 	const actionDescription = describeApprovalAction(pending);
 	const safeTarget = redactApprovalCodeTokens(pending.target);
-	const tier = classifyShellApprovalTier({
+	const rawTier = classifyShellApprovalTier({
 		toolName: pending.toolName,
 		target: pending.target,
 		sessionId: pending.sessionId,
 		args: pending.args,
 		description: pending.summary,
 	});
+	const tier = rawTier === "auto" ? "confirm" : rawTier;
 	const tierLabel = getShellApprovalTierLabel(tier);
 
 	const handleCopyCode = () => {
