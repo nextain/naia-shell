@@ -130,6 +130,35 @@ describe("capacitor-native-bridge document-bridge", () => {
 			expect(listed[0]?.matchesOriginal).toBe(true);
 			expect(draftSyncList).toHaveBeenCalledWith({ keyPrefix: "new:" });
 		});
+
+		it("passes through docRevision returned by native draftSyncGet plugin", async () => {
+			const docKey = "local:baseNative:sess-native" as HostDocumentKey;
+			const nativePayload = {
+				docKey,
+				fileName: "native.hwpx",
+				mimeType: "application/hwp+zip",
+				bytesBase64: toBase64("native-draft"),
+				baseSha256: sha256("orig"),
+				updatedAtIso: "2026-12-31T02:00:00.000Z",
+				docRevision: 7,
+			};
+			const draftSyncGet = vi.fn(async () => nativePayload);
+			const bridge = createCapacitorDocumentHostBridge({
+				Capacitor: {
+					isNativePlatform: () => true,
+					Plugins: {
+						NaiaDocumentHost: {
+							draftSyncGet,
+						},
+					},
+				},
+			});
+
+			const result = await bridge.draftSync.get(docKey);
+			expect(draftSyncGet).toHaveBeenCalledWith({ docKey });
+			expect(result).toEqual(nativePayload);
+			expect(result?.docRevision).toBe(7);
+		});
 	});
 
 	describe("createInMemoryDocumentHostBridge (v1.1 invariants)", () => {
@@ -339,10 +368,49 @@ describe("capacitor-native-bridge document-bridge", () => {
 			expect(saveRes.confirmed).toBe(true);
 
 			// Because saved bytes ("older version") do not match stored draft ("newer draft"),
-			// the unsaved newer draft MUST remain intact.
+			// the unsaved newer draft MUST remain intact with its exact docRevision.
 			const remaining = await bridge.draftSync.get(docKey);
 			expect(remaining).not.toBeNull();
 			expect(remaining?.bytesBase64).toBe(newerDraftBase64);
+			expect(remaining?.docRevision).toBe(putRes.docRevision);
+		});
+
+		it("returns authoritative monotonic docRevision from draftSync.get() across put() updates", async () => {
+			const bridge = createInMemoryDocumentHostBridge();
+			const docKey = "local:baseRev:sess-rev" as HostDocumentKey;
+
+			const put1 = await bridge.draftSync.put({
+				docKey,
+				fileName: "spec.docx",
+				mimeType:
+					"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+				bytesBase64: toBase64("rev-1-content"),
+				baseSha256: sha256("orig"),
+				updatedAtIso: "2026-12-31T02:10:00.000Z",
+			});
+			expect(put1.ok).toBe(true);
+			expect(typeof put1.docRevision).toBe("number");
+
+			const got1 = await bridge.draftSync.get(docKey);
+			expect(got1).not.toBeNull();
+			expect(got1?.docRevision).toBe(put1.docRevision);
+
+			const put2 = await bridge.draftSync.put({
+				docKey,
+				fileName: "spec.docx",
+				mimeType:
+					"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+				bytesBase64: toBase64("rev-2-content"),
+				baseSha256: sha256("orig"),
+				updatedAtIso: "2026-12-31T02:11:00.000Z",
+			});
+			expect(put2.ok).toBe(true);
+			expect(typeof put2.docRevision).toBe("number");
+			expect(put2.docRevision!).toBeGreaterThan(put1.docRevision!);
+
+			const got2 = await bridge.draftSync.get(docKey);
+			expect(got2).not.toBeNull();
+			expect(got2?.docRevision).toBe(put2.docRevision);
 		});
 
 		it("rejects malformed base64 cleanly without relying on Node Buffer", async () => {

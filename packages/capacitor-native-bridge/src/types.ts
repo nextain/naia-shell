@@ -23,6 +23,7 @@ export interface HostBridgeFilePayload {
 	baseSha256: string;
 	rawPathSha256?: string;
 	updatedAtIso: string;
+	docRevision?: number;
 }
 
 export interface DraftSyncCandidate {
