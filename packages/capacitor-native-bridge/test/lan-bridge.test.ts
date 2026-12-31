@@ -358,13 +358,15 @@ describe("createPrivateLanFetch", () => {
 
 describe("createPrivateLanFetch real loopback HTTP behavior", () => {
 	let server: http.Server;
+	let port = 0;
 	let baseUrl = "";
 	const receivedEchoRequests: Array<{
 		method?: string;
 		headers: http.IncomingHttpHeaders;
 		body: string;
 	}> = [];
-	let redirectRequests = 0;
+	let redirectSourceHits = 0;
+	let redirectTargetHits = 0;
 
 	beforeAll(async () => {
 		server = http.createServer((req, res) => {
@@ -393,9 +395,17 @@ describe("createPrivateLanFetch real loopback HTTP behavior", () => {
 				return;
 			}
 			if (req.url === "/redirect") {
-				redirectRequests += 1;
-				res.writeHead(302, { location: "https://example.com/" });
+				redirectSourceHits += 1;
+				res.writeHead(302, {
+					location: `http://127.0.0.1:${port}/redirect-target`,
+				});
 				res.end();
+				return;
+			}
+			if (req.url === "/redirect-target") {
+				redirectTargetHits += 1;
+				res.writeHead(200, { "content-type": "application/json" });
+				res.end(JSON.stringify({ reached: true }));
 				return;
 			}
 			res.writeHead(404);
@@ -406,7 +416,8 @@ describe("createPrivateLanFetch real loopback HTTP behavior", () => {
 			server.once("error", reject);
 			server.listen(0, "127.0.0.1", () => {
 				const addr = server.address() as AddressInfo;
-				baseUrl = `http://127.0.0.1:${addr.port}`;
+				port = addr.port;
+				baseUrl = `http://127.0.0.1:${port}`;
 				resolve();
 			});
 		});
@@ -444,15 +455,17 @@ describe("createPrivateLanFetch real loopback HTTP behavior", () => {
 		expect(receivedEchoRequests[0]?.body).toBe('{"ping":1}');
 	});
 
-	it("rejects real HTTP 302 redirects fail-closed without following Location", async () => {
+	it("rejects real HTTP 302 redirects fail-closed without following a reachable Location", async () => {
 		const lanFetch = createPrivateLanFetch({ win: {} });
-		const beforeCount = redirectRequests;
+		redirectSourceHits = 0;
+		redirectTargetHits = 0;
 
 		await expect(
-			lanFetch(`${baseUrl}/redirect`, { redirect: "follow" }),
+			lanFetch(`http://127.0.0.1:${port}/redirect`, { redirect: "follow" }),
 		).rejects.toThrow();
 
-		expect(redirectRequests).toBe(beforeCount + 1);
+		expect(redirectSourceHits).toBe(1);
+		expect(redirectTargetHits).toBe(0);
 	});
 
 	it("blocks non-LAN targets before issuing any network request", async () => {
