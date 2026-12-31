@@ -701,5 +701,58 @@ describe("webrtc-voice-transport", () => {
 				expect(onDisconnect).toHaveBeenCalledTimes(1);
 			}
 		});
+
+		it("sets isConnected=false, releases native audio session cleanly, and fires onDisconnect once when iceConnectionState transitions to 'failed' post-connect", async () => {
+			const rig = createFakeRtcRig({ autoOpenOnRemoteDescription: true });
+			const acquireAudioSession = vi.fn().mockResolvedValue({
+				ok: true,
+				sessionToken: "rtc-ice-fail-tok",
+			});
+			const releaseAudioSession = vi.fn().mockResolvedValue(undefined);
+			const win: CapacitorAudioWindowLike = {
+				Capacitor: {
+					isNativePlatform: () => true,
+					Plugins: {
+						NaiaVoiceAudio: {
+							acquireAudioSession,
+							releaseAudioSession,
+						},
+					},
+				},
+			};
+			const fetchImpl = vi.fn().mockResolvedValue({
+				ok: true,
+				status: 200,
+				text: async () => "v=0\r\ns=answer\r\n",
+			});
+
+			const transport = createWebRtcVoiceTransport({
+				fetchImpl: fetchImpl as unknown as typeof fetch,
+				createPeerConnection: () => rig.fakePc,
+				getUserMedia: vi.fn().mockResolvedValue(rig.fakeStream),
+				win,
+			});
+			const onDisconnect = vi.fn();
+			transport.onDisconnect = onDisconnect;
+
+			await transport.connect({
+				signalingUrl: "https://api.naia.land/v1/realtime/webrtc",
+			});
+			expect(transport.isConnected).toBe(true);
+
+			rig.setIceConnectionState("failed");
+			// Subsequent manual disconnect must remain idempotent
+			transport.disconnect();
+
+			expect(transport.isConnected).toBe(false);
+			expect(rig.stopTrack).toHaveBeenCalledTimes(1);
+			expect(rig.dcClose).toHaveBeenCalledTimes(1);
+			expect(rig.pcClose).toHaveBeenCalledTimes(1);
+			expect(releaseAudioSession).toHaveBeenCalledTimes(1);
+			expect(releaseAudioSession).toHaveBeenCalledWith({
+				sessionToken: "rtc-ice-fail-tok",
+			});
+			expect(onDisconnect).toHaveBeenCalledTimes(1);
+		});
 	});
 });
