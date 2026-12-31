@@ -734,4 +734,134 @@ describe("ui-chat-core shared React UI components", () => {
 			"Turn 2 after mid-stream approval.",
 		);
 	});
+
+	it("ChatCore keeps approval card intact and allows retry when delayed onResolveApproval rejects after stream emits delta and finishes", async () => {
+		let releaseStreamContinue!: () => void;
+		const streamContinueGate = new Promise<void>((resolve) => {
+			releaseStreamContinue = resolve;
+		});
+		let markStreamDone!: () => void;
+		const streamDone = new Promise<void>((resolve) => {
+			markStreamDone = resolve;
+		});
+		let rejectFirstResolve!: (err: Error) => void;
+		const firstResolvePromise = new Promise<void>((_resolve, reject) => {
+			rejectFirstResolve = reject;
+		});
+
+		const onError = vi.fn();
+		let resolveAttempt = 0;
+		const onResolve = vi.fn(async () => {
+			resolveAttempt += 1;
+			if (resolveAttempt === 1) {
+				releaseStreamContinue();
+				return firstResolvePromise;
+			}
+		});
+
+		const transport: ChatStreamTransport = {
+			sendTurn: vi.fn(async function* () {
+				yield {
+					type: "approval_required" as const,
+					approval: {
+						requestId: "req-delay-1",
+						toolName: "word.apply_patch",
+						tier: "confirm" as const,
+						target: "delayed.docx",
+						summary: "Apply delayed patch",
+						expiresAt: Date.now() + 60_000,
+						code: "APPROVE-556677",
+					},
+				};
+				await streamContinueGate;
+				yield {
+					type: "text_delta" as const,
+					delta: "Follow-up delta while approval pending.",
+				};
+				yield { type: "finish" as const };
+				markStreamDone();
+			}),
+			cancelTurn: vi.fn(async () => {}),
+		};
+
+		const { container } = render(
+			<ChatCore
+				appId="land.naia.app"
+				sessionId="sess-delayed-reject"
+				locale="en-US"
+				transport={transport}
+				features={{
+					voiceEnabled: true,
+					attachmentsEnabled: false,
+					approvalCardsEnabled: true,
+					markdownLinksEnabled: true,
+				}}
+				onResolveApproval={onResolve}
+				onError={onError}
+			/>,
+		);
+
+		const input = screen.getByTestId("chat-composer-input") as HTMLTextAreaElement;
+		const sendBtn = screen.getByTestId("chat-composer-send") as HTMLButtonElement;
+
+		fireEvent.change(input, { target: { value: "Trigger delayed approval" } });
+		fireEvent.click(sendBtn);
+
+		await waitFor(() => {
+			expect(screen.getByTestId("chat-approval-card")).toBeTruthy();
+		});
+
+		// Click Allow Once (first attempt stays pending while stream emits delta + finish)
+		const allowOnceBtn = screen.getByTestId(
+			"approval-allow-once",
+		) as HTMLButtonElement;
+		fireEvent.click(allowOnceBtn);
+
+		// Wait until stream has emitted follow-up delta and finished
+		await streamDone;
+		await waitFor(() => {
+			expect(screen.getByTestId("chat-streaming-text").textContent).toContain(
+				"Follow-up delta while approval pending.",
+			);
+		});
+
+		// Reject the pending first approval callback
+		rejectFirstResolve(new Error("network timeout"));
+
+		await waitFor(() => {
+			expect(onError).toHaveBeenCalledWith(
+				"approval_resolve_failed",
+				"network timeout",
+			);
+			expect(allowOnceBtn.disabled).toBe(false);
+		});
+
+		// Approval card stays visible, turn is not prematurely committed, composer stays disabled
+		const card = screen.getByTestId("chat-approval-card");
+		expect(card.getAttribute("data-request-id")).toBe("req-delay-1");
+		expect(
+			container.querySelectorAll(
+				'[data-testid="chat-message-item"][data-role="assistant"]',
+			),
+		).toHaveLength(0);
+		expect(input.disabled).toBe(true);
+		expect(sendBtn.disabled).toBe(true);
+
+		// Retry Allow Once: second attempt succeeds and commits full turn cleanly
+		fireEvent.click(allowOnceBtn);
+
+		await waitFor(() => {
+			expect(onResolve).toHaveBeenCalledTimes(2);
+			expect(screen.queryByTestId("chat-approval-card")).toBeNull();
+			expect(input.disabled).toBe(false);
+		});
+
+		const assistantMessages = container.querySelectorAll(
+			'[data-testid="chat-message-item"][data-role="assistant"]',
+		);
+		expect(assistantMessages).toHaveLength(1);
+		expect(assistantMessages[0]?.textContent).toContain(
+			"Follow-up delta while approval pending.",
+		);
+	});
 });

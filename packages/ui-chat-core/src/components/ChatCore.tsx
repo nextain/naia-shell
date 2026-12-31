@@ -170,18 +170,17 @@ export function ChatCore({
 		code?: string,
 	) => {
 		const turnSeqAtCall = turnCounterRef.current;
-		resolvedApprovalIdsRef.current.add(requestId);
 		try {
 			await onResolveApproval?.(requestId, decision, code);
 		} catch (err) {
-			if (turnCounterRef.current === turnSeqAtCall) {
-				resolvedApprovalIdsRef.current.delete(requestId);
-			}
-			throw err;
+			const message = err instanceof Error ? err.message : String(err);
+			onError?.("approval_resolve_failed", message);
+			return;
 		}
 		if (turnCounterRef.current !== turnSeqAtCall) {
 			return;
 		}
+		resolvedApprovalIdsRef.current.add(requestId);
 		const prev = activeTurnRef.current;
 		if (!prev) return;
 		const remaining = prev.pendingApprovals.filter(
@@ -189,7 +188,14 @@ export function ChatCore({
 		);
 		if (remaining.length === 0) {
 			if (streamFinishedRef.current) {
-				commitTurnToMessages(prev);
+				if (prev.status !== "error" && prev.status !== "cancelled") {
+					commitTurnToMessages(prev);
+				} else {
+					updateActiveTurn({
+						...prev,
+						pendingApprovals: [],
+					});
+				}
 			} else {
 				updateActiveTurn({
 					...prev,

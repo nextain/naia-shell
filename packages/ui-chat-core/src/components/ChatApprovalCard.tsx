@@ -38,6 +38,8 @@ export function ChatApprovalCard({
 		setSubmitting(true);
 		try {
 			await onResolveApproval?.(vm.requestId, decision, code);
+		} catch {
+			// Keep card mounted so user can retry cleanly without unhandled rejection.
 		} finally {
 			setSubmitting(false);
 		}
