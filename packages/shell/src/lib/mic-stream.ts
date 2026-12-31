@@ -3,6 +3,10 @@
  * Captures 16kHz mono Int16 PCM and delivers base64 chunks via callback.
  */
 import { Logger } from "./logger";
+import {
+	acquireMobileVoiceAudioSession,
+	buildMobileMicConstraints,
+} from "./voice/mobile-audio-session";
 
 export interface MicStream {
 	start: () => void;
@@ -28,25 +32,54 @@ export async function createMicStream(
 	const bufferSize = opts.bufferSize ?? 4096;
 	const autoGainControl = opts.autoGainControl ?? true;
 
-	const stream = await navigator.mediaDevices.getUserMedia({
-		audio: {
-			echoCancellation: true,
-			noiseSuppression: true,
-			autoGainControl,
-		},
+	const audioSession = await acquireMobileVoiceAudioSession({
+		aec: true,
+		ns: true,
+		agc: autoGainControl,
+		bluetoothSco: true,
 	});
-	// AudioContext({ sampleRate }) causes GStreamer CRITICAL in WebKitGTK.
-	// Use default sampleRate and downsample in SW instead.
-	const ctx = new AudioContext();
-	const source = ctx.createMediaStreamSource(stream);
-	const processor = ctx.createScriptProcessor(bufferSize, 1, 1);
+	if (audioSession.blocked) {
+		throw new Error("Voice capture is disabled by host policy");
+	}
+
+	let stream: MediaStream | null = null;
+	let ctx: AudioContext | null = null;
+	let source: MediaStreamAudioSourceNode;
+	let processor: ScriptProcessorNode;
+
+	try {
+		stream = await navigator.mediaDevices.getUserMedia({
+			audio: buildMobileMicConstraints({
+				aec: true,
+				ns: true,
+				agc: autoGainControl,
+			}),
+		});
+		// AudioContext({ sampleRate }) causes GStreamer CRITICAL in WebKitGTK.
+		// Use default sampleRate and downsample in SW instead.
+		ctx = new AudioContext();
+		source = ctx.createMediaStreamSource(stream);
+		processor = ctx.createScriptProcessor(bufferSize, 1, 1);
+	} catch (err) {
+		if (stream) {
+			stream.getTracks().forEach((t) => t.stop());
+		}
+		if (ctx) {
+			ctx.close().catch(() => {});
+		}
+		await audioSession.release();
+		throw err;
+	}
+
+	const capturedStream = stream;
+	const capturedCtx = ctx;
 
 	let active = false;
 
 	processor.onaudioprocess = (e) => {
 		if (!active) return;
 		const float32 = e.inputBuffer.getChannelData(0);
-		const downsampled = downsample(float32, ctx.sampleRate, sampleRate);
+		const downsampled = downsample(float32, capturedCtx.sampleRate, sampleRate);
 		const int16 = float32ToInt16(downsampled);
 		const b64 = uint8ArrayToBase64(new Uint8Array(int16.buffer));
 		opts.onChunk(b64);
@@ -56,15 +89,16 @@ export async function createMicStream(
 		start() {
 			active = true;
 			source.connect(processor);
-			processor.connect(ctx.destination);
+			processor.connect(capturedCtx.destination);
 			Logger.info("MicStream", "started", { sampleRate, bufferSize });
 		},
 		stop() {
 			active = false;
 			processor.disconnect();
 			source.disconnect();
-			stream.getTracks().forEach((t) => t.stop());
-			ctx.close().catch(() => {});
+			capturedStream.getTracks().forEach((t) => t.stop());
+			capturedCtx.close().catch(() => {});
+			void audioSession.release();
 			Logger.info("MicStream", "stopped");
 		},
 	};

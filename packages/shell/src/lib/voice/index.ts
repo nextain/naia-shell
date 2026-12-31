@@ -8,6 +8,27 @@ import { createNaiaOmniSession } from "./naia-omni";
 import type { LiveProviderId, VoiceSession } from "./types";
 import { createVllmOmniSession } from "./vllm-omni";
 
+export {
+	acquireMobileVoiceAudioSession,
+	buildMobileMicConstraints,
+	isHostVoiceEnabled,
+	type CapacitorAudioGlobal,
+	type CapacitorAudioWindowLike,
+	type MobileMicConstraintOptions,
+	type MobileVoiceAudioSessionHandle,
+	type MobileVoiceAudioSessionOptions,
+	type NaiaVoiceAudioAcquireOptions,
+	type NaiaVoiceAudioAcquireResult,
+	type NaiaVoiceAudioAvailabilityResult,
+	type NaiaVoiceAudioPlugin,
+} from "./mobile-audio-session";
+export {
+	createWebRtcVoiceTransport,
+	isWebRtcVoiceSupported,
+	type WebRtcVoiceConnectConfig,
+	type WebRtcVoiceTransport,
+	type WebRtcVoiceTransportDeps,
+} from "./webrtc-voice-transport";
 export { SPEECH_RMS_THRESHOLD, rmsFromBase64Pcm } from "./echo-gate";
 export {
 	liveVoiceRequiresNaiaKey,
