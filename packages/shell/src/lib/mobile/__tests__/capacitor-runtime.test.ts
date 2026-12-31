@@ -249,7 +249,7 @@ describe(".github/workflows/build-mobile.yml contract", () => {
 		expect(workflow).toMatch(/build:web|vite build --mode web/);
 		expect(workflow).toMatch(/cap add android/);
 		expect(workflow).toMatch(/cap sync android/);
-		expect(workflow).toMatch(/\.\/gradlew\s+assembleDebug/);
+		expect(workflow).toMatch(/\.\/gradlew\s+(?:\S+\s+)*assembleDebug/);
 		expect(workflow).toMatch(/upload-artifact/);
 		expect(workflow).toMatch(/Naia-mobile-.*-debug\.apk/);
 		expect(workflow).toMatch(/AndroidManifest\.xml/);

@@ -240,6 +240,14 @@ export async function ensureDesktopBridgeAutoMasterBoot(
 				) {
 					desktopBootDisconnected = false;
 					disconnectedAtTokenGen = null;
+				} else if (!initialLiveToken && initialCfg.transportMode === undefined) {
+					// Fresh offline-first boot: no bridge session was ever configured
+					// (default config, no stored transport) and no credentials exist,
+					// e.g. a setup-time clearLocalBridgeToken() with nothing stored.
+					// There is no live session to protect, so a stale disconnect flag
+					// must not wedge embedded auto-start.
+					desktopBootDisconnected = false;
+					disconnectedAtTokenGen = null;
 				} else {
 					return { status: "skipped" };
 				}
