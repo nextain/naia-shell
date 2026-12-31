@@ -5,7 +5,8 @@ import {
 	isWebRtcVoiceSupported,
 } from "../webrtc-voice-transport";
 
-function createFakeRtcRig() {
+function createFakeRtcRig(options?: { autoOpenOnRemoteDescription?: boolean }) {
+	const autoOpen = options?.autoOpenOnRemoteDescription ?? false;
 	const stopTrack = vi.fn();
 	const fakeTrack = { kind: "audio", stop: stopTrack } as unknown as MediaStreamTrack;
 	const fakeStream = {
@@ -13,13 +14,15 @@ function createFakeRtcRig() {
 	} as unknown as MediaStream;
 
 	const sentMessages: string[] = [];
-	const dcClose = vi.fn();
+	const dcClose = vi.fn(() => {
+		fakeDc.readyState = "closed";
+	});
 	const fakeDc = {
 		label: "oai-events",
-		readyState: "open" as RTCDataChannelState,
+		readyState: "connecting" as RTCDataChannelState,
 		onopen: null as (() => void) | null,
 		onmessage: null as ((ev: MessageEvent) => void) | null,
-		onerror: null as ((ev: Event) => void) | null,
+		onerror: null as ((ev: unknown) => void) | null,
 		onclose: null as (() => void) | null,
 		send: vi.fn((data: string) => {
 			sentMessages.push(data);
@@ -28,16 +31,28 @@ function createFakeRtcRig() {
 	};
 
 	const addTrack = vi.fn();
-	const pcClose = vi.fn();
+	const pcClose = vi.fn(() => {
+		fakePc.connectionState = "closed";
+		fakePc.iceConnectionState = "closed";
+	});
 	const createOffer = vi.fn().mockResolvedValue({
 		type: "offer",
 		sdp: "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=naia-offer\r\n",
 	});
 	const setLocalDescription = vi.fn().mockResolvedValue(undefined);
-	const setRemoteDescription = vi.fn().mockResolvedValue(undefined);
-	const createDataChannel = vi.fn(() => fakeDc as unknown as RTCDataChannel);
+	const setRemoteDescription = vi.fn().mockImplementation(async () => {
+		if (autoOpen) {
+			fakePc.connectionState = "connected";
+			fakePc.iceConnectionState = "connected";
+			fakeDc.readyState = "open";
+			fakeDc.onopen?.();
+		}
+	});
+	const createDataChannel = vi.fn(() => fakeDc);
 
 	const fakePc = {
+		connectionState: "new" as RTCPeerConnectionState,
+		iceConnectionState: "new" as RTCIceConnectionState,
 		addTrack,
 		createDataChannel,
 		createOffer,
@@ -46,6 +61,31 @@ function createFakeRtcRig() {
 		close: pcClose,
 		ontrack: null as ((ev: RTCTrackEvent) => void) | null,
 		onconnectionstatechange: null as (() => void) | null,
+		oniceconnectionstatechange: null as (() => void) | null,
+	};
+
+	const openDataChannel = () => {
+		fakeDc.readyState = "open";
+		fakeDc.onopen?.();
+	};
+
+	const setConnectionState = (state: RTCPeerConnectionState) => {
+		fakePc.connectionState = state;
+		fakePc.onconnectionstatechange?.();
+	};
+
+	const setIceConnectionState = (state: RTCIceConnectionState) => {
+		fakePc.iceConnectionState = state;
+		fakePc.oniceconnectionstatechange?.();
+	};
+
+	const triggerDataChannelClose = () => {
+		fakeDc.readyState = "closed";
+		fakeDc.onclose?.();
+	};
+
+	const triggerDataChannelError = (err: unknown = new Event("error")) => {
+		fakeDc.onerror?.(err);
 	};
 
 	return {
@@ -62,6 +102,11 @@ function createFakeRtcRig() {
 		setLocalDescription,
 		setRemoteDescription,
 		createDataChannel,
+		openDataChannel,
+		setConnectionState,
+		setIceConnectionState,
+		triggerDataChannelClose,
+		triggerDataChannelError,
 	};
 }
 
@@ -93,8 +138,8 @@ describe("webrtc-voice-transport", () => {
 	});
 
 	describe("createWebRtcVoiceTransport", () => {
-		it("performs SDP offer/answer with Bearer auth, handles Realtime data channel events, and cleans up idempotently", async () => {
-			const rig = createFakeRtcRig();
+		it("performs SDP offer/answer with Bearer auth, waits for readiness, handles Realtime data channel events, and cleans up idempotently", async () => {
+			const rig = createFakeRtcRig({ autoOpenOnRemoteDescription: true });
 			const acquireAudioSession = vi.fn().mockResolvedValue({
 				ok: true,
 				sessionToken: "rtc-native-tok-1",
@@ -194,8 +239,7 @@ describe("webrtc-voice-transport", () => {
 			} as unknown as RTCTrackEvent);
 			expect(onRemoteAudioStream).toHaveBeenCalledWith(remoteStream);
 
-			// Trigger data channel open -> session.update
-			rig.fakeDc.onopen?.();
+			// Data channel open already sent session.update during readiness
 			expect(rig.sentMessages.length).toBe(1);
 			const sessionUpdate = JSON.parse(rig.sentMessages[0]);
 			expect(sessionUpdate.type).toBe("session.update");
@@ -428,6 +472,234 @@ describe("webrtc-voice-transport", () => {
 
 			expect(getUserMedia).not.toHaveBeenCalled();
 			expect(fetchImpl).not.toHaveBeenCalled();
+		});
+
+		it("keeps isConnected=false after setRemoteDescription until dc.onopen or pc.connectionState='connected' fires", async () => {
+			const rig = createFakeRtcRig();
+			const fetchImpl = vi.fn().mockResolvedValue({
+				ok: true,
+				status: 200,
+				text: async () => "v=0\r\no=- 9 9 IN IP4 127.0.0.1\r\ns=naia-answer\r\n",
+			});
+
+			const transport = createWebRtcVoiceTransport({
+				fetchImpl: fetchImpl as unknown as typeof fetch,
+				createPeerConnection: () => rig.fakePc,
+				getUserMedia: vi.fn().mockResolvedValue(rig.fakeStream),
+			});
+
+			let connectResolved = false;
+			const connectPromise = transport
+				.connect({
+					signalingUrl: "https://api.naia.land/v1/realtime/webrtc",
+					connectTimeoutMs: 5_000,
+				})
+				.then(() => {
+					connectResolved = true;
+				});
+
+			await vi.waitFor(() => {
+				expect(rig.setRemoteDescription).toHaveBeenCalledTimes(1);
+			});
+
+			// Even after setRemoteDescription resolves, transport must NOT be connected yet.
+			await Promise.resolve();
+			expect(connectResolved).toBe(false);
+			expect(transport.isConnected).toBe(false);
+
+			// Now open the data channel -> connect() resolves and isConnected becomes true.
+			rig.openDataChannel();
+			await connectPromise;
+			expect(connectResolved).toBe(true);
+			expect(transport.isConnected).toBe(true);
+
+			// Also verify pc.connectionState="connected" resolves readiness without dc.onopen.
+			const rig2 = createFakeRtcRig();
+			const transport2 = createWebRtcVoiceTransport({
+				fetchImpl: fetchImpl as unknown as typeof fetch,
+				createPeerConnection: () => rig2.fakePc,
+				getUserMedia: vi.fn().mockResolvedValue(rig2.fakeStream),
+			});
+
+			const connectPromise2 = transport2.connect({
+				signalingUrl: "https://api.naia.land/v1/realtime/webrtc",
+				connectTimeoutMs: 5_000,
+			});
+
+			await vi.waitFor(() => {
+				expect(rig2.setRemoteDescription).toHaveBeenCalledTimes(1);
+			});
+			expect(transport2.isConnected).toBe(false);
+
+			rig2.setConnectionState("connected");
+			await connectPromise2;
+			expect(transport2.isConnected).toBe(true);
+		});
+
+		it("rejects connect() and rolls back tracks and native audio session when pc fails or dc closes before opening", async () => {
+			const makeWin = () => {
+				const acquireAudioSession = vi.fn().mockResolvedValue({
+					ok: true,
+					sessionToken: "rtc-preopen-fail-tok",
+				});
+				const releaseAudioSession = vi.fn().mockResolvedValue(undefined);
+				const win: CapacitorAudioWindowLike = {
+					Capacitor: {
+						isNativePlatform: () => true,
+						Plugins: {
+							NaiaVoiceAudio: {
+								acquireAudioSession,
+								releaseAudioSession,
+							},
+						},
+					},
+				};
+				return { win, releaseAudioSession };
+			};
+
+			const fetchImpl = vi.fn().mockResolvedValue({
+				ok: true,
+				status: 200,
+				text: async () => "v=0\r\ns=answer\r\n",
+			});
+
+			// Case 1: pc.connectionState transitions to "failed" before opening
+			const rig1 = createFakeRtcRig();
+			const { win: win1, releaseAudioSession: release1 } = makeWin();
+			const transport1 = createWebRtcVoiceTransport({
+				fetchImpl: fetchImpl as unknown as typeof fetch,
+				createPeerConnection: () => rig1.fakePc,
+				getUserMedia: vi.fn().mockResolvedValue(rig1.fakeStream),
+				win: win1,
+			});
+
+			const p1 = transport1.connect({
+				signalingUrl: "https://api.naia.land/v1/realtime/webrtc",
+				connectTimeoutMs: 5_000,
+			});
+			await vi.waitFor(() => {
+				expect(rig1.setRemoteDescription).toHaveBeenCalledTimes(1);
+			});
+			rig1.setConnectionState("failed");
+
+			await expect(p1).rejects.toThrow(/peer connection entered "failed"/i);
+			expect(transport1.isConnected).toBe(false);
+			expect(rig1.stopTrack).toHaveBeenCalledTimes(1);
+			expect(rig1.dcClose).toHaveBeenCalledTimes(1);
+			expect(rig1.pcClose).toHaveBeenCalledTimes(1);
+			expect(release1).toHaveBeenCalledTimes(1);
+
+			// Case 2: dc.onclose fires before opening
+			const rig2 = createFakeRtcRig();
+			const { win: win2, releaseAudioSession: release2 } = makeWin();
+			const transport2 = createWebRtcVoiceTransport({
+				fetchImpl: fetchImpl as unknown as typeof fetch,
+				createPeerConnection: () => rig2.fakePc,
+				getUserMedia: vi.fn().mockResolvedValue(rig2.fakeStream),
+				win: win2,
+			});
+
+			const p2 = transport2.connect({
+				signalingUrl: "https://api.naia.land/v1/realtime/webrtc",
+				connectTimeoutMs: 5_000,
+			});
+			await vi.waitFor(() => {
+				expect(rig2.setRemoteDescription).toHaveBeenCalledTimes(1);
+			});
+			rig2.triggerDataChannelClose();
+
+			await expect(p2).rejects.toThrow(/data channel closed before ready/i);
+			expect(transport2.isConnected).toBe(false);
+			expect(rig2.stopTrack).toHaveBeenCalledTimes(1);
+			expect(rig2.dcClose).toHaveBeenCalledTimes(1);
+			expect(rig2.pcClose).toHaveBeenCalledTimes(1);
+			expect(release2).toHaveBeenCalledTimes(1);
+		});
+
+		it("tears down tracks, closes pc/dc, releases native audio session, and fires onDisconnect once on remote drop after connecting", async () => {
+			const makeConnectedSetup = async () => {
+				const rig = createFakeRtcRig({ autoOpenOnRemoteDescription: true });
+				const acquireAudioSession = vi.fn().mockResolvedValue({
+					ok: true,
+					sessionToken: "rtc-drop-tok",
+				});
+				const releaseAudioSession = vi.fn().mockResolvedValue(undefined);
+				const win: CapacitorAudioWindowLike = {
+					Capacitor: {
+						isNativePlatform: () => true,
+						Plugins: {
+							NaiaVoiceAudio: {
+								acquireAudioSession,
+								releaseAudioSession,
+							},
+						},
+					},
+				};
+				const fetchImpl = vi.fn().mockResolvedValue({
+					ok: true,
+					status: 200,
+					text: async () => "v=0\r\ns=answer\r\n",
+				});
+
+				const transport = createWebRtcVoiceTransport({
+					fetchImpl: fetchImpl as unknown as typeof fetch,
+					createPeerConnection: () => rig.fakePc,
+					getUserMedia: vi.fn().mockResolvedValue(rig.fakeStream),
+					win,
+				});
+				const onDisconnect = vi.fn();
+				transport.onDisconnect = onDisconnect;
+
+				await transport.connect({
+					signalingUrl: "https://api.naia.land/v1/realtime/webrtc",
+				});
+				expect(transport.isConnected).toBe(true);
+				return { rig, transport, onDisconnect, releaseAudioSession };
+			};
+
+			// Case 1: pc.connectionState -> "disconnected"
+			{
+				const { rig, transport, onDisconnect, releaseAudioSession } =
+					await makeConnectedSetup();
+				rig.setConnectionState("disconnected");
+				// Subsequent manual disconnect must remain idempotent
+				transport.disconnect();
+
+				expect(transport.isConnected).toBe(false);
+				expect(rig.stopTrack).toHaveBeenCalledTimes(1);
+				expect(rig.dcClose).toHaveBeenCalledTimes(1);
+				expect(rig.pcClose).toHaveBeenCalledTimes(1);
+				expect(releaseAudioSession).toHaveBeenCalledTimes(1);
+				expect(onDisconnect).toHaveBeenCalledTimes(1);
+			}
+
+			// Case 2: pc.connectionState -> "failed"
+			{
+				const { rig, transport, onDisconnect, releaseAudioSession } =
+					await makeConnectedSetup();
+				rig.setConnectionState("failed");
+				expect(transport.isConnected).toBe(false);
+				expect(rig.stopTrack).toHaveBeenCalledTimes(1);
+				expect(rig.dcClose).toHaveBeenCalledTimes(1);
+				expect(rig.pcClose).toHaveBeenCalledTimes(1);
+				expect(releaseAudioSession).toHaveBeenCalledTimes(1);
+				expect(onDisconnect).toHaveBeenCalledTimes(1);
+			}
+
+			// Case 3: dc.onclose fires remotely
+			{
+				const { rig, transport, onDisconnect, releaseAudioSession } =
+					await makeConnectedSetup();
+				rig.triggerDataChannelClose();
+				transport.disconnect();
+
+				expect(transport.isConnected).toBe(false);
+				expect(rig.stopTrack).toHaveBeenCalledTimes(1);
+				expect(rig.dcClose).toHaveBeenCalledTimes(1);
+				expect(rig.pcClose).toHaveBeenCalledTimes(1);
+				expect(releaseAudioSession).toHaveBeenCalledTimes(1);
+				expect(onDisconnect).toHaveBeenCalledTimes(1);
+			}
 		});
 	});
 });

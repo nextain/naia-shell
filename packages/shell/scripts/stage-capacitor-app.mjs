@@ -12,6 +12,7 @@ import {
 	existsSync,
 	mkdirSync,
 	readFileSync,
+	rmSync,
 	statSync,
 	writeFileSync,
 } from "node:fs";
@@ -628,16 +629,25 @@ export function stageCapacitorApp(options) {
 		"utf8",
 	);
 
-	for (const plugin of plan.nativePlugins) {
-		const sourcePath = join(REPO_ROOT, plugin.sourceRelativePath);
-		if (!existsSync(sourcePath) || !statSync(sourcePath).isFile()) {
-			throw new Error(
-				`Missing native plugin template for ${plugin.name}: ${plugin.sourceRelativePath}`,
-			);
+	if (!plan.bridgeConfig.voiceEnabled || plan.nativePlugins.length === 0) {
+		for (const rel of [
+			ANDROID_VOICE_PLUGIN_DEST_REL,
+			IOS_VOICE_PLUGIN_DEST_REL,
+		]) {
+			rmSync(join(plan.stageDir, rel), { force: true });
 		}
-		const destPath = join(plan.stageDir, plugin.destRelativePath);
-		mkdirSync(dirname(destPath), { recursive: true });
-		cpSync(sourcePath, destPath, { force: true });
+	} else {
+		for (const plugin of plan.nativePlugins) {
+			const sourcePath = join(REPO_ROOT, plugin.sourceRelativePath);
+			if (!existsSync(sourcePath) || !statSync(sourcePath).isFile()) {
+				throw new Error(
+					`Missing native plugin template for ${plugin.name}: ${plugin.sourceRelativePath}`,
+				);
+			}
+			const destPath = join(plan.stageDir, plugin.destRelativePath);
+			mkdirSync(dirname(destPath), { recursive: true });
+			cpSync(sourcePath, destPath, { force: true });
+		}
 	}
 
 	if (plan.platform === "android") {

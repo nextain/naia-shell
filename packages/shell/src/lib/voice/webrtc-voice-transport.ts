@@ -14,6 +14,30 @@ import {
 } from "./mobile-audio-session";
 import type { ToolDeclaration } from "./types";
 
+export interface WebRtcDataChannelLike {
+	readonly readyState?: string;
+	onopen?: (() => void) | null;
+	onmessage?: ((event: MessageEvent) => void) | null;
+	onclose?: (() => void) | null;
+	onerror?: ((event: unknown) => void) | null;
+	send(data: string): void;
+	close(): void;
+}
+
+export interface WebRtcPeerConnectionLike {
+	readonly connectionState?: string;
+	readonly iceConnectionState?: string;
+	addTrack(track: MediaStreamTrack, ...streams: MediaStream[]): unknown;
+	createDataChannel(label: string): WebRtcDataChannelLike | RTCDataChannel;
+	createOffer(): Promise<RTCSessionDescriptionInit>;
+	setLocalDescription(description?: RTCSessionDescriptionInit): Promise<void>;
+	setRemoteDescription(description: RTCSessionDescriptionInit): Promise<void>;
+	close(): void;
+	ontrack?: ((event: RTCTrackEvent) => void) | null;
+	onconnectionstatechange?: (() => void) | null;
+	oniceconnectionstatechange?: (() => void) | null;
+}
+
 export interface WebRtcVoiceConnectConfig {
 	signalingUrl: string;
 	authToken?: string;
@@ -23,6 +47,7 @@ export interface WebRtcVoiceConnectConfig {
 	tools?: ToolDeclaration[];
 	autoGainControl?: boolean;
 	iceServers?: RTCIceServer[];
+	connectTimeoutMs?: number;
 }
 
 export interface WebRtcVoiceTransport {
@@ -48,12 +73,15 @@ export interface WebRtcVoiceTransport {
 
 export interface WebRtcVoiceTransportDeps {
 	fetchImpl?: typeof fetch;
-	createPeerConnection?: (config?: RTCConfiguration) => RTCPeerConnection;
+	createPeerConnection?: (
+		config?: RTCConfiguration,
+	) => RTCPeerConnection | WebRtcPeerConnectionLike;
 	getUserMedia?: (constraints: MediaStreamConstraints) => Promise<MediaStream>;
 	win?: CapacitorAudioWindowLike;
 }
 
 const CONTROL_OR_WHITESPACE_RE = /[\s\u0000-\u001f\u007f]/;
+const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
 
 /**
  * Probes whether the runtime supports standard WebRTC voice capture and
@@ -115,7 +143,7 @@ function stopStreamTracks(stream: MediaStream | null): void {
 	}
 }
 
-function closeDataChannel(dc: RTCDataChannel | null): void {
+function closeDataChannel(dc: WebRtcDataChannelLike | null): void {
 	if (!dc) return;
 	try {
 		dc.onopen = null;
@@ -128,15 +156,51 @@ function closeDataChannel(dc: RTCDataChannel | null): void {
 	}
 }
 
-function closePeerConnection(pc: RTCPeerConnection | null): void {
+function closePeerConnection(pc: WebRtcPeerConnectionLike | null): void {
 	if (!pc) return;
 	try {
 		pc.ontrack = null;
 		pc.onconnectionstatechange = null;
+		pc.oniceconnectionstatechange = null;
 		pc.close();
 	} catch {
 		// Ignore peer connection teardown errors.
 	}
+}
+
+function isPeerReady(
+	pc: WebRtcPeerConnectionLike,
+	dc: WebRtcDataChannelLike,
+): boolean {
+	return (
+		dc.readyState === "open" ||
+		pc.connectionState === "connected" ||
+		pc.iceConnectionState === "connected" ||
+		pc.iceConnectionState === "completed"
+	);
+}
+
+function getPreConnectFailureReason(
+	pc: WebRtcPeerConnectionLike,
+	dc: WebRtcDataChannelLike,
+): string | null {
+	if (
+		pc.connectionState === "failed" ||
+		pc.connectionState === "closed" ||
+		pc.connectionState === "disconnected"
+	) {
+		return `WebRTC peer connection entered "${pc.connectionState}" before ready`;
+	}
+	if (
+		pc.iceConnectionState === "failed" ||
+		pc.iceConnectionState === "closed"
+	) {
+		return `WebRTC ICE connection entered "${pc.iceConnectionState}" before ready`;
+	}
+	if (dc.readyState === "closing" || dc.readyState === "closed") {
+		return `WebRTC data channel entered "${dc.readyState}" before ready`;
+	}
+	return null;
 }
 
 function parseToolArgs(raw: unknown): Record<string, unknown> {
@@ -162,8 +226,8 @@ export function createWebRtcVoiceTransport(
 	let connected = false;
 	let connectSeq = 0;
 	let disconnectFiredForCurrentSession = true;
-	let activePc: RTCPeerConnection | null = null;
-	let activeDc: RTCDataChannel | null = null;
+	let activePc: WebRtcPeerConnectionLike | null = null;
+	let activeDc: WebRtcDataChannelLike | null = null;
 	let activeLocalStream: MediaStream | null = null;
 	let activeAudioSession: MobileVoiceAudioSessionHandle | null = null;
 	let activeAbortController: AbortController | null = null;
@@ -232,10 +296,24 @@ export function createWebRtcVoiceTransport(
 			const agc = config.autoGainControl ?? false;
 			let localAudioSession: MobileVoiceAudioSessionHandle | null = null;
 			let localStream: MediaStream | null = null;
-			let localPc: RTCPeerConnection | null = null;
-			let localDc: RTCDataChannel | null = null;
+			let localPc: WebRtcPeerConnectionLike | null = null;
+			let localDc: WebRtcDataChannelLike | null = null;
 			const abortController = new AbortController();
 			activeAbortController = abortController;
+			let dcOpened = false;
+			let dcPreConnectError: string | null = null;
+			let notifyConnectStateChange: (() => void) | null = null;
+
+			const handleUnexpectedDisconnect = (): void => {
+				if (attemptId !== connectSeq) return;
+				connectSeq += 1;
+				const shouldFireDisconnect = !disconnectFiredForCurrentSession;
+				disconnectFiredForCurrentSession = true;
+				teardownActiveResources();
+				if (shouldFireDisconnect) {
+					transport.onDisconnect?.();
+				}
+			};
 
 			const rollbackAttempt = async (): Promise<void> => {
 				if (activeAbortController === abortController) {
@@ -295,9 +373,11 @@ export function createWebRtcVoiceTransport(
 				const pcConfig: RTCConfiguration | undefined = config.iceServers
 					? { iceServers: config.iceServers }
 					: undefined;
-				localPc = deps?.createPeerConnection
-					? deps.createPeerConnection(pcConfig)
-					: new RTCPeerConnection(pcConfig);
+				localPc = (
+					deps?.createPeerConnection
+						? deps.createPeerConnection(pcConfig)
+						: new RTCPeerConnection(pcConfig)
+				) as WebRtcPeerConnectionLike;
 				activePc = localPc;
 
 				for (const track of localStream.getTracks()) {
@@ -312,11 +392,43 @@ export function createWebRtcVoiceTransport(
 					}
 				};
 
-				localDc = localPc.createDataChannel("oai-events");
+				localPc.onconnectionstatechange = () => {
+					if (attemptId !== connectSeq || !localPc) return;
+					if (connected) {
+						if (
+							localPc.connectionState === "failed" ||
+							localPc.connectionState === "disconnected" ||
+							localPc.connectionState === "closed"
+						) {
+							handleUnexpectedDisconnect();
+						}
+						return;
+					}
+					notifyConnectStateChange?.();
+				};
+
+				localPc.oniceconnectionstatechange = () => {
+					if (attemptId !== connectSeq || !localPc) return;
+					if (connected) {
+						if (
+							localPc.iceConnectionState === "failed" ||
+							localPc.iceConnectionState === "closed"
+						) {
+							handleUnexpectedDisconnect();
+						}
+						return;
+					}
+					notifyConnectStateChange?.();
+				};
+
+				localDc = localPc.createDataChannel(
+					"oai-events",
+				) as WebRtcDataChannelLike;
 				activeDc = localDc;
 
 				localDc.onopen = () => {
 					if (attemptId !== connectSeq) return;
+					dcOpened = true;
 					const sessionPatch: Record<string, unknown> = {};
 					if (config.voice) {
 						sessionPatch.voice = config.voice;
@@ -338,6 +450,27 @@ export function createWebRtcVoiceTransport(
 							session: sessionPatch,
 						});
 					}
+					notifyConnectStateChange?.();
+				};
+
+				localDc.onclose = () => {
+					if (attemptId !== connectSeq) return;
+					if (connected) {
+						handleUnexpectedDisconnect();
+						return;
+					}
+					dcPreConnectError = "WebRTC data channel closed before ready";
+					notifyConnectStateChange?.();
+				};
+
+				localDc.onerror = () => {
+					if (attemptId !== connectSeq) return;
+					if (!connected) {
+						dcPreConnectError = "WebRTC data channel errored before ready";
+						notifyConnectStateChange?.();
+						return;
+					}
+					transport.onError?.(new Error("WebRTC data channel error"));
 				};
 
 				localDc.onmessage = (event: MessageEvent) => {
@@ -439,6 +572,89 @@ export function createWebRtcVoiceTransport(
 				await localPc.setRemoteDescription({
 					type: "answer",
 					sdp: answerSdp,
+				});
+				await ensureStillActive();
+
+				const pcForWait = localPc;
+				const dcForWait = localDc;
+				const timeoutMs =
+					typeof config.connectTimeoutMs === "number" &&
+					Number.isFinite(config.connectTimeoutMs) &&
+					config.connectTimeoutMs > 0
+						? config.connectTimeoutMs
+						: DEFAULT_CONNECT_TIMEOUT_MS;
+
+				await new Promise<void>((resolveReady, rejectReady) => {
+					let settled = false;
+					let timer: ReturnType<typeof setTimeout> | null = null;
+
+					const cleanup = () => {
+						if (timer !== null) {
+							clearTimeout(timer);
+							timer = null;
+						}
+						abortController.signal.removeEventListener("abort", onAbort);
+						notifyConnectStateChange = null;
+					};
+
+					const succeed = () => {
+						if (settled) return;
+						settled = true;
+						cleanup();
+						resolveReady();
+					};
+
+					const fail = (err: Error) => {
+						if (settled) return;
+						settled = true;
+						cleanup();
+						rejectReady(err);
+					};
+
+					const onAbort = () => {
+						fail(
+							new Error("WebRTC voice transport disconnected during connect"),
+						);
+					};
+
+					const evaluate = () => {
+						if (settled) return;
+						if (attemptId !== connectSeq || abortController.signal.aborted) {
+							fail(
+								new Error(
+									"WebRTC voice transport disconnected during connect",
+								),
+							);
+							return;
+						}
+						if (dcPreConnectError) {
+							fail(new Error(dcPreConnectError));
+							return;
+						}
+						const failureReason = getPreConnectFailureReason(
+							pcForWait,
+							dcForWait,
+						);
+						if (failureReason) {
+							fail(new Error(failureReason));
+							return;
+						}
+						if (dcOpened || isPeerReady(pcForWait, dcForWait)) {
+							succeed();
+						}
+					};
+
+					notifyConnectStateChange = evaluate;
+					abortController.signal.addEventListener("abort", onAbort, {
+						once: true,
+					});
+					timer = setTimeout(() => {
+						fail(
+							new Error(`WebRTC connection timed out after ${timeoutMs}ms`),
+						);
+					}, timeoutMs);
+
+					evaluate();
 				});
 				await ensureStillActive();
 

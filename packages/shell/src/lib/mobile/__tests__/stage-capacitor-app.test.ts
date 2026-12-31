@@ -255,4 +255,75 @@ describe("stage-capacitor-app native voice plugin staging", () => {
 			false,
 		);
 	});
+
+	it("removes stale staged NaiaVoiceAudioPlugin when reusing a staging dir for voiceEnabled=false (Android & iOS)", async () => {
+		const {
+			ANDROID_VOICE_PLUGIN_DEST_REL,
+			IOS_VOICE_PLUGIN_DEST_REL,
+			stageCapacitorApp,
+		} = await loadStageModule();
+		const distDir = createDistWithManifest();
+
+		// Android reuse-directory regression
+		const androidStageDir = createTempDir("naia-stage-reuse-android-");
+		const androidPluginPath = join(
+			androidStageDir,
+			ANDROID_VOICE_PLUGIN_DEST_REL,
+		);
+
+		stageCapacitorApp({
+			platform: "android",
+			distDir,
+			stageDir: androidStageDir,
+			releaseTag: "v0.1.0-slice3b-test",
+			appId: "land.naia.app",
+			appName: "Naia",
+			voiceEnabled: true,
+		});
+		expect(existsSync(androidPluginPath)).toBe(true);
+
+		const androidTeamResult = stageCapacitorApp({
+			platform: "android",
+			distDir,
+			stageDir: androidStageDir,
+			releaseTag: "v0.1.0-slice3b-test",
+			appId: "io.naia.team",
+			appName: "Naia Team",
+			voiceEnabled: false,
+			flagSecureAndroid: true,
+		});
+		expect(androidTeamResult.applied).toBe(true);
+		expect(androidTeamResult.plan.bridgeConfig.voiceEnabled).toBe(false);
+		expect(androidTeamResult.plan.nativePlugins).toEqual([]);
+		expect(existsSync(androidPluginPath)).toBe(false);
+
+		// iOS reuse-directory regression
+		const iosStageDir = createTempDir("naia-stage-reuse-ios-");
+		const iosPluginPath = join(iosStageDir, IOS_VOICE_PLUGIN_DEST_REL);
+
+		stageCapacitorApp({
+			platform: "ios",
+			distDir,
+			stageDir: iosStageDir,
+			releaseTag: "v0.1.0-slice3b-test",
+			appId: "land.naia.app",
+			appName: "Naia",
+			voiceEnabled: true,
+		});
+		expect(existsSync(iosPluginPath)).toBe(true);
+
+		const iosTeamResult = stageCapacitorApp({
+			platform: "ios",
+			distDir,
+			stageDir: iosStageDir,
+			releaseTag: "v0.1.0-slice3b-test",
+			appId: "io.naia.team",
+			appName: "Naia Team",
+			voiceEnabled: false,
+		});
+		expect(iosTeamResult.applied).toBe(true);
+		expect(iosTeamResult.plan.bridgeConfig.voiceEnabled).toBe(false);
+		expect(iosTeamResult.plan.nativePlugins).toEqual([]);
+		expect(existsSync(iosPluginPath)).toBe(false);
+	});
 });
