@@ -140,17 +140,30 @@ describe("ui-chat-core approval-policy", () => {
 			expect(standardVm.requiresExplicitCode).toBe(true);
 			expect(standardVm.copyCodeAllowed).toBe(true);
 
-			const dlpBlockedVm = buildApprovalCardViewModel(approval, {
+			const modeAVm = buildApprovalCardViewModel(approval, {
 				mode: "mode-a",
-				blockClipboardCopy: true,
 			});
-			expect(dlpBlockedVm.showRawCode).toBe(true);
-			expect(dlpBlockedVm.copyCodeAllowed).toBe(false);
+			expect(modeAVm.showRawCode).toBe(true);
+			expect(modeAVm.copyCodeAllowed).toBe(false);
 
-			const modeCVm = buildApprovalCardViewModel(approval, {
+			const modeBVm = buildApprovalCardViewModel(approval, {
+				mode: "mode-b",
+			});
+			expect(modeBVm.showRawCode).toBe(true);
+			expect(modeBVm.copyCodeAllowed).toBe(false);
+
+			const modeCFlexibleVm = buildApprovalCardViewModel(approval, {
 				mode: "mode-c",
 			});
-			expect(modeCVm.copyCodeAllowed).toBe(false);
+			expect(modeCFlexibleVm.showRawCode).toBe(true);
+			expect(modeCFlexibleVm.copyCodeAllowed).toBe(true);
+
+			const modeCTightenedVm = buildApprovalCardViewModel(approval, {
+				mode: "mode-c",
+				blockClipboardCopy: true,
+			});
+			expect(modeCTightenedVm.showRawCode).toBe(true);
+			expect(modeCTightenedVm.copyCodeAllowed).toBe(false);
 		});
 	});
 });

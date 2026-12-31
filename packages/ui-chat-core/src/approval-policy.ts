@@ -306,7 +306,8 @@ export function classifyApprovalTier(
  *   - `code` and `displayCode` are strictly `undefined`.
  *   - Any raw `APPROVE-...` token embedded in `target` or `summary` is redacted.
  * - `allowOneClickConfirm` is `true` for `tier === "confirm"`.
- * - `copyCodeAllowed` respects `dlpPolicy?.blockClipboardCopy !== true`.
+ * - `copyCodeAllowed` is `false` under `mode-a` (strictest), `mode-b` (guarded),
+ *   or whenever `dlpPolicy?.blockClipboardCopy === true`.
  * - `isExpired(nowMs)` returns `true` when `nowMs >= approval.expiresAt`.
  */
 export function buildApprovalCardViewModel(
@@ -318,8 +319,8 @@ export function buildApprovalCardViewModel(
 	const showRawCode = approval.tier === "explicit_code" && hasNonEmptyCode;
 	const clipboardBlocked =
 		dlpPolicy?.blockClipboardCopy === true ||
-		dlpPolicy?.mode === "mode-b" ||
-		dlpPolicy?.mode === "mode-c";
+		dlpPolicy?.mode === "mode-a" ||
+		dlpPolicy?.mode === "mode-b";
 
 	const target = showRawCode
 		? approval.target

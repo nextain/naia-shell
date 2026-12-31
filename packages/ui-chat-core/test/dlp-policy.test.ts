@@ -22,12 +22,12 @@ describe("ui-chat-core dlp-policy", () => {
 		});
 	});
 
-	it("enforces mode-a optional flags and watermarkText for land.naia.word / enterprise", () => {
+	it("enforces non-bypassable mode-a strictest isolation + voiceEnabled: false even if features requests voice and links", () => {
 		const res = evaluateDlpGuards(
 			{
 				mode: "mode-a",
-				watermarkText: "  CONFIDENTIAL - KST  ",
-				blockClipboardCopy: true,
+				watermarkText: "  AIRGAPPED - TEAM A  ",
+				blockClipboardCopy: false,
 				blockExternalLinks: false,
 			},
 			{
@@ -40,15 +40,33 @@ describe("ui-chat-core dlp-policy", () => {
 		expect(res).toEqual({
 			mode: "mode-a",
 			blockClipboardCopy: true,
-			blockExternalLinks: false,
-			markdownLinksEnabled: true,
-			voiceEnabled: true,
-			watermarkText: "CONFIDENTIAL - KST",
+			blockExternalLinks: true,
+			markdownLinksEnabled: false,
+			voiceEnabled: false,
+			watermarkText: "AIRGAPPED - TEAM A",
 		});
 	});
 
-	it("enforces mode-b clipboard and external link blocks regardless of feature flags", () => {
-		const res = evaluateDlpGuards(
+	it("enforces mode-b guarded clipboard and external link blocks while respecting features.voiceEnabled", () => {
+		const withVoice = evaluateDlpGuards(
+			{ mode: "mode-b", watermarkText: "TENANT-B" },
+			{
+				voiceEnabled: true,
+				attachmentsEnabled: true,
+				approvalCardsEnabled: true,
+				markdownLinksEnabled: true,
+			},
+		);
+		expect(withVoice).toEqual({
+			mode: "mode-b",
+			blockClipboardCopy: true,
+			blockExternalLinks: true,
+			markdownLinksEnabled: false,
+			voiceEnabled: true,
+			watermarkText: "TENANT-B",
+		});
+
+		const withoutVoice = evaluateDlpGuards(
 			{ mode: "mode-b", watermarkText: "TENANT-B" },
 			{
 				voiceEnabled: false,
@@ -57,7 +75,7 @@ describe("ui-chat-core dlp-policy", () => {
 				markdownLinksEnabled: true,
 			},
 		);
-		expect(res).toEqual({
+		expect(withoutVoice).toEqual({
 			mode: "mode-b",
 			blockClipboardCopy: true,
 			blockExternalLinks: true,
@@ -67,9 +85,9 @@ describe("ui-chat-core dlp-policy", () => {
 		});
 	});
 
-	it("enforces non-bypassable mode-c strict DLP + voiceEnabled: false even if features requests voice", () => {
-		const res = evaluateDlpGuards(
-			{ mode: "mode-c", watermarkText: "AIRGAPPED" },
+	it("keeps mode-c flexible by default while allowing explicit dlpPolicy tightening flags", () => {
+		const flexible = evaluateDlpGuards(
+			{ mode: "mode-c", watermarkText: "  FLEXIBLE - KST  " },
 			{
 				voiceEnabled: true,
 				attachmentsEnabled: true,
@@ -77,13 +95,36 @@ describe("ui-chat-core dlp-policy", () => {
 				markdownLinksEnabled: true,
 			},
 		);
-		expect(res).toEqual({
+		expect(flexible).toEqual({
+			mode: "mode-c",
+			blockClipboardCopy: false,
+			blockExternalLinks: false,
+			markdownLinksEnabled: true,
+			voiceEnabled: true,
+			watermarkText: "FLEXIBLE - KST",
+		});
+
+		const tightened = evaluateDlpGuards(
+			{
+				mode: "mode-c",
+				watermarkText: "  CONFIDENTIAL - KST  ",
+				blockClipboardCopy: true,
+				blockExternalLinks: true,
+			},
+			{
+				voiceEnabled: false,
+				attachmentsEnabled: true,
+				approvalCardsEnabled: true,
+				markdownLinksEnabled: true,
+			},
+		);
+		expect(tightened).toEqual({
 			mode: "mode-c",
 			blockClipboardCopy: true,
 			blockExternalLinks: true,
 			markdownLinksEnabled: false,
 			voiceEnabled: false,
-			watermarkText: "AIRGAPPED",
+			watermarkText: "CONFIDENTIAL - KST",
 		});
 	});
 
