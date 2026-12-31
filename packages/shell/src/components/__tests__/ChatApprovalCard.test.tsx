@@ -199,4 +199,45 @@ describe("ChatApprovalCard request/turn identity (r4-fx1 §6)", () => {
 			);
 		}
 	});
+
+	it("distinguishes data-approval-tier confirm vs explicit_code when both receive onAllowSession", () => {
+		const onAllowSession = vi.fn();
+		const { rerender } = render(
+			<ChatApprovalCard
+				pending={{
+					...samplePending,
+					sessionId: "sess-1",
+					toolName: "custom_workspace_patch",
+					target: "work/notes.md",
+					args: { path: "work/notes.md" },
+				}}
+				onAllowSession={onAllowSession}
+			/>,
+		);
+		expect(
+			screen
+				.getByTestId("chat-approval-card")
+				.getAttribute("data-approval-tier"),
+		).toBe("confirm");
+		expect(screen.getByTestId("chat-approval-allow-session")).toBeDefined();
+
+		rerender(
+			<ChatApprovalCard
+				pending={{
+					...samplePending,
+					sessionId: LOCAL_BRIDGE_APPROVAL_SESSION_ID,
+					toolName: "execute_command",
+					target: "rm -rf /tmp/demo",
+					args: { command: "rm -rf /tmp/demo" },
+				}}
+				onAllowSession={onAllowSession}
+			/>,
+		);
+		expect(
+			screen
+				.getByTestId("chat-approval-card")
+				.getAttribute("data-approval-tier"),
+		).toBe("explicit_code");
+		expect(screen.queryByTestId("chat-approval-allow-session")).toBeNull();
+	});
 });
