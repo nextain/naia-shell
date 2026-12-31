@@ -27,7 +27,7 @@ public class NaiaVoiceAudioPlugin extends Plugin {
     private String activeSessionToken = null;
     private Integer previousAudioMode = null;
     private boolean scoStartedBySession = false;
-    private AudioFocusRequest focusRequest = null;
+    private Object focusRequest = null;
 
     private AudioManager getAudioManager() {
         Context context = getContext();
@@ -211,7 +211,7 @@ public class NaiaVoiceAudioPlugin extends Plugin {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 if (focusRequest != null) {
-                    audioManager.abandonAudioFocusRequest(focusRequest);
+                    audioManager.abandonAudioFocusRequest((AudioFocusRequest) focusRequest);
                 }
             } else {
                 audioManager.abandonAudioFocus(null);

@@ -209,6 +209,14 @@ class NaiaLanBridgePlugin : Plugin() {
                     return@execute
                 }
 
+                val contentLengthHeader = conn.getHeaderField("Content-Length")
+                if (contentLengthHeader != null) {
+                    val declaredLength = contentLengthHeader.trim().toLongOrNull()
+                    if (declaredLength != null && declaredLength > MAX_RESPONSE_BYTES) {
+                        throw IOException("Response exceeds 8 MiB private LAN bridge limit")
+                    }
+                }
+
                 val stream = if (status in 200..299) conn.inputStream else conn.errorStream
                 val responseBody = if (stream != null) {
                     val buffer = ByteArrayOutputStream()

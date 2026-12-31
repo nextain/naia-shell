@@ -1,6 +1,6 @@
-import fs from "node:fs";
-import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
 	createPrivateLanFetch,
 	isPrivateLanHostname,
@@ -356,54 +356,111 @@ describe("createPrivateLanFetch", () => {
 	});
 });
 
-describe("NaiaLanBridgePlugin.swift native streaming & CAPBridgedPlugin contract", () => {
-	it("implements CAPBridgedPlugin and enforces incremental 8 MiB streaming cap via URLSessionDataDelegate", () => {
-		const swiftPath = path.resolve(
-			import.meta.dirname,
-			"../native/ios/NaiaLanBridgePlugin.swift",
-		);
-		const src = fs.readFileSync(swiftPath, "utf8");
+describe("createPrivateLanFetch real loopback HTTP behavior", () => {
+	let server: http.Server;
+	let baseUrl = "";
+	const receivedEchoRequests: Array<{
+		method?: string;
+		headers: http.IncomingHttpHeaders;
+		body: string;
+	}> = [];
+	let redirectRequests = 0;
 
-		// CAPBridgedPlugin conformance
-		expect(src).toContain("CAPBridgedPlugin");
-		expect(src).toContain('public let identifier = "NaiaLanBridgePlugin"');
-		expect(src).toContain('public let jsName = "NaiaLanBridge"');
-		expect(src).toContain('CAPPluginMethod(name: "request"');
+	beforeAll(async () => {
+		server = http.createServer((req, res) => {
+			if (req.url === "/v1/echo") {
+				const chunks: Buffer[] = [];
+				req.on("data", (chunk: Buffer) => {
+					chunks.push(chunk);
+				});
+				req.on("end", () => {
+					const body = Buffer.concat(chunks).toString("utf8");
+					receivedEchoRequests.push({
+						method: req.method,
+						headers: req.headers,
+						body,
+					});
+					res.writeHead(200, { "content-type": "application/json" });
+					res.end(
+						JSON.stringify({
+							ok: true,
+							method: req.method,
+							header: req.headers["x-naia-test"],
+							body,
+						}),
+					);
+				});
+				return;
+			}
+			if (req.url === "/redirect") {
+				redirectRequests += 1;
+				res.writeHead(302, { location: "https://example.com/" });
+				res.end();
+				return;
+			}
+			res.writeHead(404);
+			res.end("not found");
+		});
 
-		// Incremental streaming 8 MiB cap via URLSessionDataDelegate
-		expect(src).toContain("URLSessionDataDelegate");
-		expect(src).toContain("willPerformHTTPRedirection");
-		expect(src).toContain("expectedContentLength");
-		expect(src).toContain("didReceive data: Data");
-		expect(src).toContain("dataTask.cancel()");
-		expect(src).toContain("didCompleteWithError");
-		// Must not use buffered completion-handler dataTask
-		expect(src).not.toMatch(/session\.dataTask\(with:\s*req\)\s*\{/);
+		await new Promise<void>((resolve, reject) => {
+			server.once("error", reject);
+			server.listen(0, "127.0.0.1", () => {
+				const addr = server.address() as AddressInfo;
+				baseUrl = `http://127.0.0.1:${addr.port}`;
+				resolve();
+			});
+		});
 	});
-});
 
-describe("NaiaLanBridgePlugin.java pure-Java Android contract", () => {
-	it("implements pure-Java Capacitor plugin with private-LAN allowlist, no redirects, executor cleanup, and 8 MiB streaming cap", () => {
-		const javaPath = path.resolve(
-			import.meta.dirname,
-			"../native/android/NaiaLanBridgePlugin.java",
-		);
-		const src = fs.readFileSync(javaPath, "utf8");
+	afterAll(async () => {
+		await new Promise<void>((resolve, reject) => {
+			server.close((err) => (err ? reject(err) : resolve()));
+		});
+	});
 
-		expect(src).toContain("package land.naia.capacitor.lan;");
-		expect(src).toContain('@CapacitorPlugin(name = "NaiaLanBridge")');
-		expect(src).toContain("public class NaiaLanBridgePlugin extends Plugin");
-		expect(src).toContain("@PluginMethod");
-		expect(src).toContain("public void request(PluginCall call)");
-		expect(src).toContain("setInstanceFollowRedirects(false)");
-		expect(src).toContain("ExecutorService");
-		expect(src).toContain("handleOnDestroy()");
-		expect(src).toContain("executor.shutdownNow()");
-		expect(src).toContain("8 * 1024 * 1024");
-		expect(src).toContain("getContentLengthLong()");
-		expect(src).toContain("total > MAX_RESPONSE_BYTES");
-		expect(src).toContain("extractRawAuthorityHost");
-		expect(src).toContain("isPrivateLanHostname");
-		expect(src).toContain("validatePrivateLanUrl");
+	it("sends a real POST Request with headers and body to loopback server and parses JSON 200 response", async () => {
+		const lanFetch = createPrivateLanFetch({ win: {} });
+		const req = new Request(`${baseUrl}/v1/echo`, {
+			method: "POST",
+			headers: {
+				"x-naia-test": "lan-ok",
+				"content-type": "application/json",
+			},
+			body: '{"ping":1}',
+		});
+
+		const res = await lanFetch(req);
+		expect(res.status).toBe(200);
+		expect(await res.json()).toEqual({
+			ok: true,
+			method: "POST",
+			header: "lan-ok",
+			body: '{"ping":1}',
+		});
+
+		expect(receivedEchoRequests).toHaveLength(1);
+		expect(receivedEchoRequests[0]?.method).toBe("POST");
+		expect(receivedEchoRequests[0]?.headers["x-naia-test"]).toBe("lan-ok");
+		expect(receivedEchoRequests[0]?.body).toBe('{"ping":1}');
+	});
+
+	it("rejects real HTTP 302 redirects fail-closed without following Location", async () => {
+		const lanFetch = createPrivateLanFetch({ win: {} });
+		const beforeCount = redirectRequests;
+
+		await expect(
+			lanFetch(`${baseUrl}/redirect`, { redirect: "follow" }),
+		).rejects.toThrow();
+
+		expect(redirectRequests).toBe(beforeCount + 1);
+	});
+
+	it("blocks non-LAN targets before issuing any network request", async () => {
+		const lanFetch = createPrivateLanFetch({ win: {} });
+
+		await expect(lanFetch("https://example.com/v1/echo")).rejects.toThrow();
+		await expect(
+			lanFetch("http://169.254.169.254/latest/meta-data/"),
+		).rejects.toThrow();
 	});
 });

@@ -273,9 +273,16 @@ public class NaiaLanBridgePlugin extends Plugin {
                     return;
                 }
 
-                long contentLength = conn.getContentLengthLong();
-                if (contentLength > MAX_RESPONSE_BYTES) {
-                    throw new IOException("Response exceeds 8 MiB private LAN bridge limit");
+                String contentLengthHeader = conn.getHeaderField("Content-Length");
+                if (contentLengthHeader != null) {
+                    try {
+                        long declaredLength = Long.parseLong(contentLengthHeader.trim());
+                        if (declaredLength > MAX_RESPONSE_BYTES) {
+                            throw new IOException("Response exceeds 8 MiB private LAN bridge limit");
+                        }
+                    } catch (NumberFormatException ignored) {
+                        // Fall back to streaming byte cap below.
+                    }
                 }
 
                 InputStream stream = (status >= 200 && status <= 299)
