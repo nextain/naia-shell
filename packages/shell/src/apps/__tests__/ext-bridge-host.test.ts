@@ -3,18 +3,26 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebHttpAppStoreAdapter } from "../../lib/app-store-adapter";
 import { saveConfig } from "../../lib/config";
 import {
+	type CapacitorNaiaExtBridgePlugin,
 	EXT_BRIDGE_CHANNEL,
 	type ExtBridgePlatformAdapter,
 	type ExtBridgeSaveCopyCommitResult,
 	type ExtBridgeTwoPhasePrepareResult,
 	type TempRecoveryMetadata,
+	base64ToUint8Array,
 	computeAccountScopeHash,
 	createDefaultExtBridgePlatformAdapter,
 	createInMemoryExtBridgeDraftStore,
+	createWebIndexedDbDraftStore,
 	purgeExtBridgeDraftsForApp,
 	setExtBridgeDraftStoreForTests,
 	sha256HexUtf8,
+	uint8ArrayToBase64,
 } from "../../lib/ext-bridge-adapter";
+import {
+	WEB_REMOTE_KEY_STORAGE_KEY,
+	WEB_REMOTE_USER_ID_STORAGE_KEY,
+} from "../../lib/web-runtime/web-auth";
 import { installExtBridgeHost } from "../generic-installed/ext-bridge-host";
 
 const APP_ID = "land.naia.word";
@@ -161,6 +169,18 @@ function createUnsupportedAdapter(
 
 describe("naia-ext-bridge:v1 (v1.2) host security & contract suite", () => {
 	const disposers: Array<() => void> = [];
+	const originalCapacitorDescriptor = Object.getOwnPropertyDescriptor(
+		window,
+		"Capacitor",
+	);
+	const originalIndexedDbDescriptor = Object.getOwnPropertyDescriptor(
+		globalThis,
+		"indexedDB",
+	);
+	const originalIdbKeyRangeDescriptor = Object.getOwnPropertyDescriptor(
+		globalThis,
+		"IDBKeyRange",
+	);
 
 	beforeEach(() => {
 		localStorage.clear();
@@ -174,6 +194,29 @@ describe("naia-ext-bridge:v1 (v1.2) host security & contract suite", () => {
 		vi.useRealTimers();
 		setExtBridgeDraftStoreForTests(null);
 		localStorage.clear();
+		if (originalCapacitorDescriptor) {
+			Object.defineProperty(window, "Capacitor", originalCapacitorDescriptor);
+		} else {
+			delete (window as unknown as Record<string, unknown>).Capacitor;
+		}
+		if (originalIndexedDbDescriptor) {
+			Object.defineProperty(
+				globalThis,
+				"indexedDB",
+				originalIndexedDbDescriptor,
+			);
+		} else {
+			delete (globalThis as unknown as Record<string, unknown>).indexedDB;
+		}
+		if (originalIdbKeyRangeDescriptor) {
+			Object.defineProperty(
+				globalThis,
+				"IDBKeyRange",
+				originalIdbKeyRangeDescriptor,
+			);
+		} else {
+			delete (globalThis as unknown as Record<string, unknown>).IDBKeyRange;
+		}
 	});
 
 	// -------------------------------------------------------------------------
@@ -664,10 +707,10 @@ describe("naia-ext-bridge:v1 (v1.2) host security & contract suite", () => {
 	});
 
 	// -------------------------------------------------------------------------
-	// Case 7: draftSync.put QUOTA_EXCEEDED + LRU maxSnapshots + TTL expiry
+	// Case 7: draftSync.put QUOTA_EXCEEDED + genuine LRU maxSnapshots + TTL expiry
 	// -------------------------------------------------------------------------
-	it("7. returns QUOTA_EXCEEDED on per-app quota overflow and enforces LRU maxSnapshots eviction & TTL expiry pruning", async () => {
-		let nowMs = 1_700_000_000_000;
+	it("7. returns QUOTA_EXCEEDED on per-app quota overflow and enforces genuine LRU maxSnapshots eviction (get updates recency without mutating savedAtMs) & TTL expiry pruning", async () => {
+		let nowMs = 1_000;
 		const store = createInMemoryExtBridgeDraftStore({
 			quotaBytes: 60,
 			maxSnapshots: 2,
@@ -689,28 +732,30 @@ describe("naia-ext-bridge:v1 (v1.2) host security & contract suite", () => {
 		const k2 = "new:00000002-0000-0000-0000-000000000002";
 		const k3 = "new:00000003-0000-0000-0000-000000000003";
 
-		// Put 1 (20 bytes)
+		// t=1000: Put k1 (20 bytes)
 		harness.dispatchFromFrame({
 			channel: EXT_BRIDGE_CHANNEL,
 			requestId: "q-put-1",
 			action: "draftSync",
 			payload: {
 				op: "put",
-				record: makeDraftRecord(k1, { savedAtMs: nowMs }),
+				record: makeDraftRecord(k1, { savedAtMs: 1_000 }),
 				bytes: new Uint8Array(20).fill(1),
 				docRevision: 1,
 			},
 		});
-		expect(await harness.waitForMessage((m) => m.requestId === "q-put-1")).toMatchObject({ ok: true });
+		expect(
+			await harness.waitForMessage((m) => m.requestId === "q-put-1"),
+		).toMatchObject({ ok: true });
 
-		// Put 2 (50 bytes -> 20 + 50 = 70 > 60 => QUOTA_EXCEEDED)
+		// Put overflow (50 bytes -> 20 + 50 = 70 > 60 => QUOTA_EXCEEDED)
 		harness.dispatchFromFrame({
 			channel: EXT_BRIDGE_CHANNEL,
 			requestId: "q-put-overflow",
 			action: "draftSync",
 			payload: {
 				op: "put",
-				record: makeDraftRecord(k2, { savedAtMs: nowMs + 10 }),
+				record: makeDraftRecord(k2, { savedAtMs: 1_500 }),
 				bytes: new Uint8Array(50).fill(2),
 				docRevision: 1,
 			},
@@ -723,46 +768,78 @@ describe("naia-ext-bridge:v1 (v1.2) host security & contract suite", () => {
 			errorCode: "QUOTA_EXCEEDED",
 		});
 
-		// Put 2 (20 bytes) and Put 3 (20 bytes) -> within 60 quota, triggers LRU eviction of k1 (maxSnapshots=2)
-		nowMs += 1_000;
+		// t=2000: Put k2 (20 bytes)
+		nowMs = 2_000;
 		harness.dispatchFromFrame({
 			channel: EXT_BRIDGE_CHANNEL,
 			requestId: "q-put-2",
 			action: "draftSync",
 			payload: {
 				op: "put",
-				record: makeDraftRecord(k2, { savedAtMs: nowMs }),
+				record: makeDraftRecord(k2, { savedAtMs: 2_000 }),
 				bytes: new Uint8Array(20).fill(2),
 				docRevision: 1,
 			},
 		});
-		expect(await harness.waitForMessage((m) => m.requestId === "q-put-2")).toMatchObject({ ok: true });
+		expect(
+			await harness.waitForMessage((m) => m.requestId === "q-put-2"),
+		).toMatchObject({ ok: true });
 
-		nowMs += 1_000;
+		// t=3000: get(k1) touches k1 recency without mutating k1.savedAtMs (still 1000)
+		nowMs = 3_000;
+		harness.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "q-get-k1-touch",
+			action: "draftSync",
+			payload: { op: "get", docKey: k1 },
+		});
+		const touchReply = await harness.waitForMessage(
+			(m) => m.requestId === "q-get-k1-touch",
+		);
+		expect(touchReply).toMatchObject({ ok: true });
+		expect((touchReply.record as TempRecoveryMetadata).savedAtMs).toBe(1_000);
+
+		// t=4000: Put k3 (20 bytes) -> MUST evict k2 (least recently used), NOT k1 (oldest saved)!
+		nowMs = 4_000;
 		harness.dispatchFromFrame({
 			channel: EXT_BRIDGE_CHANNEL,
 			requestId: "q-put-3",
 			action: "draftSync",
 			payload: {
 				op: "put",
-				record: makeDraftRecord(k3, { savedAtMs: nowMs }),
+				record: makeDraftRecord(k3, { savedAtMs: 4_000 }),
 				bytes: new Uint8Array(20).fill(3),
 				docRevision: 1,
 			},
 		});
-		expect(await harness.waitForMessage((m) => m.requestId === "q-put-3")).toMatchObject({ ok: true });
+		expect(
+			await harness.waitForMessage((m) => m.requestId === "q-put-3"),
+		).toMatchObject({ ok: true });
 
+		// Verify k2 was evicted
+		harness.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "q-get-k2-evicted",
+			action: "draftSync",
+			payload: { op: "get", docKey: k2 },
+		});
+		expect(
+			await harness.waitForMessage((m) => m.requestId === "q-get-k2-evicted"),
+		).toMatchObject({ ok: true, record: null });
+
+		// Verify list() returns [k3, k1] ordered by savedAtMs DESC and k1 retains savedAtMs === 1000
 		harness.dispatchFromFrame({
 			channel: EXT_BRIDGE_CHANNEL,
 			requestId: "q-list-lru",
 			action: "draftSync",
 			payload: { op: "list" },
 		});
-		const lruList = await harness.waitForMessage((m) => m.requestId === "q-list-lru");
-		expect((lruList.records as TempRecoveryMetadata[]).map((r) => r.docKey)).toEqual([
-			k3,
-			k2,
-		]);
+		const lruList = await harness.waitForMessage(
+			(m) => m.requestId === "q-list-lru",
+		);
+		const lruRecords = lruList.records as TempRecoveryMetadata[];
+		expect(lruRecords.map((r) => r.docKey)).toEqual([k3, k1]);
+		expect(lruRecords[1].savedAtMs).toBe(1_000);
 
 		// Advance clock past 7-day TTL -> list & get prune expired entries
 		nowMs += 8 * 24 * 60 * 60 * 1000;
@@ -772,7 +849,9 @@ describe("naia-ext-bridge:v1 (v1.2) host security & contract suite", () => {
 			action: "draftSync",
 			payload: { op: "get", docKey: k3 },
 		});
-		const expiredGet = await harness.waitForMessage((m) => m.requestId === "q-get-expired");
+		const expiredGet = await harness.waitForMessage(
+			(m) => m.requestId === "q-get-expired",
+		);
 		expect(expiredGet).toMatchObject({ ok: true, record: null });
 
 		harness.dispatchFromFrame({
@@ -781,7 +860,9 @@ describe("naia-ext-bridge:v1 (v1.2) host security & contract suite", () => {
 			action: "draftSync",
 			payload: { op: "list" },
 		});
-		const expiredList = await harness.waitForMessage((m) => m.requestId === "q-list-expired");
+		const expiredList = await harness.waitForMessage(
+			(m) => m.requestId === "q-list-expired",
+		);
 		expect(expiredList.records).toEqual([]);
 	});
 
@@ -1457,5 +1538,987 @@ describe("naia-ext-bridge:v1 (v1.2) host security & contract suite", () => {
 		// Default adapter remains dependency-free and functional
 		const defaultAdapter = createDefaultExtBridgePlatformAdapter(store);
 		expect(defaultAdapter.saveCommitMode).toBe("unsupported");
+	});
+
+	// -------------------------------------------------------------------------
+	// Case 14: Fail-closed live-account verification (explicit options.accountId)
+	// -------------------------------------------------------------------------
+	it("14. fails closed when explicit options.accountId has no matching live web user (paid & non-paid apps), and succeeds only when live web user matches", async () => {
+		const store = createInMemoryExtBridgeDraftStore();
+		const adapter = createUnsupportedAdapter(store);
+		const docKey = "new:14141414-2222-3333-4444-555555555555";
+		const alphaScope = await computeAccountScopeHash("acct-alpha");
+
+		// Pre-seed a draft under acct-alpha to verify zero unauthorized reads/writes
+		await store.put(
+			alphaScope,
+			"land.naia.llm-atlas",
+			makeDraftRecord(docKey),
+			makeZipBytes("alpha-secret"),
+		);
+
+		// (a) Paid app mounted with explicit accountId="acct-alpha" while NO live web user exists -> PERMISSION_DENIED
+		const paidNoLive = createMockFrame();
+		disposers.push(
+			installExtBridgeHost(
+				paidNoLive.frame,
+				FRAME_SRC,
+				"land.naia.llm-atlas",
+				["storage"],
+				{ adapter, accountId: "acct-alpha" },
+			),
+		);
+		paidNoLive.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "paid-nolive-list",
+			action: "draftSync",
+			payload: { op: "list" },
+		});
+		paidNoLive.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "paid-nolive-put",
+			action: "draftSync",
+			payload: {
+				op: "put",
+				record: makeDraftRecord("new:14141414-9999-3333-4444-555555555555"),
+				bytes: makeZipBytes("unauthorized"),
+				docRevision: 1,
+			},
+		});
+		expect(
+			await paidNoLive.waitForMessage((m) => m.requestId === "paid-nolive-list"),
+		).toMatchObject({ ok: false, errorCode: "PERMISSION_DENIED" });
+		expect(
+			await paidNoLive.waitForMessage((m) => m.requestId === "paid-nolive-put"),
+		).toMatchObject({ ok: false, errorCode: "PERMISSION_DENIED" });
+		// Existing alpha record untouched & no unauthorized write occurred
+		expect(
+			(await store.list(alphaScope, "land.naia.llm-atlas")).records.map(
+				(r) => r.docKey,
+			),
+		).toEqual([docKey]);
+
+		// (b) Non-paid app mounted with explicit accountId="acct-alpha" while NO live web user exists -> PERMISSION_DENIED
+		const freeNoLive = createMockFrame();
+		disposers.push(
+			installExtBridgeHost(freeNoLive.frame, FRAME_SRC, APP_ID, ["storage"], {
+				adapter,
+				accountId: "acct-alpha",
+			}),
+		);
+		freeNoLive.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "free-nolive-put",
+			action: "draftSync",
+			payload: {
+				op: "put",
+				record: makeDraftRecord(docKey),
+				bytes: makeZipBytes("unauthorized-free"),
+				docRevision: 1,
+			},
+		});
+		expect(
+			await freeNoLive.waitForMessage((m) => m.requestId === "free-nolive-put"),
+		).toMatchObject({ ok: false, errorCode: "PERMISSION_DENIED" });
+		expect((await store.list(alphaScope, APP_ID)).records).toHaveLength(0);
+
+		// (c) Paid app mounted with explicit accountId="acct-alpha" AND live localStorage user = "acct-alpha" -> SUCCEEDS
+		localStorage.setItem(WEB_REMOTE_USER_ID_STORAGE_KEY, "acct-alpha");
+		const paidLive = createMockFrame();
+		disposers.push(
+			installExtBridgeHost(
+				paidLive.frame,
+				FRAME_SRC,
+				"land.naia.llm-atlas",
+				["storage"],
+				{ adapter, accountId: "acct-alpha" },
+			),
+		);
+		paidLive.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "paid-live-list",
+			action: "draftSync",
+			payload: { op: "list" },
+		});
+		const liveList = await paidLive.waitForMessage(
+			(m) => m.requestId === "paid-live-list",
+		);
+		expect(liveList).toMatchObject({ ok: true });
+		expect((liveList.records as TempRecoveryMetadata[]).map((r) => r.docKey)).toEqual([
+			docKey,
+		]);
+
+		// Switch live web user to acct-beta -> fails closed + purges acct-alpha drafts
+		localStorage.setItem(WEB_REMOTE_USER_ID_STORAGE_KEY, "acct-beta");
+		paidLive.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "paid-switched-list",
+			action: "draftSync",
+			payload: { op: "list" },
+		});
+		expect(
+			await paidLive.waitForMessage((m) => m.requestId === "paid-switched-list"),
+		).toMatchObject({ ok: false, errorCode: "PERMISSION_DENIED" });
+		expect(
+			(await store.list(alphaScope, "land.naia.llm-atlas")).records,
+		).toHaveLength(0);
+	});
+
+	// -------------------------------------------------------------------------
+	// Case 15: Preserve drafts on same-account login/credential refresh; purge on revocation/logout/switch
+	// -------------------------------------------------------------------------
+	it("15. preserves recovery drafts on same-account naia-web-auth-changed / credential refresh, and purges on active token revocation, logout, or account switch", async () => {
+		const store = createInMemoryExtBridgeDraftStore();
+		const adapter = createUnsupportedAdapter(store);
+		const docKey = "new:15151515-2222-3333-4444-555555555555";
+
+		// 1) Same-account credential refresh preserves drafts
+		localStorage.setItem(WEB_REMOTE_USER_ID_STORAGE_KEY, "user-a");
+		localStorage.setItem(
+			WEB_REMOTE_KEY_STORAGE_KEY,
+			"gw-initial-key-123456",
+		);
+		const frame1 = createMockFrame();
+		const dispose1 = installExtBridgeHost(
+			frame1.frame,
+			FRAME_SRC,
+			APP_ID,
+			["storage"],
+			{ adapter },
+		);
+		disposers.push(dispose1);
+
+		frame1.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "refresh-put",
+			action: "draftSync",
+			payload: {
+				op: "put",
+				record: makeDraftRecord(docKey),
+				bytes: makeZipBytes("keep-me"),
+				docRevision: 1,
+			},
+		});
+		expect(
+			await frame1.waitForMessage((m) => m.requestId === "refresh-put"),
+		).toMatchObject({ ok: true });
+
+		// Refresh credential for SAME account "user-a" + dispatch both events
+		localStorage.setItem(
+			WEB_REMOTE_KEY_STORAGE_KEY,
+			"gw-refreshed-key-123456",
+		);
+		window.dispatchEvent(new CustomEvent("naia-web-auth-changed"));
+		window.dispatchEvent(
+			new StorageEvent("storage", {
+				key: WEB_REMOTE_KEY_STORAGE_KEY,
+				oldValue: "gw-initial-key-123456",
+				newValue: "gw-refreshed-key-123456",
+			}),
+		);
+		await flushMicrotasks();
+
+		// Saved drafts remain intact and bridge stays active
+		frame1.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "refresh-get",
+			action: "draftSync",
+			payload: { op: "get", docKey },
+		});
+		const getAfterRefresh = await frame1.waitForMessage(
+			(m) => m.requestId === "refresh-get",
+		);
+		expect(getAfterRefresh).toMatchObject({ ok: true });
+		expect((getAfterRefresh.record as TempRecoveryMetadata).docKey).toBe(docKey);
+
+		frame1.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "refresh-list",
+			action: "draftSync",
+			payload: { op: "list" },
+		});
+		const listAfterRefresh = await frame1.waitForMessage(
+			(m) => m.requestId === "refresh-list",
+		);
+		expect(listAfterRefresh).toMatchObject({ ok: true });
+		expect(
+			(listAfterRefresh.records as TempRecoveryMetadata[]).map((r) => r.docKey),
+		).toEqual([docKey]);
+
+		// 2) Active token revocation (remove WEB_REMOTE_KEY_STORAGE_KEY while user ID lingers) -> purge + PERMISSION_DENIED
+		localStorage.removeItem(WEB_REMOTE_KEY_STORAGE_KEY);
+		window.dispatchEvent(new CustomEvent("naia-web-auth-changed"));
+		await flushMicrotasks();
+
+		const scopeA = await computeAccountScopeHash("user-a");
+		expect((await store.list(scopeA, APP_ID)).records).toHaveLength(0);
+
+		frame1.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "revoked-list",
+			action: "draftSync",
+			payload: { op: "list" },
+		});
+		expect(
+			await frame1.waitForMessage((m) => m.requestId === "revoked-list"),
+		).toMatchObject({ ok: false, errorCode: "PERMISSION_DENIED" });
+		dispose1();
+
+		// 3) Logout & account switch ("user-a" -> "user-b") purge outgoing drafts
+		localStorage.setItem(WEB_REMOTE_USER_ID_STORAGE_KEY, "user-a");
+		localStorage.setItem(
+			WEB_REMOTE_KEY_STORAGE_KEY,
+			"gw-second-key-123456",
+		);
+		const frame2 = createMockFrame();
+		disposers.push(
+			installExtBridgeHost(frame2.frame, FRAME_SRC, APP_ID, ["storage"], {
+				adapter,
+			}),
+		);
+		frame2.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "logout-put",
+			action: "draftSync",
+			payload: {
+				op: "put",
+				record: makeDraftRecord(docKey, { docRevision: 2 }),
+				bytes: makeZipBytes("logout-secret"),
+				docRevision: 2,
+			},
+		});
+		expect(
+			await frame2.waitForMessage((m) => m.requestId === "logout-put"),
+		).toMatchObject({ ok: true });
+
+		// Logout
+		localStorage.removeItem(WEB_REMOTE_USER_ID_STORAGE_KEY);
+		localStorage.removeItem(WEB_REMOTE_KEY_STORAGE_KEY);
+		window.dispatchEvent(new CustomEvent("naia-web-auth-changed"));
+		await flushMicrotasks();
+
+		expect((await store.list(scopeA, APP_ID)).records).toHaveLength(0);
+		frame2.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "post-logout-list",
+			action: "draftSync",
+			payload: { op: "list" },
+		});
+		expect(
+			await frame2.waitForMessage((m) => m.requestId === "post-logout-list"),
+		).toMatchObject({ ok: false, errorCode: "PERMISSION_DENIED" });
+
+		// 4) Direct account switch ("user-a" -> "user-b") purges outgoing "user-a" drafts
+		localStorage.setItem(WEB_REMOTE_USER_ID_STORAGE_KEY, "user-a");
+		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "gw-third-key-123456");
+		const frameSwitch = createMockFrame();
+		disposers.push(
+			installExtBridgeHost(frameSwitch.frame, FRAME_SRC, APP_ID, ["storage"], {
+				adapter,
+			}),
+		);
+		frameSwitch.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "switch-put",
+			action: "draftSync",
+			payload: {
+				op: "put",
+				record: makeDraftRecord(docKey, { docRevision: 3 }),
+				bytes: makeZipBytes("switch-secret"),
+				docRevision: 3,
+			},
+		});
+		expect(
+			await frameSwitch.waitForMessage((m) => m.requestId === "switch-put"),
+		).toMatchObject({ ok: true });
+
+		// Switch directly to user-b -> user-a drafts purged, stale handle gets PERMISSION_DENIED, user-b sees 0 records
+		localStorage.setItem(WEB_REMOTE_USER_ID_STORAGE_KEY, "user-b");
+		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "gw-userb-key-123456");
+		window.dispatchEvent(new CustomEvent("naia-web-auth-changed"));
+		await flushMicrotasks();
+
+		expect((await store.list(scopeA, APP_ID)).records).toHaveLength(0);
+		frameSwitch.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "post-switch-stale",
+			action: "draftSync",
+			payload: { op: "list" },
+		});
+		expect(
+			await frameSwitch.waitForMessage(
+				(m) => m.requestId === "post-switch-stale",
+			),
+		).toMatchObject({ ok: false, errorCode: "PERMISSION_DENIED" });
+
+		const frameB = createMockFrame();
+		disposers.push(
+			installExtBridgeHost(frameB.frame, FRAME_SRC, APP_ID, ["storage"], {
+				adapter,
+			}),
+		);
+		frameB.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "userb-list",
+			action: "draftSync",
+			payload: { op: "list" },
+		});
+		expect(
+			await frameB.waitForMessage((m) => m.requestId === "userb-list"),
+		).toMatchObject({ ok: true, records: [] });
+	});
+
+	// -------------------------------------------------------------------------
+	// Case 16: Genuine LRU eviction in createWebIndexedDbDraftStore
+	// -------------------------------------------------------------------------
+	it("16. enforces genuine LRU eviction in createWebIndexedDbDraftStore (get updates recency without mutating savedAtMs)", async () => {
+		// Minimal spec-faithful in-test IndexedDB + IDBKeyRange stub
+		const backing = new Map<string, { key: unknown[]; value: unknown }>();
+		const keyId = (key: unknown[]) => JSON.stringify(key);
+		const compareTuple = (a: unknown[], b: unknown[]): number => {
+			const len = Math.min(a.length, b.length);
+			for (let i = 0; i < len; i++) {
+				const sa = String(a[i]);
+				const sb = String(b[i]);
+				if (sa < sb) return -1;
+				if (sa > sb) return 1;
+			}
+			return a.length - b.length;
+		};
+
+		class StubKeyRange {
+			constructor(
+				readonly lower: unknown[],
+				readonly upper: unknown[],
+			) {}
+			static bound(lower: unknown[], upper: unknown[]) {
+				return new StubKeyRange(lower, upper);
+			}
+		}
+
+		const makeReq = <T>(getResult: () => T) => {
+			const req: {
+				result: T | undefined;
+				error: Error | null;
+				onsuccess: ((ev?: unknown) => void) | null;
+				onerror: ((ev?: unknown) => void) | null;
+			} = { result: undefined, error: null, onsuccess: null, onerror: null };
+			queueMicrotask(() => {
+				try {
+					req.result = getResult();
+					req.onsuccess?.({});
+				} catch (err) {
+					req.error = err instanceof Error ? err : new Error(String(err));
+					req.onerror?.({});
+				}
+			});
+			return req;
+		};
+
+		const storeNames = new Set<string>();
+		const stubDb = {
+			objectStoreNames: {
+				contains: (name: string) => storeNames.has(name),
+			},
+			createObjectStore: (name: string) => {
+				storeNames.add(name);
+				return {};
+			},
+			transaction: () => {
+				let aborted = false;
+				const tx: {
+					oncomplete: (() => void) | null;
+					onerror: (() => void) | null;
+					onabort: (() => void) | null;
+					error: Error | null;
+					abort: () => void;
+					objectStore: () => unknown;
+				} = {
+					oncomplete: null,
+					onerror: null,
+					onabort: null,
+					error: null,
+					abort: () => {
+						aborted = true;
+						queueMicrotask(() => tx.onabort?.());
+					},
+					objectStore: () => ({
+						get: (key: unknown[]) =>
+							makeReq(() => {
+								const hit = backing.get(keyId(key));
+								return hit ? structuredClone(hit.value) : undefined;
+							}),
+						getKey: (key: unknown[]) =>
+							makeReq(() => (backing.has(keyId(key)) ? key : undefined)),
+						put: (value: unknown, key: unknown[]) => {
+							backing.set(keyId(key), {
+								key: [...key],
+								value: structuredClone(value),
+							});
+							return makeReq(() => key);
+						},
+						delete: (key: unknown[]) => {
+							backing.delete(keyId(key));
+							return makeReq(() => undefined);
+						},
+						openCursor: (range?: StubKeyRange) => {
+							const req: {
+								result: unknown;
+								error: Error | null;
+								onsuccess: (() => void) | null;
+								onerror: (() => void) | null;
+							} = {
+								result: null,
+								error: null,
+								onsuccess: null,
+								onerror: null,
+							};
+							const items = Array.from(backing.values())
+								.filter(
+									(item) =>
+										!range ||
+										(compareTuple(item.key, range.lower) >= 0 &&
+											compareTuple(item.key, range.upper) <= 0),
+								)
+								.sort((a, b) => compareTuple(a.key, b.key));
+							let idx = 0;
+							const step = () => {
+								queueMicrotask(() => {
+									if (idx >= items.length) {
+										req.result = null;
+										req.onsuccess?.();
+										return;
+									}
+									const current = items[idx++];
+									req.result = {
+										key: current.key,
+										value: structuredClone(current.value),
+										delete: () => {
+											backing.delete(keyId(current.key));
+										},
+										continue: () => step(),
+									};
+									req.onsuccess?.();
+								});
+							};
+							step();
+							return req;
+						},
+					}),
+				};
+				setTimeout(() => {
+					if (!aborted) tx.oncomplete?.();
+				}, 0);
+				return tx;
+			},
+		};
+
+		Object.defineProperty(globalThis, "IDBKeyRange", {
+			value: StubKeyRange,
+			configurable: true,
+			writable: true,
+		});
+		Object.defineProperty(globalThis, "indexedDB", {
+			value: {
+				open: () => {
+					const req: {
+						result: unknown;
+						error: Error | null;
+						onupgradeneeded: (() => void) | null;
+						onsuccess: (() => void) | null;
+						onerror: (() => void) | null;
+					} = {
+						result: stubDb,
+						error: null,
+						onupgradeneeded: null,
+						onsuccess: null,
+						onerror: null,
+					};
+					queueMicrotask(() => {
+						req.onupgradeneeded?.();
+						req.onsuccess?.();
+					});
+					return req;
+				},
+			},
+			configurable: true,
+			writable: true,
+		});
+
+		let nowMs = 1_000;
+		const idbStore = createWebIndexedDbDraftStore({
+			maxSnapshots: 2,
+			ttlDays: 7,
+			now: () => nowMs,
+		});
+		const scope = await computeAccountScopeHash("idb-user");
+		const k1 = "new:16000001-0000-0000-0000-000000000001";
+		const k2 = "new:16000002-0000-0000-0000-000000000002";
+		const k3 = "new:16000003-0000-0000-0000-000000000003";
+
+		// t=1000: put(k1)
+		await idbStore.put(
+			scope,
+			APP_ID,
+			makeDraftRecord(k1, { savedAtMs: 1_000 }),
+			makeZipBytes("idb-1"),
+		);
+		// t=2000: put(k2)
+		nowMs = 2_000;
+		await idbStore.put(
+			scope,
+			APP_ID,
+			makeDraftRecord(k2, { savedAtMs: 2_000 }),
+			makeZipBytes("idb-2"),
+		);
+		// t=3000: get(k1) touches k1 recency without mutating savedAtMs
+		nowMs = 3_000;
+		const touched = await idbStore.get(scope, APP_ID, k1);
+		expect(touched.record?.savedAtMs).toBe(1_000);
+
+		// t=4000: put(k3) -> MUST evict k2 (least recently used), NOT k1!
+		nowMs = 4_000;
+		await idbStore.put(
+			scope,
+			APP_ID,
+			makeDraftRecord(k3, { savedAtMs: 4_000 }),
+			makeZipBytes("idb-3"),
+		);
+
+		expect((await idbStore.get(scope, APP_ID, k2)).record).toBeNull();
+		const k1After = await idbStore.get(scope, APP_ID, k1);
+		expect(k1After.record?.savedAtMs).toBe(1_000);
+		const k3After = await idbStore.get(scope, APP_ID, k3);
+		expect(k3After.record?.savedAtMs).toBe(4_000);
+
+		const listed = await idbStore.list(scope, APP_ID);
+		expect(listed.records.map((r) => r.docKey)).toEqual([k3, k1]);
+	});
+
+	// -------------------------------------------------------------------------
+	// Case 17: End-to-end JSON-serializable Capacitor native plugin boundary
+	// -------------------------------------------------------------------------
+	it("17. exercises 100% JSON-serializable CapacitorNaiaExtBridgePlugin end-to-end through createDefaultExtBridgePlatformAdapter() and installExtBridgeHost()", async () => {
+		const jsonRoundTrip = <T>(val: T): T =>
+			val === undefined ? val : (JSON.parse(JSON.stringify(val)) as T);
+
+		// Helper that enforces strict JSON-only serialization on every native plugin call
+		const wrapJsonRpc = <Args, Ret>(
+			fn: (args: Args) => Promise<Ret> | Ret,
+		): ((args: Args) => Promise<Ret>) => {
+			return async (args: Args) => {
+				const serializedArgs = jsonRoundTrip(args);
+				const res = await fn(serializedArgs);
+				return jsonRoundTrip(res);
+			};
+		};
+
+		// (a) atomic_export full commit + pre-present cancel + openFile/shareFile/draftSync byte-exact base64 round-trip
+		const stagedFiles = new Map<string, { fileName: string; bytesBase64: string; docRevision?: number }>();
+		const nativeDrafts = new Map<string, { record: TempRecoveryMetadata; bytesBase64: string }>();
+		let stageCounter = 0;
+		const presentedStageIds: string[] = [];
+		const cleanedStageIds: string[] = [];
+		const sharedFiles: Array<{ fileName: string; bytesBase64: string }> = [];
+
+		const sampleOpenBytes = makeZipBytes("native-opened-binary-\x00\xff\x7f");
+		const atomicPlugin: CapacitorNaiaExtBridgePlugin = {
+			saveCommitMode: "atomic_export",
+			openFile: wrapJsonRpc(async () => ({
+				ok: true as const,
+				fileName: "from-ios.docx",
+				bytesBase64: uint8ArrayToBase64(sampleOpenBytes),
+				source: "local-file" as const,
+				sourcePath: "inbox/from-ios.docx",
+			})),
+			stageAtomicExport: wrapJsonRpc(async (req) => {
+				const stageId = `stage-${++stageCounter}`;
+				stagedFiles.set(stageId, {
+					fileName: req.fileName,
+					bytesBase64: req.bytesBase64,
+					docRevision: req.docRevision,
+				});
+				return { ok: true as const, stageId };
+			}),
+			presentAtomicExport: wrapJsonRpc(async ({ stageId }) => {
+				presentedStageIds.push(stageId);
+				const staged = stagedFiles.get(stageId);
+				return {
+					ok: true as const,
+					confirmed: true,
+					savedPath: `/ios/${staged?.fileName ?? "unknown"}`,
+					docRevision: staged?.docRevision,
+				};
+			}),
+			cleanupAtomicExport: wrapJsonRpc(async ({ stageId }) => {
+				cleanedStageIds.push(stageId);
+				stagedFiles.delete(stageId);
+				return { ok: true };
+			}),
+			shareFile: wrapJsonRpc(async (req) => {
+				sharedFiles.push({
+					fileName: req.fileName,
+					bytesBase64: req.bytesBase64,
+				});
+				return {
+					ok: true as const,
+					shared: true,
+					completionStatus: "completed" as const,
+				};
+			}),
+			draftPut: wrapJsonRpc(async (args) => {
+				nativeDrafts.set(
+					`${args.accountScopeHash}:${args.appId}:${args.record.docKey}`,
+					{ record: args.record, bytesBase64: args.bytesBase64 },
+				);
+				return { savedAtMs: args.record.savedAtMs };
+			}),
+			draftGet: wrapJsonRpc(async (args) => {
+				const hit = nativeDrafts.get(
+					`${args.accountScopeHash}:${args.appId}:${args.docKey}`,
+				);
+				if (!hit) return { record: null };
+				return { record: hit.record, bytesBase64: hit.bytesBase64 };
+			}),
+		};
+
+		Object.defineProperty(window, "Capacitor", {
+			value: {
+				isNativePlatform: () => true,
+				getPlatform: () => "ios",
+				Plugins: { NaiaExtBridge: atomicPlugin },
+			},
+			configurable: true,
+			writable: true,
+		});
+
+		const iosAdapter = createDefaultExtBridgePlatformAdapter();
+		expect(iosAdapter.saveCommitMode).toBe("atomic_export");
+
+		const iosFrame = createMockFrame();
+		disposers.push(
+			installExtBridgeHost(
+				iosFrame.frame,
+				FRAME_SRC,
+				APP_ID,
+				["files.pick", "downloads", "files.share", "storage"],
+				{
+					adapter: iosAdapter,
+					accountId: "ios-user",
+					getAccountId: () => "ios-user",
+				},
+			),
+		);
+
+		// (a1) atomic_export full commit
+		const saveBytes = makeZipBytes("ios-atomic-save-payload");
+		iosFrame.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "cap-ae-commit",
+			action: "saveCopy",
+			payload: {
+				fileName: "ios-out.docx",
+				mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+				bytes: saveBytes,
+				docRevision: 11,
+				supportsCommitHandshake: true,
+			},
+		});
+		await iosFrame.waitForMessage(
+			(m) => m.requestId === "cap-ae-commit" && m.event === "readyToPresent",
+		);
+		iosFrame.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "cap-ae-cp",
+			action: "commitPresent",
+			payload: { targetRequestId: "cap-ae-commit" },
+		});
+		const aeFinal = await iosFrame.waitForMessage(
+			(m) => m.requestId === "cap-ae-commit" && m.ok === true,
+		);
+		expect(aeFinal).toMatchObject({
+			ok: true,
+			confirmed: true,
+			savedPath: "/ios/ios-out.docx",
+			docRevision: 11,
+		});
+		expect(presentedStageIds).toEqual(["stage-1"]);
+		expect(cleanedStageIds).toEqual(["stage-1"]);
+
+		// (a2) atomic_export pre-present cancel
+		iosFrame.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "cap-ae-cancel",
+			action: "saveCopy",
+			payload: {
+				fileName: "cancel-me.docx",
+				mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+				bytes: saveBytes,
+				supportsCommitHandshake: true,
+			},
+		});
+		await iosFrame.waitForMessage(
+			(m) => m.requestId === "cap-ae-cancel" && m.event === "readyToPresent",
+		);
+		iosFrame.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "cap-ae-cancel-cmd",
+			action: "cancel",
+			payload: { targetRequestId: "cap-ae-cancel" },
+		});
+		expect(
+			await iosFrame.waitForMessage(
+				(m) => m.requestId === "cap-ae-cancel" && m.ok === false,
+			),
+		).toMatchObject({ ok: false, errorCode: "CANCELLED" });
+		expect(presentedStageIds).toEqual(["stage-1"]); // stage-2 NEVER presented
+		expect(cleanedStageIds).toEqual(["stage-1", "stage-2"]);
+
+		// (a3) openFile, shareFile, and draftSync.put/get byte-exact base64 round-trip
+		iosFrame.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "cap-open",
+			action: "openFile",
+			payload: { accept: [".docx"] },
+		});
+		const openRes = await iosFrame.waitForMessage(
+			(m) => m.requestId === "cap-open",
+		);
+		expect(openRes).toMatchObject({
+			ok: true,
+			fileName: "from-ios.docx",
+			sourcePath: "inbox/from-ios.docx",
+		});
+		expect(Array.from(openRes.bytes as Uint8Array)).toEqual(
+			Array.from(sampleOpenBytes),
+		);
+
+		const sharePayloadBytes = makeZipBytes("share-binary-\x01\x02\xfe\xff");
+		iosFrame.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "cap-share",
+			action: "shareFile",
+			payload: {
+				fileName: "shared.docx",
+				mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+				bytes: sharePayloadBytes,
+			},
+		});
+		expect(
+			await iosFrame.waitForMessage((m) => m.requestId === "cap-share"),
+		).toMatchObject({ ok: true, shared: true, completionStatus: "completed" });
+		expect(
+			Array.from(base64ToUint8Array(sharedFiles[0].bytesBase64)),
+		).toEqual(Array.from(sharePayloadBytes));
+
+		const capDocKey = "new:17171717-2222-3333-4444-555555555555";
+		const draftPayloadBytes = new Uint8Array(70_000); // > 32 KiB chunk size to exercise chunked base64
+		for (let i = 0; i < draftPayloadBytes.length; i++) {
+			draftPayloadBytes[i] = i & 0xff;
+		}
+		iosFrame.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "cap-draft-put",
+			action: "draftSync",
+			payload: {
+				op: "put",
+				record: makeDraftRecord(capDocKey, { savedAtMs: 55_555 }),
+				bytes: draftPayloadBytes,
+				docRevision: 1,
+			},
+		});
+		expect(
+			await iosFrame.waitForMessage((m) => m.requestId === "cap-draft-put"),
+		).toMatchObject({ ok: true, savedAtMs: 55_555 });
+
+		iosFrame.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "cap-draft-get",
+			action: "draftSync",
+			payload: { op: "get", docKey: capDocKey },
+		});
+		const capDraftGet = await iosFrame.waitForMessage(
+			(m) => m.requestId === "cap-draft-get",
+		);
+		expect(capDraftGet).toMatchObject({ ok: true });
+		expect(Array.from(capDraftGet.bytes as Uint8Array)).toEqual(
+			Array.from(draftPayloadBytes),
+		);
+
+		// (b) two_phase full commit + pre-commit cancel
+		let sessionCounter = 0;
+		const sessions = new Map<string, { fileName: string; docRevision?: number }>();
+		const committedSessions: string[] = [];
+		const abortedSessions: string[] = [];
+
+		const twoPhasePlugin: CapacitorNaiaExtBridgePlugin = {
+			saveCommitMode: "two_phase",
+			prepareTwoPhaseSave: wrapJsonRpc(async (req) => {
+				const sessionId = `sess-${++sessionCounter}`;
+				sessions.set(sessionId, {
+					fileName: req.fileName,
+					docRevision: req.docRevision,
+				});
+				return { ok: true as const, sessionId };
+			}),
+			commitTwoPhaseSave: wrapJsonRpc(async ({ sessionId }) => {
+				committedSessions.push(sessionId);
+				const s = sessions.get(sessionId);
+				return {
+					ok: true as const,
+					confirmed: true,
+					savedPath: `/android/${s?.fileName ?? "unknown"}`,
+					docRevision: s?.docRevision,
+				};
+			}),
+			abortTwoPhaseSave: wrapJsonRpc(async ({ sessionId }) => {
+				abortedSessions.push(sessionId);
+				sessions.delete(sessionId);
+				return { ok: true };
+			}),
+		};
+
+		Object.defineProperty(window, "Capacitor", {
+			value: {
+				isNativePlatform: () => true,
+				getPlatform: () => "android",
+				Plugins: { NaiaExtBridge: twoPhasePlugin },
+			},
+			configurable: true,
+			writable: true,
+		});
+
+		const androidAdapter = createDefaultExtBridgePlatformAdapter();
+		expect(androidAdapter.saveCommitMode).toBe("two_phase");
+		const androidFrame = createMockFrame();
+		disposers.push(
+			installExtBridgeHost(
+				androidFrame.frame,
+				FRAME_SRC,
+				APP_ID,
+				["downloads"],
+				{
+					adapter: androidAdapter,
+					accountId: "android-user",
+					getAccountId: () => "android-user",
+				},
+			),
+		);
+
+		// (b1) two_phase full commit
+		androidFrame.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "cap-tp-commit",
+			action: "saveCopy",
+			payload: {
+				fileName: "android-out.docx",
+				mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+				bytes: saveBytes,
+				docRevision: 22,
+				supportsCommitHandshake: true,
+			},
+		});
+		await androidFrame.waitForMessage(
+			(m) => m.requestId === "cap-tp-commit" && m.event === "readyToCommit",
+		);
+		androidFrame.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "cap-tp-cs",
+			action: "commitSave",
+			payload: { targetRequestId: "cap-tp-commit" },
+		});
+		expect(
+			await androidFrame.waitForMessage(
+				(m) => m.requestId === "cap-tp-commit" && m.ok === true,
+			),
+		).toMatchObject({
+			ok: true,
+			confirmed: true,
+			savedPath: "/android/android-out.docx",
+			docRevision: 22,
+		});
+		expect(committedSessions).toEqual(["sess-1"]);
+		expect(abortedSessions).toEqual([]);
+
+		// (b2) two_phase pre-commit cancel
+		androidFrame.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "cap-tp-cancel",
+			action: "saveCopy",
+			payload: {
+				fileName: "android-cancel.docx",
+				mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+				bytes: saveBytes,
+				supportsCommitHandshake: true,
+			},
+		});
+		await androidFrame.waitForMessage(
+			(m) => m.requestId === "cap-tp-cancel" && m.event === "readyToCommit",
+		);
+		androidFrame.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "cap-tp-cancel-cmd",
+			action: "cancel",
+			payload: { targetRequestId: "cap-tp-cancel" },
+		});
+		expect(
+			await androidFrame.waitForMessage(
+				(m) => m.requestId === "cap-tp-cancel" && m.ok === false,
+			),
+		).toMatchObject({ ok: false, errorCode: "CANCELLED" });
+		expect(committedSessions).toEqual(["sess-1"]); // sess-2 NOT committed
+		expect(abortedSessions).toEqual(["sess-2"]);
+
+		// (c) Partial-triplet plugin falls back to UNSUPPORTED_HOST
+		const partialPlugin: CapacitorNaiaExtBridgePlugin = {
+			saveCommitMode: "atomic_export",
+			stageAtomicExport: wrapJsonRpc(async () => ({
+				ok: true as const,
+				stageId: "partial-1",
+			})),
+			// Missing presentAtomicExport & cleanupAtomicExport!
+		};
+		Object.defineProperty(window, "Capacitor", {
+			value: {
+				isNativePlatform: () => true,
+				getPlatform: () => "ios",
+				Plugins: { NaiaExtBridge: partialPlugin },
+			},
+			configurable: true,
+			writable: true,
+		});
+		const partialAdapter = createDefaultExtBridgePlatformAdapter();
+		expect(partialAdapter.saveCommitMode).toBe("unsupported");
+
+		const partialFrame = createMockFrame();
+		disposers.push(
+			installExtBridgeHost(
+				partialFrame.frame,
+				FRAME_SRC,
+				APP_ID,
+				["downloads"],
+				{
+					adapter: partialAdapter,
+					accountId: "ios-user",
+					getAccountId: () => "ios-user",
+				},
+			),
+		);
+		partialFrame.dispatchFromFrame({
+			channel: EXT_BRIDGE_CHANNEL,
+			requestId: "cap-partial-save",
+			action: "saveCopy",
+			payload: {
+				fileName: "partial.docx",
+				mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+				bytes: saveBytes,
+				supportsCommitHandshake: true,
+			},
+		});
+		expect(
+			await partialFrame.waitForMessage(
+				(m) => m.requestId === "cap-partial-save",
+			),
+		).toMatchObject({ ok: false, errorCode: "UNSUPPORTED_HOST" });
 	});
 });

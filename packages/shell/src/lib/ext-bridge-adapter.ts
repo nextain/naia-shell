@@ -478,6 +478,38 @@ export async function computeAccountScopeHash(
 }
 
 // ---------------------------------------------------------------------------
+// Stack-Safe Base64 Helpers (zero `node:*` imports; browser/WebView/jsdom)
+// ---------------------------------------------------------------------------
+
+const BASE64_CHUNK_SIZE = 32 * 1024;
+
+export function uint8ArrayToBase64(bytes: Uint8Array): string {
+	if (bytes.byteLength === 0) return "";
+	const chunks: string[] = [];
+	for (let offset = 0; offset < bytes.byteLength; offset += BASE64_CHUNK_SIZE) {
+		const end = Math.min(offset + BASE64_CHUNK_SIZE, bytes.byteLength);
+		let binary = "";
+		for (let i = offset; i < end; i++) {
+			binary += String.fromCharCode(bytes[i]);
+		}
+		chunks.push(binary);
+	}
+	return btoa(chunks.join(""));
+}
+
+export function base64ToUint8Array(b64: string): Uint8Array {
+	if (typeof b64 !== "string") {
+		throw new Error("Invalid base64 payload: expected string");
+	}
+	const binary = atob(b64);
+	const out = new Uint8Array(binary.length);
+	for (let i = 0; i < binary.length; i++) {
+		out[i] = binary.charCodeAt(i);
+	}
+	return out;
+}
+
+// ---------------------------------------------------------------------------
 // In-Memory Draft Store (deterministic test & fallback implementation)
 // ---------------------------------------------------------------------------
 
@@ -488,6 +520,17 @@ interface StoredDraftEntry {
 	record: TempRecoveryMetadata;
 	bytes: Uint8Array;
 	savedAtMs: number;
+	lastAccessedAtMs?: number;
+	lastAccessSeq?: number;
+}
+
+function compareLruAsc(a: StoredDraftEntry, b: StoredDraftEntry): number {
+	return (
+		(a.lastAccessedAtMs ?? a.savedAtMs) -
+			(b.lastAccessedAtMs ?? b.savedAtMs) ||
+		(a.lastAccessSeq ?? 0) - (b.lastAccessSeq ?? 0) ||
+		a.savedAtMs - b.savedAtMs
+	);
 }
 
 function cloneMetadata(record: TempRecoveryMetadata): TempRecoveryMetadata {
@@ -528,6 +571,7 @@ export function createInMemoryExtBridgeDraftStore(
 	const cfg = normalizeStoreOptions(opts);
 	const ttlMs = cfg.ttlDays * 24 * 60 * 60 * 1000;
 	const entries = new Map<string, StoredDraftEntry>();
+	let accessSeq = 0;
 	const makeKey = (accountScopeHash: string, appId: string, docKey: string) =>
 		`${accountScopeHash}\u0000${appId}\u0000${docKey}`;
 
@@ -575,6 +619,8 @@ export function createInMemoryExtBridgeDraftStore(
 				entries.delete(k);
 				return { record: null };
 			}
+			entry.lastAccessedAtMs = nowMs;
+			entry.lastAccessSeq = ++accessSeq;
 			return {
 				record: cloneMetadata(entry.record),
 				bytes: new Uint8Array(entry.bytes),
@@ -667,11 +713,13 @@ export function createInMemoryExtBridgeDraftStore(
 				record: storedRecord,
 				bytes: copy,
 				savedAtMs,
+				lastAccessedAtMs: nowMs,
+				lastAccessSeq: ++accessSeq,
 			});
 
 			// Enforce per-(accountScopeHash, appId) LRU snapshot count cap.
 			if (appEntries.length + 1 > cfg.maxSnapshots) {
-				appEntries.sort((a, b) => a[1].savedAtMs - b[1].savedAtMs);
+				appEntries.sort((a, b) => compareLruAsc(a[1], b[1]));
 				const toEvict = appEntries.length + 1 - cfg.maxSnapshots;
 				for (let i = 0; i < toEvict; i++) {
 					entries.delete(appEntries[i][0]);
@@ -763,6 +811,7 @@ export function createWebIndexedDbDraftStore(
 	const cfg = normalizeStoreOptions(opts);
 	const ttlMs = cfg.ttlDays * 24 * 60 * 60 * 1000;
 	let dbPromise: Promise<IDBDatabase> | null = null;
+	let accessSeq = 0;
 
 	const openDb = (): Promise<IDBDatabase> => {
 		if (dbPromise) return dbPromise;
@@ -879,6 +928,9 @@ export function createWebIndexedDbDraftStore(
 					await idbTxDone(tx);
 					return { record: null };
 				}
+				entry.lastAccessedAtMs = nowMs;
+				entry.lastAccessSeq = ++accessSeq;
+				store.put(entry, key);
 				await idbTxDone(tx);
 				return {
 					record: cloneMetadata(entry.record),
@@ -989,12 +1041,14 @@ export function createWebIndexedDbDraftStore(
 					record: storedRecord,
 					bytes: new Uint8Array(bytes),
 					savedAtMs,
+					lastAccessedAtMs: nowMs,
+					lastAccessSeq: ++accessSeq,
 				};
 
 				store.put(entry, [accountScopeHash, appId, record.docKey]);
 
 				if (survivingOther.length + 1 > cfg.maxSnapshots) {
-					survivingOther.sort((a, b) => a.entry.savedAtMs - b.entry.savedAtMs);
+					survivingOther.sort((a, b) => compareLruAsc(a.entry, b.entry));
 					const toEvict = survivingOther.length + 1 - cfg.maxSnapshots;
 					for (let i = 0; i < toEvict; i++) {
 						store.delete(survivingOther[i].key);
@@ -1085,23 +1139,65 @@ export function createWebIndexedDbDraftStore(
 }
 
 // ---------------------------------------------------------------------------
-// Capacitor Native Plugin Bridge (zero `@capacitor/*` imports)
+// Capacitor Native Plugin Bridge (zero `@capacitor/*` imports, 100% JSON RPC)
 // ---------------------------------------------------------------------------
 
-interface CapacitorNaiaExtBridgePlugin {
+export interface CapacitorNaiaExtBridgePlugin {
 	saveCommitMode?: ExtBridgeSaveCommitMode;
 	openFile?: (
 		req: ExtBridgeOpenFileRequest,
-	) => Promise<ExtBridgeOpenFileAdapterResult>;
-	prepareTwoPhaseSave?: (
-		req: ExtBridgeSaveCopyRequest,
-	) => Promise<ExtBridgeTwoPhasePrepareResult>;
-	stageAtomicExport?: (
-		req: ExtBridgeSaveCopyRequest,
-	) => Promise<ExtBridgeAtomicExportStageResult>;
-	shareFile?: (
-		req: ExtBridgeShareFileRequest,
-	) => Promise<ExtBridgeShareFileAdapterResult>;
+	) => Promise<
+		| {
+				ok: true;
+				fileName: string;
+				bytesBase64: string;
+				source?: "host-file" | "local-file";
+				sourcePath?: string | null;
+		  }
+		| {
+				ok: false;
+				errorCode: ExtBridgeErrorCode;
+				error: string;
+		  }
+	>;
+	prepareTwoPhaseSave?: (req: {
+		fileName: string;
+		mimeType: string;
+		bytesBase64: string;
+		suggestedPath?: string;
+		docRevision?: number;
+	}) => Promise<
+		| { ok: true; sessionId: string }
+		| { ok: false; errorCode: ExtBridgeErrorCode; error: string }
+	>;
+	commitTwoPhaseSave?: (args: {
+		sessionId: string;
+	}) => Promise<ExtBridgeSaveCopyCommitResult>;
+	abortTwoPhaseSave?: (args: {
+		sessionId: string;
+	}) => Promise<{ ok?: boolean } | void>;
+	stageAtomicExport?: (req: {
+		fileName: string;
+		mimeType: string;
+		bytesBase64: string;
+		suggestedPath?: string;
+		docRevision?: number;
+	}) => Promise<
+		| { ok: true; stageId: string }
+		| { ok: false; errorCode: ExtBridgeErrorCode; error: string }
+	>;
+	presentAtomicExport?: (args: {
+		stageId: string;
+	}) => Promise<ExtBridgeSaveCopyCommitResult>;
+	cleanupAtomicExport?: (args: {
+		stageId: string;
+	}) => Promise<{ ok?: boolean } | void>;
+	shareFile?: (req: {
+		fileName: string;
+		mimeType: string;
+		bytesBase64: string;
+		title?: string;
+	}) => Promise<ExtBridgeShareFileAdapterResult>;
 	draftProbe?: (args: {
 		accountScopeHash: string;
 		appId: string;
@@ -1110,7 +1206,10 @@ interface CapacitorNaiaExtBridgePlugin {
 		accountScopeHash: string;
 		appId: string;
 		docKey: string;
-	}) => Promise<ExtBridgeDraftGetResult>;
+	}) => Promise<{
+		record: TempRecoveryMetadata | null;
+		bytesBase64?: string;
+	}>;
 	draftList?: (args: {
 		accountScopeHash: string;
 		appId: string;
@@ -1120,7 +1219,7 @@ interface CapacitorNaiaExtBridgePlugin {
 		accountScopeHash: string;
 		appId: string;
 		record: TempRecoveryMetadata;
-		bytes: Uint8Array;
+		bytesBase64: string;
 	}) => Promise<ExtBridgeDraftPutResult>;
 	draftDiscard?: (args: {
 		accountScopeHash: string;
@@ -1179,17 +1278,41 @@ function createCapacitorPlatformAdapter(
 			typeof plugin.draftProbe === "function"
 				? plugin.draftProbe({ accountScopeHash, appId })
 				: fallbackStore.probe(accountScopeHash, appId),
-		get: (accountScopeHash, appId, docKey) =>
-			typeof plugin.draftGet === "function"
-				? plugin.draftGet({ accountScopeHash, appId, docKey })
-				: fallbackStore.get(accountScopeHash, appId, docKey),
+		get: async (accountScopeHash, appId, docKey) => {
+			if (typeof plugin.draftGet !== "function") {
+				return fallbackStore.get(accountScopeHash, appId, docKey);
+			}
+			const res = await plugin.draftGet({ accountScopeHash, appId, docKey });
+			if (!res.record) {
+				return { record: null };
+			}
+			if (res.bytesBase64 === undefined) {
+				return { record: res.record };
+			}
+			try {
+				return {
+					record: res.record,
+					bytes: base64ToUint8Array(res.bytesBase64),
+				};
+			} catch (err) {
+				throw new ExtBridgeDraftStoreError(
+					"IO_ERROR",
+					`Invalid base64 payload from native draftGet: ${err instanceof Error ? err.message : String(err)}`,
+				);
+			}
+		},
 		list: (accountScopeHash, appId, keyPrefix) =>
 			typeof plugin.draftList === "function"
 				? plugin.draftList({ accountScopeHash, appId, keyPrefix })
 				: fallbackStore.list(accountScopeHash, appId, keyPrefix),
 		put: (accountScopeHash, appId, record, bytes) =>
 			typeof plugin.draftPut === "function"
-				? plugin.draftPut({ accountScopeHash, appId, record, bytes })
+				? plugin.draftPut({
+						accountScopeHash,
+						appId,
+						record,
+						bytesBase64: uint8ArrayToBase64(bytes),
+					})
 				: fallbackStore.put(accountScopeHash, appId, record, bytes),
 		discard: (accountScopeHash, appId, docKey) =>
 			typeof plugin.draftDiscard === "function"
@@ -1211,34 +1334,152 @@ function createCapacitorPlatformAdapter(
 		},
 	};
 
-	const saveCommitMode: ExtBridgeSaveCommitMode =
-		plugin.saveCommitMode ??
-		(typeof plugin.stageAtomicExport === "function"
+	const hasTwoPhase =
+		typeof plugin.prepareTwoPhaseSave === "function" &&
+		typeof plugin.commitTwoPhaseSave === "function" &&
+		typeof plugin.abortTwoPhaseSave === "function";
+	const hasAtomicExport =
+		typeof plugin.stageAtomicExport === "function" &&
+		typeof plugin.presentAtomicExport === "function" &&
+		typeof plugin.cleanupAtomicExport === "function";
+
+	let saveCommitMode: ExtBridgeSaveCommitMode;
+	if (plugin.saveCommitMode === "atomic_export") {
+		saveCommitMode = hasAtomicExport ? "atomic_export" : "unsupported";
+	} else if (plugin.saveCommitMode === "two_phase") {
+		saveCommitMode = hasTwoPhase ? "two_phase" : "unsupported";
+	} else if (plugin.saveCommitMode === "unsupported") {
+		saveCommitMode = "unsupported";
+	} else {
+		saveCommitMode = hasAtomicExport
 			? "atomic_export"
-			: typeof plugin.prepareTwoPhaseSave === "function"
+			: hasTwoPhase
 				? "two_phase"
-				: "unsupported");
+				: "unsupported";
+	}
 
 	return {
 		saveCommitMode,
 		draftStore,
-		openFile: (req) =>
-			typeof plugin.openFile === "function"
-				? plugin.openFile(req)
-				: Promise.resolve({
-						ok: false,
-						errorCode: "UNSUPPORTED_HOST",
-						error: "Native openFile is not available on this host",
-					}),
-		...(typeof plugin.prepareTwoPhaseSave === "function"
-			? { prepareTwoPhaseSave: (req) => plugin.prepareTwoPhaseSave!(req) }
+		openFile: async (req) => {
+			if (typeof plugin.openFile !== "function") {
+				return {
+					ok: false,
+					errorCode: "UNSUPPORTED_HOST",
+					error: "Native openFile is not available on this host",
+				};
+			}
+			const res = await plugin.openFile(req);
+			if (!res.ok) {
+				return res;
+			}
+			try {
+				const bytes = base64ToUint8Array(res.bytesBase64);
+				return {
+					ok: true,
+					fileName: res.fileName,
+					bytes,
+					...(res.source !== undefined ? { source: res.source } : {}),
+					...(res.sourcePath !== undefined
+						? { sourcePath: res.sourcePath }
+						: {}),
+				};
+			} catch (err) {
+				return {
+					ok: false,
+					errorCode: "IO_ERROR",
+					error: `Invalid base64 payload from native openFile: ${err instanceof Error ? err.message : String(err)}`,
+				};
+			}
+		},
+		...(hasTwoPhase
+			? {
+					prepareTwoPhaseSave: async (
+						req: ExtBridgeSaveCopyRequest,
+					): Promise<ExtBridgeTwoPhasePrepareResult> => {
+						const res = await plugin.prepareTwoPhaseSave!({
+							fileName: req.fileName,
+							mimeType: req.mimeType,
+							bytesBase64: uint8ArrayToBase64(req.bytes),
+							...(req.suggestedPath !== undefined
+								? { suggestedPath: req.suggestedPath }
+								: {}),
+							...(req.docRevision !== undefined
+								? { docRevision: req.docRevision }
+								: {}),
+						});
+						if (!res.ok) {
+							return res;
+						}
+						if (
+							typeof res.sessionId !== "string" ||
+							res.sessionId.trim().length === 0
+						) {
+							return {
+								ok: false,
+								errorCode: "IO_ERROR",
+								error: "Native prepareTwoPhaseSave returned empty sessionId",
+							};
+						}
+						const sessionId = res.sessionId;
+						return {
+							ok: true,
+							commitWrite: () => plugin.commitTwoPhaseSave!({ sessionId }),
+							abort: async () => {
+								await plugin.abortTwoPhaseSave!({ sessionId });
+							},
+						};
+					},
+				}
 			: {}),
-		...(typeof plugin.stageAtomicExport === "function"
-			? { stageAtomicExport: (req) => plugin.stageAtomicExport!(req) }
+		...(hasAtomicExport
+			? {
+					stageAtomicExport: async (
+						req: ExtBridgeSaveCopyRequest,
+					): Promise<ExtBridgeAtomicExportStageResult> => {
+						const res = await plugin.stageAtomicExport!({
+							fileName: req.fileName,
+							mimeType: req.mimeType,
+							bytesBase64: uint8ArrayToBase64(req.bytes),
+							...(req.suggestedPath !== undefined
+								? { suggestedPath: req.suggestedPath }
+								: {}),
+							...(req.docRevision !== undefined
+								? { docRevision: req.docRevision }
+								: {}),
+						});
+						if (!res.ok) {
+							return res;
+						}
+						if (
+							typeof res.stageId !== "string" ||
+							res.stageId.trim().length === 0
+						) {
+							return {
+								ok: false,
+								errorCode: "IO_ERROR",
+								error: "Native stageAtomicExport returned empty stageId",
+							};
+						}
+						const stageId = res.stageId;
+						return {
+							ok: true,
+							present: () => plugin.presentAtomicExport!({ stageId }),
+							cleanup: async () => {
+								await plugin.cleanupAtomicExport!({ stageId });
+							},
+						};
+					},
+				}
 			: {}),
 		shareFile: (req) =>
 			typeof plugin.shareFile === "function"
-				? plugin.shareFile(req)
+				? plugin.shareFile({
+						fileName: req.fileName,
+						mimeType: req.mimeType,
+						bytesBase64: uint8ArrayToBase64(req.bytes),
+						...(req.title !== undefined ? { title: req.title } : {}),
+					})
 				: Promise.resolve({
 						ok: false,
 						errorCode: "UNSUPPORTED_HOST",

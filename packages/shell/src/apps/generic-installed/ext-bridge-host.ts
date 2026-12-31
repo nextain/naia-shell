@@ -36,6 +36,7 @@ import {
 	WEB_REMOTE_KEY_STORAGE_KEY,
 	WEB_REMOTE_USER_ID_STORAGE_KEY,
 	getWebAuthenticatedUserId,
+	isWebAuthenticated,
 } from "../../lib/web-runtime/web-auth";
 
 const ALLOWED_FRAME_SCHEMES = new Set(["https:", "http:", "tauri:", "asset:"]);
@@ -172,13 +173,19 @@ export function installExtBridgeHost(
 
 	const isPaidApp = isPaidStoreOnlyApp(appId);
 	const hasExplicitGetter = typeof options?.getAccountId === "function";
-	const initialWebUserId = normalizeAccountId(getWebAuthenticatedUserId());
+	const resolveLiveAccountId = (): string | null =>
+		normalizeAccountId(
+			hasExplicitGetter
+				? options!.getAccountId!()
+				: getWebAuthenticatedUserId(),
+		);
+	const initialLiveAccountId = resolveLiveAccountId();
 	const boundAccountId: string | null =
 		options?.accountId !== undefined
 			? normalizeAccountId(options.accountId)
-			: hasExplicitGetter
-				? normalizeAccountId(options.getAccountId!())
-				: initialWebUserId;
+			: initialLiveAccountId;
+	const initialBindingMatchedLive = boundAccountId === initialLiveAccountId;
+	let sawWebAuthKey = !hasExplicitGetter && isWebAuthenticated();
 
 	const boundScopeHashPromise = computeAccountScopeHash(
 		boundAccountId,
@@ -248,6 +255,13 @@ export function installExtBridgeHost(
 				error: `Authenticated account is required for paid app ${appId}`,
 			};
 		}
+		if (!initialBindingMatchedLive) {
+			handleStale = true;
+			return {
+				ok: false,
+				error: "Bound account does not match live authenticated session",
+			};
+		}
 		if (handleStale) {
 			if (purgePromise) await purgePromise;
 			return {
@@ -255,28 +269,26 @@ export function installExtBridgeHost(
 				error: "Account session changed; bridge handle is stale",
 			};
 		}
-		if (hasExplicitGetter) {
-			const live = normalizeAccountId(options!.getAccountId!());
-			if (live !== boundAccountId) {
+		const liveAccountId = resolveLiveAccountId();
+		if (
+			!hasExplicitGetter &&
+			liveAccountId === boundAccountId &&
+			isWebAuthenticated()
+		) {
+			sawWebAuthKey = true;
+		}
+		const webTokenRevoked =
+			!hasExplicitGetter && sawWebAuthKey && !isWebAuthenticated();
+		if (liveAccountId !== boundAccountId || webTokenRevoked) {
+			if (boundAccountId !== null) {
 				await triggerStaleAndPurge();
-				return {
-					ok: false,
-					error: "Account session changed; outgoing account drafts purged",
-				};
+			} else {
+				handleStale = true;
 			}
-		} else {
-			const currentWebUserId = normalizeAccountId(getWebAuthenticatedUserId());
-			const expectedWebUserId =
-				options?.accountId !== undefined && initialWebUserId === null
-					? null
-					: boundAccountId;
-			if (currentWebUserId !== expectedWebUserId) {
-				await triggerStaleAndPurge();
-				return {
-					ok: false,
-					error: "Account session changed; outgoing account drafts purged",
-				};
-			}
+			return {
+				ok: false,
+				error: "Account session changed or revoked; bridge handle invalidated",
+			};
 		}
 		const scopeHash = await boundScopeHashPromise;
 		return { ok: true, scopeHash };
@@ -1484,20 +1496,41 @@ export function installExtBridgeHost(
 		})();
 	};
 
-	const onAuthChanged = (): void => {
+	const evaluateLiveAuthTransition = (): void => {
+		if (disposed || !initialBindingMatchedLive) return;
+		const liveAccountId = resolveLiveAccountId();
+		if (liveAccountId === boundAccountId) {
+			if (!hasExplicitGetter && isWebAuthenticated()) {
+				sawWebAuthKey = true;
+				return;
+			}
+			if (!hasExplicitGetter && sawWebAuthKey && !isWebAuthenticated()) {
+				if (boundAccountId !== null) {
+					void triggerStaleAndPurge();
+				} else {
+					handleStale = true;
+				}
+			}
+			return;
+		}
 		if (boundAccountId !== null) {
 			void triggerStaleAndPurge();
+		} else {
+			handleStale = true;
 		}
+	};
+
+	const onAuthChanged = (): void => {
+		evaluateLiveAuthTransition();
 	};
 
 	const onAuthStorage = (event: StorageEvent): void => {
 		if (
-			boundAccountId !== null &&
-			(event.key === null ||
-				event.key === WEB_REMOTE_KEY_STORAGE_KEY ||
-				event.key === WEB_REMOTE_USER_ID_STORAGE_KEY)
+			event.key === null ||
+			event.key === WEB_REMOTE_KEY_STORAGE_KEY ||
+			event.key === WEB_REMOTE_USER_ID_STORAGE_KEY
 		) {
-			void triggerStaleAndPurge();
+			evaluateLiveAuthTransition();
 		}
 	};
 
