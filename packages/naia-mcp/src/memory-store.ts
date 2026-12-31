@@ -33,6 +33,18 @@ export interface SearchMemoryInput {
 	limit?: number;
 }
 
+export interface DeleteMemoryInput {
+	id: string;
+	namespace?: string;
+}
+
+export interface DeleteMemoryResult {
+	deleted: boolean;
+	id: string;
+	namespace: string;
+	remaining: number;
+}
+
 export interface OrgSyncBundle {
 	version: 1;
 	namespace: string;
@@ -249,6 +261,67 @@ export class MemoryStore {
 		});
 
 		return scored.slice(0, limit);
+	}
+
+	async deleteMemory(input: DeleteMemoryInput): Promise<DeleteMemoryResult> {
+		const namespace = input.namespace ?? this.defaultNamespace;
+		validateNamespace(namespace);
+		const id = typeof input.id === "string" ? input.id.trim() : "";
+		if (id.length === 0) {
+			throw new Error("Memory id must be a non-empty string");
+		}
+
+		const entries = await this.loadNamespaceEntries(namespace);
+		const nextEntries = entries.filter((entry) => entry.id !== id);
+		const deleted = nextEntries.length !== entries.length;
+		if (deleted) {
+			await this.persistNamespaceEntries(namespace, nextEntries);
+		}
+
+		return {
+			deleted,
+			id,
+			namespace,
+			remaining: nextEntries.length,
+		};
+	}
+
+	async listEntries(namespace?: string): Promise<MemoryEntry[]> {
+		const targetNamespace = namespace ?? this.defaultNamespace;
+		validateNamespace(targetNamespace);
+		const entries = await this.loadNamespaceEntries(targetNamespace);
+		return entries
+			.slice()
+			.sort((a, b) => b.updatedAt - a.updatedAt)
+			.map((entry) => ({
+				...entry,
+				content: maskSecrets(entry.content),
+			}));
+	}
+
+	async listNamespaces(): Promise<string[]> {
+		const namespaces = new Set<string>([this.defaultNamespace]);
+		let fileNames: string[];
+		try {
+			fileNames = await fs.readdir(this.stateDir);
+		} catch {
+			return Array.from(namespaces).sort((a, b) => a.localeCompare(b));
+		}
+
+		for (const fileName of fileNames) {
+			if (fileName === "memory-personal.json") {
+				namespaces.add("personal");
+				continue;
+			}
+			const orgMatch = /^memory-org-([a-z0-9_-]{1,48})\.json$/.exec(fileName);
+			if (orgMatch) {
+				const candidate = `org:${orgMatch[1]}`;
+				validateNamespace(candidate);
+				namespaces.add(candidate);
+			}
+		}
+
+		return Array.from(namespaces).sort((a, b) => a.localeCompare(b));
 	}
 
 	async exportOrgSyncBundle(orgNamespace: string): Promise<OrgSyncBundle> {

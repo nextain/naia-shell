@@ -2,7 +2,7 @@
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
-import { AxStore, KbStore, McpProtocolServer, MemoryStore } from "../dist/index.js";
+import { AxStore, KbStore, McpProtocolServer, MemoryStore, SkillRouter } from "../dist/index.js";
 
 function formatHelpText() {
 	return [
@@ -11,6 +11,9 @@ function formatHelpText() {
 		"Options:",
 		"  --state-dir <dir>            State directory path",
 		"  --workspace-allow <dir>      Allowed workspace directory (repeatable)",
+		"  --skill-dir <dir>            Workspace-trust skill directory (repeatable)",
+		"  --official-skill-dir <dir>   Official-trust skill directory (repeatable)",
+		"  --external-skill-dir <dir>   External-trust skill directory (repeatable)",
 		"  --default-namespace <name>   Default memory namespace (default: personal)",
 		"  --allow-browser              Enable browser tools",
 		"  -h, --help                   Show this help message and exit",
@@ -23,6 +26,7 @@ function parseArgs(argv) {
 		help: false,
 		stateDir: "",
 		workspaceAllow: [],
+		skillRoots: [],
 		defaultNamespace: "personal",
 		allowBrowser: false,
 	};
@@ -43,6 +47,21 @@ function parseArgs(argv) {
 			case "--workspace-allow":
 				if (next === undefined) throw new Error("--workspace-allow requires a value");
 				opts.workspaceAllow.push(next);
+				i += 1;
+				break;
+			case "--skill-dir":
+				if (next === undefined) throw new Error("--skill-dir requires a value");
+				opts.skillRoots.push({ dir: next, trustLevel: "workspace" });
+				i += 1;
+				break;
+			case "--official-skill-dir":
+				if (next === undefined) throw new Error("--official-skill-dir requires a value");
+				opts.skillRoots.push({ dir: next, trustLevel: "official" });
+				i += 1;
+				break;
+			case "--external-skill-dir":
+				if (next === undefined) throw new Error("--external-skill-dir requires a value");
+				opts.skillRoots.push({ dir: next, trustLevel: "external" });
 				i += 1;
 				break;
 			case "--default-namespace":
@@ -83,11 +102,15 @@ async function main() {
 	const axStore = await AxStore.create({
 		stateDir: opts.stateDir,
 	});
+	const skillRouter = new SkillRouter({
+		skillRoots: opts.skillRoots,
+	});
 
 	const server = new McpProtocolServer({
 		memoryStore,
 		kbStore,
 		axStore,
+		skillRouter,
 		defaultNamespace: opts.defaultNamespace,
 		browser: { allowBrowser: opts.allowBrowser },
 	});

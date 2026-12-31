@@ -1,8 +1,31 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import zlib from "node:zlib";
+import { maskSecrets } from "./memory-store.js";
 
 const BLOCKED_PATH_SEGMENTS = new Set(["data-private", ".ssh", "keys"]);
 const SKIP_WALK_DIRS = new Set(["node_modules", ".git", "dist"]);
+const DEFAULT_MAX_FILE_BYTES = 10 * 1024 * 1024;
+const DEFAULT_MAX_CHARS = 16_000;
+const MIN_MAX_CHARS = 256;
+const MAX_MAX_CHARS = 32_000;
+const MAX_ZIP_ENTRIES = 256;
+const MAX_ZIP_UNCOMPRESSED_XML_BYTES = 2 * 1024 * 1024;
+
+export const SUPPORTED_DOC_EXTENSIONS = [
+	".md",
+	".txt",
+	".json",
+	".csv",
+	".yaml",
+	".yml",
+	".docx",
+	".hwpx",
+] as const;
+
+export type SupportedDocExtension = (typeof SUPPORTED_DOC_EXTENSIONS)[number];
+
+const SUPPORTED_DOC_EXTENSION_SET = new Set<string>(SUPPORTED_DOC_EXTENSIONS);
 
 export interface KbStoreOptions {
 	workspaceAllow: string[];
@@ -18,6 +41,26 @@ export interface KbSearchResult {
 export interface KbCompileResult {
 	sources: string[];
 	summary: string;
+}
+
+export interface AllowedDocumentDescriptor {
+	rootIndex: number;
+	relPath: string;
+	ext: SupportedDocExtension;
+	sizeBytes: number;
+}
+
+export interface KbReadDocOptions {
+	maxChars?: number;
+	maxFileBytes?: number;
+}
+
+export interface KbReadDocResult {
+	path: string;
+	format: string;
+	content: string;
+	totalChars: number;
+	truncated: boolean;
 }
 
 function hasBlockedSegment(filePath: string): boolean {
@@ -56,6 +99,238 @@ function extractSnippet(content: string, query: string): string {
 	if (idx < 0) return clean.slice(0, 240);
 	const start = Math.max(0, idx - 60);
 	return clean.slice(start, start + 240);
+}
+
+interface ZipCentralEntry {
+	name: string;
+	flags: number;
+	compressionMethod: number;
+	compressedSize: number;
+	uncompressedSize: number;
+	localHeaderOffset: number;
+}
+
+function isUnsafeZipEntryName(name: string): boolean {
+	if (!name || name.includes("\0") || name.includes("\\") || name.startsWith("/")) {
+		return true;
+	}
+	const segments = name.split("/");
+	return segments.some((seg) => seg === "..");
+}
+
+function parseZipCentralDirectory(buf: Buffer): ZipCentralEntry[] {
+	if (buf.length < 22) {
+		throw new Error("Invalid ZIP archive: file too small");
+	}
+	const minOffset = Math.max(0, buf.length - 22 - 65535);
+	let eocdOffset = -1;
+	for (let pos = buf.length - 22; pos >= minOffset; pos--) {
+		if (buf.readUInt32LE(pos) === 0x06054b50) {
+			const commentLen = buf.readUInt16LE(pos + 20);
+			if (pos + 22 + commentLen === buf.length) {
+				eocdOffset = pos;
+				break;
+			}
+		}
+	}
+	if (eocdOffset < 0) {
+		throw new Error("Invalid ZIP archive: EOCD record not found");
+	}
+
+	const diskNum = buf.readUInt16LE(eocdOffset + 4);
+	const cdDisk = buf.readUInt16LE(eocdOffset + 6);
+	const entryCount = buf.readUInt16LE(eocdOffset + 10);
+	const cdSize = buf.readUInt32LE(eocdOffset + 12);
+	const cdOffset = buf.readUInt32LE(eocdOffset + 16);
+
+	if (
+		diskNum === 0xffff ||
+		cdDisk === 0xffff ||
+		entryCount === 0xffff ||
+		cdSize === 0xffffffff ||
+		cdOffset === 0xffffffff
+	) {
+		throw new Error("Unsupported ZIP64 archive");
+	}
+	if (diskNum !== 0 || cdDisk !== 0) {
+		throw new Error("Unsupported multi-disk ZIP archive");
+	}
+	if (entryCount > MAX_ZIP_ENTRIES) {
+		throw new Error(`ZIP archive exceeds maximum entry limit (${MAX_ZIP_ENTRIES})`);
+	}
+	if (cdOffset + cdSize > eocdOffset) {
+		throw new Error("Invalid ZIP archive: central directory out of bounds");
+	}
+
+	const entries: ZipCentralEntry[] = [];
+	const cdEnd = cdOffset + cdSize;
+	let offset = cdOffset;
+
+	for (let i = 0; i < entryCount; i++) {
+		if (offset + 46 > cdEnd) {
+			throw new Error("Invalid ZIP archive: truncated central directory entry");
+		}
+		if (buf.readUInt32LE(offset) !== 0x02014b50) {
+			throw new Error("Invalid ZIP archive: bad central directory signature");
+		}
+		const flags = buf.readUInt16LE(offset + 8);
+		if ((flags & 0x01) !== 0) {
+			throw new Error("Encrypted ZIP entries are not supported");
+		}
+		const compressionMethod = buf.readUInt16LE(offset + 10);
+		const compressedSize = buf.readUInt32LE(offset + 20);
+		const uncompressedSize = buf.readUInt32LE(offset + 24);
+		const fileNameLen = buf.readUInt16LE(offset + 28);
+		const extraLen = buf.readUInt16LE(offset + 30);
+		const commentLen = buf.readUInt16LE(offset + 32);
+		const localHeaderOffset = buf.readUInt32LE(offset + 42);
+
+		const nameStart = offset + 46;
+		const nameEnd = nameStart + fileNameLen;
+		if (nameEnd + extraLen + commentLen > cdEnd) {
+			throw new Error("Invalid ZIP archive: central directory entry overflows bounds");
+		}
+		const name = buf.subarray(nameStart, nameEnd).toString("utf8");
+		if (isUnsafeZipEntryName(name)) {
+			throw new Error(`Unsafe ZIP entry path rejected: ${name}`);
+		}
+
+		entries.push({
+			name,
+			flags,
+			compressionMethod,
+			compressedSize,
+			uncompressedSize,
+			localHeaderOffset,
+		});
+		offset = nameEnd + extraLen + commentLen;
+	}
+
+	return entries;
+}
+
+function extractZipEntriesText(buf: Buffer, targetEntries: ZipCentralEntry[]): string[] {
+	let remainingBudget = MAX_ZIP_UNCOMPRESSED_XML_BYTES;
+	const texts: string[] = [];
+
+	for (const entry of targetEntries) {
+		if (entry.localHeaderOffset + 30 > buf.length) {
+			throw new Error("Invalid ZIP archive: local file header out of bounds");
+		}
+		if (buf.readUInt32LE(entry.localHeaderOffset) !== 0x04034b50) {
+			throw new Error("Invalid ZIP archive: bad local file header signature");
+		}
+		const localFlags = buf.readUInt16LE(entry.localHeaderOffset + 6);
+		if ((localFlags & 0x01) !== 0) {
+			throw new Error("Encrypted ZIP entries are not supported");
+		}
+		const localNameLen = buf.readUInt16LE(entry.localHeaderOffset + 26);
+		const localExtraLen = buf.readUInt16LE(entry.localHeaderOffset + 28);
+		const dataStart = entry.localHeaderOffset + 30 + localNameLen + localExtraLen;
+		const dataEnd = dataStart + entry.compressedSize;
+		if (dataEnd > buf.length) {
+			throw new Error("Invalid ZIP archive: entry payload out of bounds");
+		}
+
+		const compressed = buf.subarray(dataStart, dataEnd);
+		let uncompressed: Buffer;
+		if (entry.compressionMethod === 0) {
+			if (compressed.length > remainingBudget) {
+				throw new Error("ZIP XML content exceeds 2 MiB uncompressed limit");
+			}
+			uncompressed = compressed;
+		} else if (entry.compressionMethod === 8) {
+			try {
+				uncompressed = zlib.inflateRawSync(compressed, { maxOutputLength: remainingBudget });
+			} catch (err) {
+				const code = (err as NodeJS.ErrnoException)?.code;
+				if (code === "ERR_BUFFER_TOO_LARGE") {
+					throw new Error("ZIP XML content exceeds 2 MiB uncompressed limit");
+				}
+				throw new Error(
+					`Failed to decompress ZIP entry "${entry.name}": ${err instanceof Error ? err.message : String(err)}`,
+				);
+			}
+		} else {
+			throw new Error(`Unsupported ZIP compression method: ${entry.compressionMethod}`);
+		}
+
+		remainingBudget -= uncompressed.length;
+		texts.push(uncompressed.toString("utf8"));
+	}
+
+	return texts;
+}
+
+function decodeXmlEntities(text: string): string {
+	return text
+		.replace(/&#x([0-9a-fA-F]+);/g, (full, hex: string) => {
+			const cp = Number.parseInt(hex, 16);
+			if (!Number.isInteger(cp) || cp < 0 || cp > 0x10ffff) return full;
+			try {
+				return String.fromCodePoint(cp);
+			} catch {
+				return full;
+			}
+		})
+		.replace(/&#(\d+);/g, (full, dec: string) => {
+			const cp = Number.parseInt(dec, 10);
+			if (!Number.isInteger(cp) || cp < 0 || cp > 0x10ffff) return full;
+			try {
+				return String.fromCodePoint(cp);
+			} catch {
+				return full;
+			}
+		})
+		.replace(/&lt;/g, "<")
+		.replace(/&gt;/g, ">")
+		.replace(/&quot;/g, '"')
+		.replace(/&apos;/g, "'")
+		.replace(/&amp;/g, "&");
+}
+
+function xmlToPlainText(xml: string): string {
+	const withBreaks = xml
+		.replace(/(<\/w:p>|<\/hp:p>|<\/p>|<w:br\s*\/?>|<hp:lineBreak\s*\/?>)/gi, "\n")
+		.replace(/<w:tab\s*\/?>/gi, "\t")
+		.replace(/<[^>]+>/g, "");
+	const decoded = decodeXmlEntities(withBreaks);
+	return decoded
+		.replace(/\r\n/g, "\n")
+		.split("\n")
+		.map((line) => line.replace(/[ \t]+$/g, ""))
+		.join("\n")
+		.replace(/\n{3,}/g, "\n\n")
+		.trim();
+}
+
+function extractDocxText(buf: Buffer): string {
+	const entries = parseZipCentralDirectory(buf);
+	const docEntry = entries.find((e) => e.name === "word/document.xml");
+	if (!docEntry) {
+		throw new Error("Invalid .docx archive: word/document.xml not found");
+	}
+	const [xml] = extractZipEntriesText(buf, [docEntry]);
+	return xmlToPlainText(xml);
+}
+
+function extractHwpxText(buf: Buffer): string {
+	const entries = parseZipCentralDirectory(buf);
+	const sectionEntries = entries
+		.filter((e) => /^Contents\/section\d+\.xml$/i.test(e.name))
+		.sort((a, b) => {
+			const numA = Number.parseInt(/section(\d+)\.xml$/i.exec(a.name)?.[1] ?? "0", 10);
+			const numB = Number.parseInt(/section(\d+)\.xml$/i.exec(b.name)?.[1] ?? "0", 10);
+			return numA - numB || a.name.localeCompare(b.name);
+		});
+	if (sectionEntries.length === 0) {
+		throw new Error("Invalid .hwpx archive: Contents/section*.xml not found");
+	}
+	const xmlParts = extractZipEntriesText(buf, sectionEntries);
+	return xmlParts
+		.map((xml) => xmlToPlainText(xml))
+		.filter((part) => part.length > 0)
+		.join("\n\n");
 }
 
 export class KbStore {
@@ -103,6 +378,184 @@ export class KbStore {
 			throw new Error(`Path escapes allowed workspace roots: ${targetPath}`);
 		}
 		return realTarget;
+	}
+
+	async assertAllowedDocPath(targetPath: string, cachedRoots?: string[]): Promise<string> {
+		if (!targetPath || typeof targetPath !== "string") {
+			throw new Error("Invalid document path");
+		}
+		if (hasBlockedSegment(targetPath)) {
+			throw new Error(`Access blocked for sensitive path: ${targetPath}`);
+		}
+		const roots = cachedRoots ?? (await this.resolveAllowedRoots());
+		if (roots.length === 0) {
+			throw new Error("No allowed workspace roots configured");
+		}
+
+		const realTarget = await fs.realpath(targetPath);
+		if (hasBlockedSegment(realTarget)) {
+			throw new Error(`Access blocked for sensitive resolved path: ${realTarget}`);
+		}
+		const ext = path.extname(realTarget).toLowerCase();
+		if (!SUPPORTED_DOC_EXTENSION_SET.has(ext)) {
+			throw new Error(
+				`Unsupported document extension "${ext}": allowed ${SUPPORTED_DOC_EXTENSIONS.join(", ")}`,
+			);
+		}
+
+		const allowed = roots.some((root) => isWithinRoot(realTarget, root));
+		if (!allowed) {
+			throw new Error(`Path escapes allowed workspace roots: ${targetPath}`);
+		}
+		return realTarget;
+	}
+
+	async resolveAllowedDocByRelative(rootIndex: number, relPath: string): Promise<string> {
+		if (!Number.isInteger(rootIndex) || rootIndex < 0) {
+			throw new Error(`Invalid KB root index: ${rootIndex}`);
+		}
+		if (
+			typeof relPath !== "string" ||
+			relPath.length === 0 ||
+			relPath.includes("\0") ||
+			relPath.startsWith("/") ||
+			relPath.startsWith("\\")
+		) {
+			throw new Error("Invalid KB relative path");
+		}
+		const normalizedRel = relPath.replaceAll("\\", "/");
+		if (normalizedRel.split("/").some((seg) => seg === ".." || seg === "")) {
+			throw new Error(`Unsafe KB relative path: ${relPath}`);
+		}
+		if (hasBlockedSegment(normalizedRel)) {
+			throw new Error(`Access blocked for sensitive path: ${relPath}`);
+		}
+
+		const roots = await this.resolveAllowedRoots();
+		if (rootIndex >= roots.length) {
+			throw new Error(`KB root index out of range: ${rootIndex}`);
+		}
+		const root = roots[rootIndex];
+		const candidate = path.resolve(root, normalizedRel);
+		return this.assertAllowedDocPath(candidate, [root]);
+	}
+
+	async listAllowedDocuments(limit = 50): Promise<AllowedDocumentDescriptor[]> {
+		const clampedLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+		const roots = await this.resolveAllowedRoots();
+		const descriptors: AllowedDocumentDescriptor[] = [];
+		const seenFiles = new Set<string>();
+
+		for (let rootIndex = 0; rootIndex < roots.length; rootIndex++) {
+			if (descriptors.length >= clampedLimit) break;
+			const root = roots[rootIndex];
+			const visitedDirs = new Set<string>();
+
+			const walk = async (dir: string): Promise<void> => {
+				if (descriptors.length >= clampedLimit) return;
+				if (hasBlockedSegment(dir)) return;
+				let realDir: string;
+				try {
+					realDir = await fs.realpath(dir);
+				} catch {
+					return;
+				}
+				if (hasBlockedSegment(realDir) || !isWithinRoot(realDir, root)) return;
+				if (visitedDirs.has(realDir)) return;
+				visitedDirs.add(realDir);
+
+				let entries;
+				try {
+					entries = await fs.readdir(realDir, { withFileTypes: true });
+				} catch {
+					return;
+				}
+				entries.sort((a, b) => a.name.localeCompare(b.name));
+
+				for (const entry of entries) {
+					if (descriptors.length >= clampedLimit) return;
+					const nameLower = entry.name.toLowerCase();
+					if (BLOCKED_PATH_SEGMENTS.has(nameLower) || SKIP_WALK_DIRS.has(nameLower)) {
+						continue;
+					}
+					const fullPath = path.join(realDir, entry.name);
+					if (entry.isDirectory()) {
+						await walk(fullPath);
+					} else if (entry.isFile() || entry.isSymbolicLink()) {
+						const ext = path.extname(nameLower);
+						if (!SUPPORTED_DOC_EXTENSION_SET.has(ext)) continue;
+						try {
+							const safeReal = await this.assertAllowedDocPath(fullPath, [root]);
+							if (seenFiles.has(safeReal)) continue;
+							const stat = await fs.stat(safeReal);
+							if (!stat.isFile()) continue;
+							seenFiles.add(safeReal);
+							descriptors.push({
+								rootIndex,
+								relPath: path.relative(root, safeReal).replaceAll("\\", "/"),
+								ext: ext as SupportedDocExtension,
+								sizeBytes: stat.size,
+							});
+						} catch {
+							// Blocked or escaped symlink; skip silently during discovery
+						}
+					}
+				}
+			};
+
+			await walk(root);
+		}
+
+		descriptors.sort((a, b) => a.rootIndex - b.rootIndex || a.relPath.localeCompare(b.relPath));
+		return descriptors.slice(0, clampedLimit);
+	}
+
+	async readDocument(targetPath: string, options: KbReadDocOptions = {}): Promise<KbReadDocResult> {
+		const safeReal = await this.assertAllowedDocPath(targetPath);
+		const ext = path.extname(safeReal).toLowerCase() as SupportedDocExtension;
+		const maxFileBytes =
+			typeof options.maxFileBytes === "number" && Number.isFinite(options.maxFileBytes)
+				? Math.max(1, Math.floor(options.maxFileBytes))
+				: DEFAULT_MAX_FILE_BYTES;
+		const maxChars = Math.max(
+			MIN_MAX_CHARS,
+			Math.min(MAX_MAX_CHARS, Math.floor(options.maxChars ?? DEFAULT_MAX_CHARS)),
+		);
+
+		const stat = await fs.stat(safeReal);
+		if (!stat.isFile()) {
+			throw new Error(`Target path is not a regular file: ${safeReal}`);
+		}
+		if (stat.size > maxFileBytes) {
+			throw new Error(
+				`Document exceeds maximum allowed file size (${stat.size} > ${maxFileBytes} bytes)`,
+			);
+		}
+
+		let rawText: string;
+		if (ext === ".docx") {
+			const buf = await fs.readFile(safeReal);
+			rawText = extractDocxText(buf);
+		} else if (ext === ".hwpx") {
+			const buf = await fs.readFile(safeReal);
+			rawText = extractHwpxText(buf);
+		} else {
+			rawText = await fs.readFile(safeReal, "utf8");
+		}
+
+		const masked = maskSecrets(rawText);
+		const codePoints = Array.from(masked);
+		const totalChars = codePoints.length;
+		const truncated = totalChars > maxChars;
+		const content = truncated ? codePoints.slice(0, maxChars).join("") : masked;
+
+		return {
+			path: safeReal,
+			format: ext.slice(1),
+			content,
+			totalChars,
+			truncated,
+		};
 	}
 
 	private async collectAllowedMarkdownFiles(): Promise<string[]> {

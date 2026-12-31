@@ -15,12 +15,19 @@ export {
 	type AxWorkItem,
 } from "./ax-store.js";
 export {
+	type AllowedDocumentDescriptor,
 	type KbCompileResult,
+	type KbReadDocOptions,
+	type KbReadDocResult,
 	type KbSearchResult,
 	KbStore,
 	type KbStoreOptions,
+	SUPPORTED_DOC_EXTENSIONS,
+	type SupportedDocExtension,
 } from "./kb-store.js";
 export {
+	type DeleteMemoryInput,
+	type DeleteMemoryResult,
 	type ImportBundleResult,
 	isPrivateSourcePath,
 	maskSecrets,
@@ -34,6 +41,8 @@ export {
 	validateNamespace,
 } from "./memory-store.js";
 export {
+	type BrowserControlOptions,
+	DEFAULT_BROWSER_CDP_URL,
 	type JsonRpcRequest,
 	type JsonRpcResponse,
 	MCP_SERVER_NAME,
@@ -41,3 +50,15 @@ export {
 	McpProtocolServer,
 	type McpServerDeps,
 } from "./protocol.js";
+export {
+	type SkillIndexEntry,
+	type SkillLoadInput,
+	type SkillLoadResult,
+	type SkillRootConfig,
+	SkillRouter,
+	type SkillRouterOptions,
+	type SkillSearchInput,
+	type SkillSearchResponse,
+	type SkillSearchResult,
+	type SkillTrustLevel,
+} from "./skill-router.js";

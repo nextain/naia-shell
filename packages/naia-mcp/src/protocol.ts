@@ -3,9 +3,10 @@ import net from "node:net";
 import type { AxStore } from "./ax-store.js";
 import type { KbStore } from "./kb-store.js";
 import type { MemoryStore } from "./memory-store.js";
+import { SkillRouter, type SkillTrustLevel } from "./skill-router.js";
 
 export const MCP_SERVER_NAME = "naia-mcp";
-export const MCP_SERVER_VERSION = "0.2.0";
+export const MCP_SERVER_VERSION = "0.3.0";
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2024-11-05", "2025-03-26"]);
 
 export interface JsonRpcRequest {
@@ -29,6 +30,7 @@ export interface McpServerDeps {
 	memoryStore: MemoryStore;
 	kbStore: KbStore;
 	axStore: AxStore;
+	skillRouter?: SkillRouter;
 	defaultNamespace?: string;
 	/**
 	 * Visible-browser control (item 3). The `browser_open` tool is registered
@@ -93,6 +95,18 @@ const TOOL_DEFINITIONS = [
 		},
 	},
 	{
+		name: "memory_delete",
+		description: "Delete a persisted memory entry by id from a namespace (personal or org:<id>)",
+		inputSchema: {
+			type: "object",
+			properties: {
+				id: { type: "string" },
+				namespace: { type: "string" },
+			},
+			required: ["id"],
+		},
+	},
+	{
 		name: "kb_search",
 		description: "Search allowed workspace markdown (.md) documents",
 		inputSchema: {
@@ -114,6 +128,48 @@ const TOOL_DEFINITIONS = [
 				paths: { type: "array", items: { type: "string" } },
 				limit: { type: "number" },
 			},
+		},
+	},
+	{
+		name: "kb_read_doc",
+		description:
+			"Safely read an allowed workspace document (.md, .txt, .json, .csv, .yaml, .yml, .docx, .hwpx) with secret redaction and bounded output",
+		inputSchema: {
+			type: "object",
+			properties: {
+				path: { type: "string" },
+				maxChars: { type: "number" },
+			},
+			required: ["path"],
+		},
+	},
+	{
+		name: "skill_search",
+		description: "Search discovered skills by metadata only without loading full SKILL.md bodies",
+		inputSchema: {
+			type: "object",
+			properties: {
+				query: { type: "string" },
+				topK: { type: "number" },
+				trustLevels: {
+					type: "array",
+					items: { type: "string", enum: ["official", "workspace", "external"] },
+				},
+			},
+			required: ["query"],
+		},
+	},
+	{
+		name: "skill_load",
+		description:
+			"Load a discovered skill body by id (external skills are blocked fail-closed unless allowExternal is true)",
+		inputSchema: {
+			type: "object",
+			properties: {
+				id: { type: "string" },
+				allowExternal: { type: "boolean" },
+			},
+			required: ["id"],
 		},
 	},
 	{
@@ -317,9 +373,11 @@ async function validateBrowserNavigationUrl(
 
 export class McpProtocolServer {
 	private readonly deps: McpServerDeps;
+	private readonly skillRouter: SkillRouter;
 
 	constructor(deps: McpServerDeps) {
 		this.deps = deps;
+		this.skillRouter = deps.skillRouter ?? new SkillRouter({ skillRoots: [] });
 	}
 
 	async handleLine(line: string): Promise<string | null> {
@@ -384,7 +442,7 @@ export class McpProtocolServer {
 					id,
 					result: {
 						protocolVersion,
-						capabilities: { tools: {} },
+						capabilities: { tools: {}, resources: {} },
 						serverInfo: {
 							name: MCP_SERVER_NAME,
 							version: MCP_SERVER_VERSION,
@@ -398,6 +456,41 @@ export class McpProtocolServer {
 					id,
 					result: {},
 				};
+			}
+			case "resources/list": {
+				const resources = await this.listResources();
+				return {
+					jsonrpc: "2.0",
+					id,
+					result: { resources },
+				};
+			}
+			case "resources/read": {
+				const uri = typeof params.uri === "string" ? params.uri.trim() : "";
+				if (!uri) {
+					return {
+						jsonrpc: "2.0",
+						id,
+						error: { code: -32602, message: "Invalid params: uri is required" },
+					};
+				}
+				try {
+					const contents = await this.readResource(uri);
+					return {
+						jsonrpc: "2.0",
+						id,
+						result: { contents },
+					};
+				} catch (err) {
+					return {
+						jsonrpc: "2.0",
+						id,
+						error: {
+							code: -32602,
+							message: `Invalid params: ${err instanceof Error ? err.message : String(err)}`,
+						},
+					};
+				}
 			}
 			case "tools/list": {
 				return {
@@ -470,6 +563,13 @@ export class McpProtocolServer {
 					});
 					return toolSuccess({ entry });
 				}
+				case "memory_delete": {
+					const id = typeof args.id === "string" ? args.id : "";
+					const namespace =
+						typeof args.namespace === "string" ? args.namespace : this.deps.defaultNamespace;
+					const deleted = await this.deps.memoryStore.deleteMemory({ id, namespace });
+					return toolSuccess(deleted);
+				}
 				case "kb_search": {
 					const query = typeof args.query === "string" ? args.query : "";
 					const limit = typeof args.limit === "number" ? args.limit : undefined;
@@ -484,6 +584,30 @@ export class McpProtocolServer {
 					const limit = typeof args.limit === "number" ? args.limit : undefined;
 					const compiled = await this.deps.kbStore.compile({ query, paths, limit });
 					return toolSuccess(compiled);
+				}
+				case "kb_read_doc": {
+					const targetPath = typeof args.path === "string" ? args.path : "";
+					const maxChars = typeof args.maxChars === "number" ? args.maxChars : undefined;
+					const doc = await this.deps.kbStore.readDocument(targetPath, { maxChars });
+					return toolSuccess(doc);
+				}
+				case "skill_search": {
+					const query = typeof args.query === "string" ? args.query : "";
+					const topK = typeof args.topK === "number" ? args.topK : undefined;
+					const trustLevels = Array.isArray(args.trustLevels)
+						? args.trustLevels.filter(
+								(t): t is SkillTrustLevel =>
+									t === "official" || t === "workspace" || t === "external",
+							)
+						: undefined;
+					const res = await this.skillRouter.search({ query, topK, trustLevels });
+					return toolSuccess(res);
+				}
+				case "skill_load": {
+					const id = typeof args.id === "string" ? args.id : "";
+					const allowExternal = args.allowExternal === true;
+					const res = await this.skillRouter.load({ id, allowExternal });
+					return toolSuccess(res);
 				}
 				case "skill_ax_work_list": {
 					const status = typeof args.status === "string" ? args.status : undefined;
@@ -525,6 +649,109 @@ export class McpProtocolServer {
 		} catch (err) {
 			return toolFailure(err instanceof Error ? err.message : String(err));
 		}
+	}
+
+	private async listResources(): Promise<
+		Array<{ uri: string; name: string; description: string; mimeType: string }>
+	> {
+		const resources: Array<{ uri: string; name: string; description: string; mimeType: string }> = [];
+
+		const namespaces = await this.deps.memoryStore.listNamespaces();
+		for (const ns of namespaces) {
+			resources.push({
+				uri: `naia://memory/${ns}`,
+				name: `Memory (${ns})`,
+				description: `Persisted memory entries in namespace ${ns}`,
+				mimeType: "application/json",
+			});
+		}
+
+		resources.push({
+			uri: "naia://skills/index",
+			name: "Skill Index",
+			description: "Metadata index of discovered skills (bodies excluded)",
+			mimeType: "application/json",
+		});
+
+		const docs = await this.deps.kbStore.listAllowedDocuments(50);
+		for (const doc of docs) {
+			const encodedRelPath = doc.relPath
+				.split("/")
+				.map((seg) => encodeURIComponent(seg))
+				.join("/");
+			resources.push({
+				uri: `naia://kb/${doc.rootIndex}/${encodedRelPath}`,
+				name: doc.relPath,
+				description: `Allowed workspace document (${doc.ext})`,
+				mimeType: doc.ext === ".md" ? "text/markdown" : "text/plain",
+			});
+		}
+
+		return resources;
+	}
+
+	private async readResource(
+		uri: string,
+	): Promise<Array<{ uri: string; mimeType: string; text: string }>> {
+		if (uri.startsWith("naia://memory/")) {
+			const namespace = uri.slice("naia://memory/".length);
+			const entries = await this.deps.memoryStore.listEntries(namespace);
+			return [
+				{
+					uri,
+					mimeType: "application/json",
+					text: JSON.stringify({ namespace, entries }),
+				},
+			];
+		}
+
+		if (uri === "naia://skills/index") {
+			const entries = await this.skillRouter.listIndex();
+			return [
+				{
+					uri,
+					mimeType: "application/json",
+					text: JSON.stringify({ version: 1, entries }),
+				},
+			];
+		}
+
+		if (uri.startsWith("naia://kb/")) {
+			const rest = uri.slice("naia://kb/".length);
+			const slashIdx = rest.indexOf("/");
+			if (slashIdx <= 0) {
+				throw new Error(`Invalid KB resource URI: ${uri}`);
+			}
+			const rootIndexStr = rest.slice(0, slashIdx);
+			if (!/^\d+$/.test(rootIndexStr)) {
+				throw new Error(`Invalid KB root index in URI: ${uri}`);
+			}
+			const rootIndex = Number.parseInt(rootIndexStr, 10);
+			const encodedRel = rest.slice(slashIdx + 1);
+			if (!encodedRel) {
+				throw new Error(`Missing KB relative path in URI: ${uri}`);
+			}
+			let decodedRel: string;
+			try {
+				decodedRel = encodedRel
+					.split("/")
+					.map((seg) => decodeURIComponent(seg))
+					.join("/");
+			} catch {
+				throw new Error(`Malformed percent-encoding in KB URI: ${uri}`);
+			}
+			const safePath = await this.deps.kbStore.resolveAllowedDocByRelative(rootIndex, decodedRel);
+			const doc = await this.deps.kbStore.readDocument(safePath);
+			return [
+				{
+					uri,
+					mimeType: doc.format === "md" ? "text/markdown" : "text/plain",
+					text: doc.content,
+				},
+			];
+		}
+
+		throw new Error(`Unsupported resource URI: ${uri}`);
 	}
 
 	private browserEnv(): NodeJS.ProcessEnv {

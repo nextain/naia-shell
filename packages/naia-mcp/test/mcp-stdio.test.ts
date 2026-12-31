@@ -91,14 +91,45 @@ class McpTestClient {
 }
 
 describe("naia-mcp real stdio process", () => {
-	it("handles initialize, tools/list (8 tools), memory persistence across restart, skill_ax_* CRUD, and clean EOF exit", async () => {
+	it("handles initialize (0.3.0), tools/list (12 tools), memory CRUD, skills, resources, and clean EOF exit", async () => {
 		const root = await makeTempDir();
 		const stateDir = path.join(root, "state");
 		const wsDir = path.join(root, "ws");
+		const officialSkillsDir = path.join(root, "skills-official");
+		const externalSkillsDir = path.join(root, "skills-external");
 		await fs.mkdir(wsDir, { recursive: true });
+		await fs.mkdir(path.join(officialSkillsDir, "release-notes"), { recursive: true });
+		await fs.mkdir(path.join(externalSkillsDir, "ext-helper"), { recursive: true });
 		await fs.writeFile(
 			path.join(wsDir, "readme.md"),
 			"# Project Notes\n\nStdio MCP integration test document.\n",
+			"utf8",
+		);
+		await fs.writeFile(
+			path.join(officialSkillsDir, "release-notes", "SKILL.md"),
+			[
+				"---",
+				"name: Release Notes",
+				"description: Draft concise release summaries",
+				"triggers: [changelog, release]",
+				"tags: [docs, release]",
+				"---",
+				"# Release Notes",
+				"Use bullet points for user-facing changes.",
+			].join("\n"),
+			"utf8",
+		);
+		await fs.writeFile(
+			path.join(externalSkillsDir, "ext-helper", "SKILL.md"),
+			[
+				"---",
+				"name: External Helper",
+				"description: Third-party helper skill",
+				"triggers: [external]",
+				"---",
+				"# External Helper",
+				"External body instructions.",
+			].join("\n"),
 			"utf8",
 		);
 
@@ -107,11 +138,15 @@ describe("naia-mcp real stdio process", () => {
 			stateDir,
 			"--workspace-allow",
 			wsDir,
+			"--official-skill-dir",
+			officialSkillsDir,
+			"--external-skill-dir",
+			externalSkillsDir,
 			"--default-namespace",
 			"org:nextain",
 		];
 
-		// Process 1: initialize -> tools/list -> memory_save -> skill_ax_work_upsert -> EOF
+		// Process 1: initialize -> tools/list -> memory_save -> skill_ax_work_upsert -> skills/resources -> EOF
 		const client1 = new McpTestClient(args);
 		const initRes = await client1.request("initialize", {
 			protocolVersion: "2024-11-05",
@@ -119,7 +154,8 @@ describe("naia-mcp real stdio process", () => {
 			clientInfo: { name: "test-client", version: "1.0.0" },
 		});
 		expect(initRes.error).toBeUndefined();
-		expect(initRes.result?.serverInfo).toEqual({ name: "naia-mcp", version: "0.2.0" });
+		expect(initRes.result?.serverInfo).toEqual({ name: "naia-mcp", version: "0.3.0" });
+		expect(initRes.result?.capabilities).toEqual({ tools: {}, resources: {} });
 		client1.notify("notifications/initialized");
 
 		const pingRes = await client1.request("ping");
@@ -130,23 +166,103 @@ describe("naia-mcp real stdio process", () => {
 		const toolNames = tools.map((t) => t.name).sort();
 		expect(toolNames).toEqual([
 			"kb_compile",
+			"kb_read_doc",
 			"kb_search",
+			"memory_delete",
 			"memory_save",
 			"memory_search",
 			"skill_ax_schedule_list",
 			"skill_ax_schedule_upsert",
 			"skill_ax_work_list",
 			"skill_ax_work_upsert",
+			"skill_load",
+			"skill_search",
 		]);
 
 		const saveRes = await client1.request("tools/call", {
 			name: "memory_save",
 			arguments: {
+				id: "mem-keep",
 				content: "Remember: stdio MCP server persists org memory across restarts",
 				namespace: "org:nextain",
 			},
 		});
 		expect(saveRes.result?.isError).toBe(false);
+
+		const saveTempRes = await client1.request("tools/call", {
+			name: "memory_save",
+			arguments: {
+				id: "mem-temp",
+				content: "Temporary entry to be deleted",
+				namespace: "org:nextain",
+			},
+		});
+		expect(saveTempRes.result?.isError).toBe(false);
+
+		const deleteRes = await client1.request("tools/call", {
+			name: "memory_delete",
+			arguments: {
+				id: "mem-temp",
+				namespace: "org:nextain",
+			},
+		});
+		expect(deleteRes.result?.isError).toBe(false);
+		const deletePayload = JSON.parse(
+			(deleteRes.result?.content as Array<{ text: string }>)[0].text,
+		) as { deleted: boolean; remaining: number };
+		expect(deletePayload.deleted).toBe(true);
+		expect(deletePayload.remaining).toBe(1);
+
+		const skillSearchRes = await client1.request("tools/call", {
+			name: "skill_search",
+			arguments: { query: "release changelog" },
+		});
+		expect(skillSearchRes.result?.isError).toBe(false);
+		const skillSearchPayload = JSON.parse(
+			(skillSearchRes.result?.content as Array<{ text: string }>)[0].text,
+		) as { results: Array<{ entry: { id: string } }> };
+		expect(skillSearchPayload.results[0]?.entry.id).toBe("release-notes");
+
+		const skillLoadBlocked = await client1.request("tools/call", {
+			name: "skill_load",
+			arguments: { id: "ext-helper" },
+		});
+		expect(skillLoadBlocked.result?.isError).toBe(false);
+		const blockedPayload = JSON.parse(
+			(skillLoadBlocked.result?.content as Array<{ text: string }>)[0].text,
+		) as { ok: boolean; blocked: boolean; reason: string };
+		expect(blockedPayload.ok).toBe(false);
+		expect(blockedPayload.blocked).toBe(true);
+		expect(blockedPayload.reason).toBe("external_skill_requires_approval");
+
+		const skillLoadOfficial = await client1.request("tools/call", {
+			name: "skill_load",
+			arguments: { id: "release-notes" },
+		});
+		expect(skillLoadOfficial.result?.isError).toBe(false);
+		const officialPayload = JSON.parse(
+			(skillLoadOfficial.result?.content as Array<{ text: string }>)[0].text,
+		) as { ok: boolean; content: string };
+		expect(officialPayload.ok).toBe(true);
+		expect(officialPayload.content).toContain("Use bullet points");
+
+		const resList = await client1.request("resources/list");
+		const resUris = ((resList.result?.resources as Array<{ uri: string }>) ?? []).map((r) => r.uri);
+		expect(resUris).toContain("naia://memory/org:nextain");
+		expect(resUris).toContain("naia://skills/index");
+		expect(resUris).toContain("naia://kb/0/readme.md");
+
+		const readKbRes = await client1.request("resources/read", {
+			uri: "naia://kb/0/readme.md",
+		});
+		expect(readKbRes.error).toBeUndefined();
+		const kbContents = readKbRes.result?.contents as Array<{ text: string }>;
+		expect(kbContents[0]?.text).toContain("Stdio MCP integration test document.");
+
+		const badRes = await client1.request("resources/read", {
+			uri: "naia://kb/0/../secret.md",
+		});
+		expect(badRes.error?.code).toBe(-32602);
 
 		const workUpsertRes = await client1.request("tools/call", {
 			name: "skill_ax_work_upsert",
@@ -178,6 +294,7 @@ describe("naia-mcp real stdio process", () => {
 		expect(searchRes.result?.isError).toBe(false);
 		const searchContent = (searchRes.result?.content as Array<{ text: string }>)[0].text;
 		expect(searchContent).toContain("persists org memory across restarts");
+		expect(searchContent).not.toContain("Temporary entry to be deleted");
 
 		const workListRes = await client2.request("tools/call", {
 			name: "skill_ax_work_list",
