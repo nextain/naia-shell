@@ -444,24 +444,35 @@ function isNotDisabled(condition: unknown): boolean {
 
 type ExpectedGitCheckoutPair = readonly [readonly string[], readonly string[]];
 
+const BASH_BIN = existsSync("/bin/bash")
+  ? "/bin/bash"
+  : existsSync("/usr/bin/bash")
+    ? "/usr/bin/bash"
+    : "bash";
+
+const DISALLOWED_COMMAND_P_RE = /\bcommand\b[^\n;|&]*-[A-Za-z]*p\b/;
+
 function executeStepInGitSandbox(runScript: string): string[][] {
-  const sandboxDir = mkdtempSync(join(tmpdir(), "naia-wf-exec-"));
+  if (DISALLOWED_COMMAND_P_RE.test(runScript)) {
+    throw new Error("Sandbox rejected disallowed `command -p` default-PATH bypass");
+  }
+
+  const tmpDir = mkdtempSync(join(tmpdir(), "naia-wf-exec-"));
   try {
-    const repoDir = join(sandboxDir, "repo");
+    const repoDir = join(tmpDir, "repo");
     const shellDir = join(repoDir, "packages", "shell");
-    const binDir = join(sandboxDir, "bin");
-    const logFile = join(sandboxDir, "git-calls.jsonl");
+    const binDir = join(tmpDir, "bin");
+    const logFile = join(tmpDir, "git-calls.jsonl");
+    const pairingCopyPath = join(shellDir, "agent-pairing.json");
     const gitShimPath = join(binDir, "git");
+    const nodeShimPath = join(binDir, "node");
 
     mkdirSync(shellDir, { recursive: true });
     mkdirSync(binDir, { recursive: true });
-    copyFileSync(
-      resolve(ROOT, "packages", "shell", "agent-pairing.json"),
-      join(shellDir, "agent-pairing.json"),
-    );
+    copyFileSync(resolve(ROOT, "packages", "shell", "agent-pairing.json"), pairingCopyPath);
 
     const gitShimSource = [
-      "#!/usr/bin/env node",
+      `#!${process.execPath}`,
       'const fs = require("node:fs");',
       "fs.appendFileSync(",
       "  process.env.NAIA_GIT_SHIM_LOG,",
@@ -473,12 +484,36 @@ function executeStepInGitSandbox(runScript: string): string[][] {
     writeFileSync(gitShimPath, gitShimSource, "utf8");
     chmodSync(gitShimPath, 0o755);
 
-    execFileSync("bash", ["-e", "-c", runScript], {
+    const nodeShimSource = [
+      `#!${process.execPath}`,
+      'const fs = require("node:fs");',
+      "const args = process.argv.slice(2);",
+      'if (args.length !== 2 || args[0] !== "-p") {',
+      "  process.exit(1);",
+      "}",
+      "const match = /^require\\(\"\\.\\/packages\\/shell\\/agent-pairing\\.json\"\\)\\.(agentCommit|webAgentCommit|protoSha256|memoryCommit|memoryVersion)$/.exec(args[1]);",
+      "if (!match) {",
+      "  process.exit(1);",
+      "}",
+      'const data = JSON.parse(fs.readFileSync(process.env.NAIA_PAIRING_JSON, "utf8"));',
+      "const value = data[match[1]];",
+      'if (typeof value !== "string") {',
+      "  process.exit(1);",
+      "}",
+      'process.stdout.write(value + "\\n");',
+      "",
+    ].join("\n");
+    writeFileSync(nodeShimPath, nodeShimSource, "utf8");
+    chmodSync(nodeShimPath, 0o755);
+
+    execFileSync(BASH_BIN, ["--noprofile", "--norc", "-r", "-e", "-c", runScript], {
       cwd: repoDir,
       env: {
-        ...process.env,
-        PATH: `${binDir}:${process.env.PATH ?? ""}`,
+        PATH: binDir,
+        HOME: tmpDir,
+        TMPDIR: tmpDir,
         NAIA_GIT_SHIM_LOG: logFile,
+        NAIA_PAIRING_JSON: pairingCopyPath,
       },
       stdio: "pipe",
       timeout: 10000,
@@ -490,7 +525,7 @@ function executeStepInGitSandbox(runScript: string): string[][] {
       .filter((line) => line.trim().length > 0)
       .map((line) => JSON.parse(line) as string[]);
   } finally {
-    rmSync(sandboxDir, { recursive: true, force: true });
+    rmSync(tmpDir, { recursive: true, force: true });
   }
 }
 
@@ -743,6 +778,39 @@ jobs:
       "clone paired naia-agent # keeping hash inside quotes",
     );
     expect(validActive.jobs?.["code-gates"]?.steps?.[1]?.run).toBe("echo done");
+  });
+
+  it("executeStepInGitSandbox isolates host env and blocks slash binaries, cd, PATH mutation, redirection, arbitrary node, and command -p", () => {
+    expect(() => executeStepInGitSandbox("/bin/true")).toThrow();
+    expect(() => executeStepInGitSandbox("/usr/bin/env")).toThrow();
+    expect(() => executeStepInGitSandbox("cd /")).toThrow();
+    expect(() => executeStepInGitSandbox("PATH=/usr/bin")).toThrow();
+
+    const escapeProbeDir = mkdtempSync(join(tmpdir(), "naia-sandbox-escape-"));
+    const escapeTarget = join(escapeProbeDir, "escape.txt");
+    try {
+      expect(() => executeStepInGitSandbox(`git init > "${escapeTarget}"`)).toThrow();
+      expect(existsSync(escapeTarget)).toBe(false);
+    } finally {
+      rmSync(escapeProbeDir, { recursive: true, force: true });
+    }
+
+    expect(() => executeStepInGitSandbox('node -e "process.exit(0)"')).toThrow();
+    expect(() => executeStepInGitSandbox('node -p "process.env.HOME"')).toThrow();
+    expect(() => executeStepInGitSandbox("command -p true")).toThrow(/command -p/);
+
+    const previousSentinel = process.env.NAIA_SANDBOX_SECRET_SENTINEL;
+    process.env.NAIA_SANDBOX_SECRET_SENTINEL = "naia-host-secret-must-not-leak";
+    try {
+      const calls = executeStepInGitSandbox('git sentinel "${NAIA_SANDBOX_SECRET_SENTINEL:-}"');
+      expect(calls).toEqual([["sentinel", ""]]);
+    } finally {
+      if (previousSentinel === undefined) {
+        delete process.env.NAIA_SANDBOX_SECRET_SENTINEL;
+      } else {
+        process.env.NAIA_SANDBOX_SECRET_SENTINEL = previousSentinel;
+      }
+    }
   });
 
   it("memory 핀이 manifest에서 읽혀 네이티브 사이드카 staging(stage-agent.mjs)의 commit·clean·package gate에 연결된다", async () => {
