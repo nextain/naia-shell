@@ -1,7 +1,16 @@
 // The manifest is the source for native code generation and CI checkouts.
 import { describe, it, expect } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -210,12 +219,14 @@ function skipNestedBlockScalarIfPresent(
   indent: number,
   trimmed: string,
 ): number {
-  const candidate = trimmed.startsWith("-") ? trimmed.replace(/^-\s+/, "") : trimmed;
+  const dashMatch = /^-(\s+)(.*)$/.exec(trimmed);
+  const candidate = dashMatch ? dashMatch[2]! : trimmed;
+  const parentIndent = dashMatch ? indent + 1 + dashMatch[1]!.length : indent;
   const entry = parseMappingEntry(candidate);
   if (!entry) return idx + 1;
   const blockHeader = parseBlockScalarHeader(entry.rawValue);
   if (!blockHeader) return idx + 1;
-  return readBlockScalar(lines, idx + 1, indent, blockHeader).nextIdx;
+  return readBlockScalar(lines, idx + 1, parentIndent, blockHeader).nextIdx;
 }
 
 function applyStepProperty(
@@ -390,7 +401,7 @@ function parseWorkflowYamlSource(wfText: string): WorkflowDocument {
         stepPropIndent = propIndent;
         const entry = parseMappingEntry(afterDash);
         if (entry) {
-          idx = applyStepProperty(currentStep, entry, lines, idx, stepIndent);
+          idx = applyStepProperty(currentStep, entry, lines, idx, propIndent);
           continue;
         }
       }
@@ -431,24 +442,91 @@ function isNotDisabled(condition: unknown): boolean {
   return true;
 }
 
-function activeShellLines(runScript: string): string[] {
-  return runScript
-    .split(/\r?\n/)
-    .filter((line) => !/^\s*#/.test(line))
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
+type ExpectedGitCheckoutPair = readonly [readonly string[], readonly string[]];
+
+function executeStepInGitSandbox(runScript: string): string[][] {
+  const sandboxDir = mkdtempSync(join(tmpdir(), "naia-wf-exec-"));
+  try {
+    const repoDir = join(sandboxDir, "repo");
+    const shellDir = join(repoDir, "packages", "shell");
+    const binDir = join(sandboxDir, "bin");
+    const logFile = join(sandboxDir, "git-calls.jsonl");
+    const gitShimPath = join(binDir, "git");
+
+    mkdirSync(shellDir, { recursive: true });
+    mkdirSync(binDir, { recursive: true });
+    copyFileSync(
+      resolve(ROOT, "packages", "shell", "agent-pairing.json"),
+      join(shellDir, "agent-pairing.json"),
+    );
+
+    const gitShimSource = [
+      "#!/usr/bin/env node",
+      'const fs = require("node:fs");',
+      "fs.appendFileSync(",
+      "  process.env.NAIA_GIT_SHIM_LOG,",
+      '  JSON.stringify(process.argv.slice(2)) + "\\n",',
+      '  "utf8",',
+      ");",
+      "",
+    ].join("\n");
+    writeFileSync(gitShimPath, gitShimSource, "utf8");
+    chmodSync(gitShimPath, 0o755);
+
+    execFileSync("bash", ["-e", "-c", runScript], {
+      cwd: repoDir,
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH ?? ""}`,
+        NAIA_GIT_SHIM_LOG: logFile,
+      },
+      stdio: "pipe",
+      timeout: 10000,
+    });
+
+    if (!existsSync(logFile)) return [];
+    return readFileSync(logFile, "utf8")
+      .split(/\r?\n/)
+      .filter((line) => line.trim().length > 0)
+      .map((line) => JSON.parse(line) as string[]);
+  } finally {
+    rmSync(sandboxDir, { recursive: true, force: true });
+  }
+}
+
+function sameArgs(actual: readonly string[], expected: readonly string[]): boolean {
+  return (
+    actual.length === expected.length &&
+    actual.every((arg, index) => arg === expected[index])
+  );
 }
 
 function hasActiveCheckoutStep(
   job: WorkflowJob | undefined,
-  expectedPairs: ReadonlyArray<readonly [string, string]>,
+  expectedPairs: ReadonlyArray<ExpectedGitCheckoutPair>,
 ): boolean {
   if (!job || !isNotDisabled(job.if) || !Array.isArray(job.steps)) return false;
   return job.steps.some((step) => {
-    if (!isNotDisabled(step.if) || typeof step.run !== "string") return false;
-    const lines = activeShellLines(step.run);
-    return expectedPairs.every(([fetchCmd, checkoutCmd]) =>
-      lines.some((line, i) => line === fetchCmd && lines[i + 1] === checkoutCmd),
+    if (
+      !isNotDisabled(step.if) ||
+      typeof step.run !== "string" ||
+      !step.run.includes("agent-pairing.json")
+    ) {
+      return false;
+    }
+    let calls: string[][];
+    try {
+      calls = executeStepInGitSandbox(step.run);
+    } catch {
+      return false;
+    }
+    return expectedPairs.every(([expectedFetch, expectedCheckout]) =>
+      calls.some(
+        (call, idx) =>
+          idx + 1 < calls.length &&
+          sameArgs(call, expectedFetch) &&
+          sameArgs(calls[idx + 1]!, expectedCheckout),
+      ),
     );
   });
 }
@@ -456,7 +534,7 @@ function hasActiveCheckoutStep(
 function assertActiveCheckoutStep(
   job: WorkflowJob | undefined,
   jobName: string,
-  expectedPairs: ReadonlyArray<readonly [string, string]>,
+  expectedPairs: ReadonlyArray<ExpectedGitCheckoutPair>,
 ): void {
   expect(job, `workflow job "${jobName}" must exist`).toBeDefined();
   expect(isNotDisabled(job?.if), `workflow job "${jobName}" must not be disabled`).toBe(true);
@@ -470,9 +548,15 @@ function assertActiveCheckoutStep(
 const AGENT_FETCH_CMD =
   'git -C ../naia-agent fetch --depth 1 origin "$(node -p \'require("./packages/shell/agent-pairing.json").agentCommit\')"';
 const AGENT_CHECKOUT_CMD = "git -C ../naia-agent checkout --detach FETCH_HEAD";
-const WEB_AGENT_FETCH_CMD =
-  'git -C ../naia-agent-web fetch --depth 1 origin "$(node -p \'require("./packages/shell/agent-pairing.json").webAgentCommit\')"';
-const WEB_AGENT_CHECKOUT_CMD = "git -C ../naia-agent-web checkout --detach FETCH_HEAD";
+
+const EXPECTED_AGENT_GIT_PAIR: ExpectedGitCheckoutPair = [
+  ["-C", "../naia-agent", "fetch", "--depth", "1", "origin", pairing.agentCommit],
+  ["-C", "../naia-agent", "checkout", "--detach", "FETCH_HEAD"],
+];
+const EXPECTED_WEB_AGENT_GIT_PAIR: ExpectedGitCheckoutPair = [
+  ["-C", "../naia-agent-web", "fetch", "--depth", "1", "origin", pairing.webAgentCommit],
+  ["-C", "../naia-agent-web", "checkout", "--detach", "FETCH_HEAD"],
+];
 
 describe("페어링 핀이 두 곳에서 갈라지지 않는다", () => {
   it("Rust reads both pins from the manifest", () => {
@@ -487,29 +571,17 @@ describe("페어링 핀이 두 곳에서 갈라지지 않는다", () => {
     const workflow = parseWorkflowYaml(
       resolve(ROOT, ".github", "workflows", "build-installers.yml"),
     );
-    const expectedPairs: ReadonlyArray<readonly [string, string]> = [
-      [AGENT_FETCH_CMD, AGENT_CHECKOUT_CMD],
-      [WEB_AGENT_FETCH_CMD, WEB_AGENT_CHECKOUT_CMD],
+    const expectedPairs: ReadonlyArray<ExpectedGitCheckoutPair> = [
+      EXPECTED_AGENT_GIT_PAIR,
+      EXPECTED_WEB_AGENT_GIT_PAIR,
     ];
     for (const jobName of ["build", "mas", "msix"] as const) {
       assertActiveCheckoutStep(workflow.jobs?.[jobName], jobName, expectedPairs);
     }
 
-    const evaluatedAgentCommit = execFileSync(
-      process.execPath,
-      ["-p", 'require("./packages/shell/agent-pairing.json").agentCommit'],
-      { cwd: ROOT, encoding: "utf8" },
-    ).trim();
-    const evaluatedWebAgentCommit = execFileSync(
-      process.execPath,
-      ["-p", 'require("./packages/shell/agent-pairing.json").webAgentCommit'],
-      { cwd: ROOT, encoding: "utf8" },
-    ).trim();
-    expect(evaluatedAgentCommit).toMatch(/^[0-9a-f]{40}$/);
-    expect(evaluatedWebAgentCommit).toMatch(/^[0-9a-f]{40}$/);
-    expect(evaluatedAgentCommit).toBe(pairing.agentCommit);
-    expect(evaluatedWebAgentCommit).toBe(pairing.webAgentCommit);
-    expect(evaluatedAgentCommit).toBe(evaluatedWebAgentCommit);
+    expect(pairing.agentCommit).toMatch(/^[0-9a-f]{40}$/);
+    expect(pairing.webAgentCommit).toMatch(/^[0-9a-f]{40}$/);
+    expect(pairing.agentCommit).toBe(pairing.webAgentCommit);
   });
 
   it("핀이 실제 커밋 해시 형태이며 desktop·web agent 핀이 단일 원천으로 일치한다", () => {
@@ -526,14 +598,12 @@ describe("페어링 핀이 두 곳에서 갈라지지 않는다", () => {
       resolve(ROOT, ".github", "workflows", "self-trust-gates.yml"),
     );
     assertActiveCheckoutStep(workflow.jobs?.["code-gates"], "code-gates", [
-      [AGENT_FETCH_CMD, AGENT_CHECKOUT_CMD],
+      EXPECTED_AGENT_GIT_PAIR,
     ]);
   });
 
-  it("parseWorkflowYamlSource rejects disabled jobs/steps and commented checkout commands, and accepts active steps", () => {
-    const expectedPairs: ReadonlyArray<readonly [string, string]> = [
-      [AGENT_FETCH_CMD, AGENT_CHECKOUT_CMD],
-    ];
+  it("parseWorkflowYamlSource and sandboxed bash execution reject disabled jobs/steps, inline block scalars with if: false, commented commands, and conditional skips", () => {
+    const expectedPairs: ReadonlyArray<ExpectedGitCheckoutPair> = [EXPECTED_AGENT_GIT_PAIR];
 
     const disabledJobFalse = parseWorkflowYamlSource(`
 name: synthetic
@@ -612,6 +682,41 @@ jobs:
           # ${AGENT_CHECKOUT_CMD}
 `);
     expect(hasActiveCheckoutStep(commentedCheckout.jobs?.["code-gates"], expectedPairs)).toBe(
+      false,
+    );
+
+    const inlineExplicitIndentDisabled = parseWorkflowYamlSource(`
+jobs:
+  build:
+    steps:
+      - run: |2
+          git init ../naia-agent
+          git -C ../naia-agent fetch --depth 1 origin "$(node -p 'require("./packages/shell/agent-pairing.json").agentCommit')"
+          git -C ../naia-agent checkout --detach FETCH_HEAD
+        if: false
+`);
+    const inlineStep = inlineExplicitIndentDisabled.jobs?.["build"]?.steps?.[0];
+    expect(inlineStep?.if).toBe(false);
+    expect(String(inlineStep?.run)).not.toContain("if: false");
+    expect(
+      hasActiveCheckoutStep(inlineExplicitIndentDisabled.jobs?.["build"], expectedPairs),
+    ).toBe(false);
+
+    const conditionalShellSkip = parseWorkflowYamlSource(`
+name: synthetic
+jobs:
+  code-gates:
+    steps:
+      - name: conditional skip
+        run: |
+          if false; then
+            ${AGENT_FETCH_CMD}
+            ${AGENT_CHECKOUT_CMD}
+          fi
+`);
+    const conditionalRun = String(conditionalShellSkip.jobs?.["code-gates"]?.steps?.[0]?.run);
+    expect(executeStepInGitSandbox(conditionalRun)).toEqual([]);
+    expect(hasActiveCheckoutStep(conditionalShellSkip.jobs?.["code-gates"], expectedPairs)).toBe(
       false,
     );
 
