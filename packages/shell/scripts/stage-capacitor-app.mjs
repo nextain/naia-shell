@@ -11,6 +11,7 @@ import {
 	cpSync,
 	existsSync,
 	mkdirSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
@@ -288,6 +289,10 @@ export function buildCapacitorConfigForPlatform(platform, options = {}) {
 	}
 	return {
 		...base,
+		packageClassList: [
+			"NaiaLanBridgePlugin",
+			...(resolved.voiceEnabled ? ["NaiaVoiceAudioPlugin"] : []),
+		],
 		server: {
 			...base.server,
 			iosScheme: "capacitor",
@@ -313,6 +318,282 @@ export function patchAndroidManifestOAuth(xml, options = {}) {
 		"        </activity>",
 	].join("\n");
 	return xml.replace("</activity>", intent);
+}
+
+const ANDROID_LAN_PLUGIN_IMPORT = "land.naia.capacitor.lan.NaiaLanBridgePlugin";
+const ANDROID_VOICE_PLUGIN_IMPORT =
+	"land.naia.capacitor.voice.NaiaVoiceAudioPlugin";
+const ANDROID_BUNDLE_IMPORT = "android.os.Bundle";
+
+export function patchAndroidMainActivityPlugins(
+	source,
+	{ isKotlin = false, includeLanPlugin = true, includeVoicePlugin = false } = {},
+) {
+	const semi = isKotlin ? "" : ";";
+	const lanReg = isKotlin
+		? "registerPlugin(NaiaLanBridgePlugin::class.java)"
+		: "registerPlugin(NaiaLanBridgePlugin.class);";
+	const voiceReg = isKotlin
+		? "registerPlugin(NaiaVoiceAudioPlugin::class.java)"
+		: "registerPlugin(NaiaVoiceAudioPlugin.class);";
+
+	// Strip existing managed plugin imports and registrations so re-staging is idempotent
+	// and voiceEnabled=false cleanly removes NaiaVoiceAudioPlugin.
+	let out = source
+		.replace(
+			/^[ \t]*import\s+land\.naia\.capacitor\.lan\.NaiaLanBridgePlugin;?[ \t]*\r?\n/gm,
+			"",
+		)
+		.replace(
+			/^[ \t]*import\s+land\.naia\.capacitor\.voice\.NaiaVoiceAudioPlugin;?[ \t]*\r?\n/gm,
+			"",
+		)
+		.replace(
+			/^[ \t]*registerPlugin\(\s*NaiaLanBridgePlugin(?:\.class|::class\.java)\s*\);?[ \t]*\r?\n/gm,
+			"",
+		)
+		.replace(
+			/^[ \t]*registerPlugin\(\s*NaiaVoiceAudioPlugin(?:\.class|::class\.java)\s*\);?[ \t]*\r?\n/gm,
+			"",
+		);
+
+	const desiredImports = [];
+	if (
+		(includeLanPlugin || includeVoicePlugin) &&
+		!/^[ \t]*import\s+android\.os\.Bundle\b/m.test(out)
+	) {
+		desiredImports.push(`import ${ANDROID_BUNDLE_IMPORT}${semi}`);
+	}
+	if (includeLanPlugin) {
+		desiredImports.push(`import ${ANDROID_LAN_PLUGIN_IMPORT}${semi}`);
+	}
+	if (includeVoicePlugin) {
+		desiredImports.push(`import ${ANDROID_VOICE_PLUGIN_IMPORT}${semi}`);
+	}
+
+	if (desiredImports.length > 0) {
+		const importMatches = [...out.matchAll(/^[ \t]*import\s+[^\r\n]+/gm)];
+		if (importMatches.length > 0) {
+			const lastImport = importMatches[importMatches.length - 1];
+			const insertAt = lastImport.index + lastImport[0].length;
+			out =
+				out.slice(0, insertAt) +
+				"\n" +
+				desiredImports.join("\n") +
+				out.slice(insertAt);
+		} else {
+			const pkgMatch = /^[ \t]*package\s+[^\r\n]+/m.exec(out);
+			if (pkgMatch) {
+				const insertAt = pkgMatch.index + pkgMatch[0].length;
+				out =
+					out.slice(0, insertAt) +
+					"\n\n" +
+					desiredImports.join("\n") +
+					out.slice(insertAt);
+			} else {
+				out = `${desiredImports.join("\n")}\n${out}`;
+			}
+		}
+	}
+
+	const desiredRegs = [];
+	if (includeLanPlugin) desiredRegs.push(lanReg);
+	if (includeVoicePlugin) desiredRegs.push(voiceReg);
+	if (desiredRegs.length === 0) {
+		return out;
+	}
+
+	const superOnCreateMatch = /^([ \t]*)super\.onCreate\(/m.exec(out);
+	if (superOnCreateMatch) {
+		const indent = superOnCreateMatch[1];
+		const insertion = desiredRegs.map((line) => `${indent}${line}\n`).join("");
+		return (
+			out.slice(0, superOnCreateMatch.index) +
+			insertion +
+			out.slice(superOnCreateMatch.index)
+		);
+	}
+
+	const onCreateMethod = isKotlin
+		? [
+				"    override fun onCreate(savedInstanceState: Bundle?) {",
+				...desiredRegs.map((line) => `        ${line}`),
+				"        super.onCreate(savedInstanceState)",
+				"    }",
+			].join("\n")
+		: [
+				"    @Override",
+				"    public void onCreate(Bundle savedInstanceState) {",
+				...desiredRegs.map((line) => `        ${line}`),
+				"        super.onCreate(savedInstanceState);",
+				"    }",
+			].join("\n");
+
+	if (/\{\s*\}/.test(out)) {
+		return out.replace(/\{\s*\}/, `{\n${onCreateMethod}\n}`);
+	}
+
+	const lastCloseBrace = out.lastIndexOf("}");
+	if (lastCloseBrace >= 0) {
+		const before = out.slice(0, lastCloseBrace);
+		const prefixNewline = before.endsWith("\n") ? "" : "\n";
+		return `${before}${prefixNewline}${onCreateMethod}\n${out.slice(lastCloseBrace)}`;
+	}
+
+	// Bodyless Kotlin class declaration: `class MainActivity : BridgeActivity()`
+	const trimmedEnd = out.trimEnd();
+	return `${trimmedEnd} {\n${onCreateMethod}\n}\n`;
+}
+
+function findAndroidMainActivityPath(stageDir, appId) {
+	const javaRoot = join(stageDir, "android/app/src/main/java");
+	if (!existsSync(javaRoot) || !statSync(javaRoot).isDirectory()) {
+		return null;
+	}
+
+	const packageDir = join(javaRoot, ...appId.split("."));
+	for (const filename of ["MainActivity.java", "MainActivity.kt"]) {
+		const candidate = join(packageDir, filename);
+		if (existsSync(candidate) && statSync(candidate).isFile()) {
+			return candidate;
+		}
+	}
+
+	const stack = [javaRoot];
+	while (stack.length > 0) {
+		const dir = stack.pop();
+		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+			const full = join(dir, entry.name);
+			if (entry.isDirectory()) {
+				stack.push(full);
+			} else if (
+				entry.isFile() &&
+				(entry.name === "MainActivity.java" || entry.name === "MainActivity.kt")
+			) {
+				return full;
+			}
+		}
+	}
+	return null;
+}
+
+const IOS_PBXPROJ_PLUGIN_SPECS = Object.freeze({
+	lan: {
+		name: "NaiaLanBridgePlugin.swift",
+		path: "Plugins/NaiaLanBridgePlugin.swift",
+		fileRefId: "A1A100010000000000000001",
+		buildFileId: "A1A100010000000000000002",
+	},
+	voice: {
+		name: "NaiaVoiceAudioPlugin.swift",
+		path: "Plugins/NaiaVoiceAudioPlugin.swift",
+		fileRefId: "A1A100020000000000000001",
+		buildFileId: "A1A100020000000000000002",
+	},
+});
+
+function escapeRegExp(str) {
+	return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function removePbxprojPluginEntries(content, spec) {
+	const nameRe = escapeRegExp(spec.name);
+	const pathRe = escapeRegExp(spec.path);
+	const lineRe = new RegExp(
+		`^[ \\t]*(?:${spec.buildFileId}|${spec.fileRefId})[^\\r\\n]*\\r?\\n|^[ \\t]*[^\\r\\n]*(?:${pathRe}|/\\* ${nameRe}(?: in Sources)? \\*/)[^\\r\\n]*\\r?\\n`,
+		"gm",
+	);
+	return content.replace(lineRe, "");
+}
+
+function getPbxSection(content, sectionName) {
+	const startMarker = `/* Begin ${sectionName} section */`;
+	const endMarker = `/* End ${sectionName} section */`;
+	const startIdx = content.indexOf(startMarker);
+	const endIdx = content.indexOf(endMarker);
+	if (startIdx < 0 || endIdx < 0 || endIdx <= startIdx) return null;
+	return content.slice(startIdx, endIdx);
+}
+
+function ensurePbxprojPluginEntries(content, spec) {
+	let out = content;
+
+	const buildSection = getPbxSection(out, "PBXBuildFile") ?? "";
+	const buildFileLine = `\t\t${spec.buildFileId} /* ${spec.name} in Sources */ = {isa = PBXBuildFile; fileRef = ${spec.fileRefId} /* ${spec.name} */; };\n`;
+	if (
+		!buildSection.includes(spec.buildFileId) &&
+		!buildSection.includes(`${spec.name} in Sources`)
+	) {
+		out = out.replace(
+			/(\/\* End PBXBuildFile section \*\/)/,
+			`${buildFileLine}$1`,
+		);
+	}
+
+	const fileRefSection = getPbxSection(out, "PBXFileReference") ?? "";
+	const fileRefLine = `\t\t${spec.fileRefId} /* ${spec.name} */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ${spec.path}; sourceTree = "<group>"; };\n`;
+	if (
+		!fileRefSection.includes(spec.fileRefId) &&
+		!fileRefSection.includes(spec.path)
+	) {
+		out = out.replace(
+			/(\/\* End PBXFileReference section \*\/)/,
+			`${fileRefLine}$1`,
+		);
+	}
+
+	// Add file reference to the App PBXGroup children list
+	out = out.replace(
+		/(\/\* App \*\/\s*=\s*\{\s*isa = PBXGroup;\s*children = \()([\s\S]*?)(\n[ \t]*\);)/,
+		(match, prefix, childrenBody, suffix) => {
+			if (
+				childrenBody.includes(spec.fileRefId) ||
+				childrenBody.includes(spec.name)
+			) {
+				return match;
+			}
+			const trailingNewline = childrenBody.endsWith("\n") ? "" : "\n";
+			return `${prefix}${childrenBody}${trailingNewline}\t\t\t\t${spec.fileRefId} /* ${spec.name} */,${suffix}`;
+		},
+	);
+
+	// Add build file to PBXSourcesBuildPhase files list
+	out = out.replace(
+		/(isa = PBXSourcesBuildPhase;[\s\S]*?files = \()([\s\S]*?)(\n[ \t]*\);)/,
+		(match, prefix, filesBody, suffix) => {
+			if (
+				filesBody.includes(spec.buildFileId) ||
+				filesBody.includes(`${spec.name} in Sources`)
+			) {
+				return match;
+			}
+			const trailingNewline = filesBody.endsWith("\n") ? "" : "\n";
+			return `${prefix}${filesBody}${trailingNewline}\t\t\t\t${spec.buildFileId} /* ${spec.name} in Sources */,${suffix}`;
+		},
+	);
+
+	return out;
+}
+
+export function patchIosXcodePbxproj(
+	pbxprojContent,
+	{ includeLanPlugin = true, includeVoicePlugin = false } = {},
+) {
+	let out = pbxprojContent;
+
+	if (includeLanPlugin) {
+		out = ensurePbxprojPluginEntries(out, IOS_PBXPROJ_PLUGIN_SPECS.lan);
+	} else {
+		out = removePbxprojPluginEntries(out, IOS_PBXPROJ_PLUGIN_SPECS.lan);
+	}
+
+	if (includeVoicePlugin) {
+		out = ensurePbxprojPluginEntries(out, IOS_PBXPROJ_PLUGIN_SPECS.voice);
+	} else {
+		out = removePbxprojPluginEntries(out, IOS_PBXPROJ_PLUGIN_SPECS.voice);
+	}
+
+	return out;
 }
 
 function findBalancedArrayBlock(xml, searchFrom) {
@@ -705,6 +986,21 @@ export function stageCapacitorApp(options) {
 			);
 			writeFileSync(androidManifestPath, updated, "utf8");
 		}
+		const mainActivityPath = findAndroidMainActivityPath(
+			plan.stageDir,
+			plan.bridgeConfig.appId,
+		);
+		if (mainActivityPath) {
+			const updatedMainActivity = patchAndroidMainActivityPlugins(
+				readFileSync(mainActivityPath, "utf8"),
+				{
+					isKotlin: mainActivityPath.endsWith(".kt"),
+					includeLanPlugin: true,
+					includeVoicePlugin: plan.bridgeConfig.voiceEnabled,
+				},
+			);
+			writeFileSync(mainActivityPath, updatedMainActivity, "utf8");
+		}
 	} else {
 		const iosPlistPath = join(
 			plan.stageDir,
@@ -716,6 +1012,20 @@ export function stageCapacitorApp(options) {
 				plan.bridgeConfig,
 			);
 			writeFileSync(iosPlistPath, updated, "utf8");
+		}
+		const iosPbxprojPath = join(
+			plan.stageDir,
+			"ios/App/App.xcodeproj/project.pbxproj",
+		);
+		if (existsSync(iosPbxprojPath)) {
+			const updatedPbxproj = patchIosXcodePbxproj(
+				readFileSync(iosPbxprojPath, "utf8"),
+				{
+					includeLanPlugin: true,
+					includeVoicePlugin: plan.bridgeConfig.voiceEnabled,
+				},
+			);
+			writeFileSync(iosPbxprojPath, updatedPbxproj, "utf8");
 		}
 	}
 

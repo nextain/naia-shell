@@ -1,9 +1,36 @@
 import Foundation
 import Capacitor
 
-/// URLSession delegate that strictly denies all HTTP redirects so a private-LAN
-/// response cannot redirect into a public host or cloud metadata endpoint.
-private final class NoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate {
+/// Streaming URLSession delegate that strictly denies all HTTP redirects and
+/// enforces the 8 MiB response cap incrementally during streaming before full
+/// buffering can occur.
+private final class StreamingLanRequestDelegate: NSObject, URLSessionDataDelegate {
+    private let call: CAPPluginCall
+    private let maxResponseBytes: Int
+    private let lock = NSLock()
+    private var httpResponse: HTTPURLResponse?
+    private var accumulatedData = Data()
+    private var oversized = false
+    private var redirectStatus: Int?
+    private var settled = false
+
+    init(call: CAPPluginCall, maxResponseBytes: Int) {
+        self.call = call
+        self.maxResponseBytes = maxResponseBytes
+    }
+
+    private func settleOnce(_ session: URLSession, action: () -> Void) {
+        lock.lock()
+        if settled {
+            lock.unlock()
+            return
+        }
+        settled = true
+        lock.unlock()
+        action()
+        session.finishTasksAndInvalidate()
+    }
+
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
@@ -11,7 +38,112 @@ private final class NoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate 
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
+        lock.lock()
+        redirectStatus = response.statusCode
+        lock.unlock()
         completionHandler(nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        if let http = response as? HTTPURLResponse {
+            lock.lock()
+            httpResponse = http
+            if http.statusCode >= 300 && http.statusCode <= 399 {
+                redirectStatus = http.statusCode
+                lock.unlock()
+                completionHandler(.cancel)
+                return
+            }
+            if response.expectedContentLength > Int64(maxResponseBytes) {
+                oversized = true
+                lock.unlock()
+                completionHandler(.cancel)
+                return
+            }
+            lock.unlock()
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive data: Data
+    ) {
+        lock.lock()
+        if oversized || settled {
+            lock.unlock()
+            return
+        }
+        if accumulatedData.count + data.count > maxResponseBytes {
+            oversized = true
+            accumulatedData.removeAll(keepingCapacity: false)
+            lock.unlock()
+            dataTask.cancel()
+            return
+        }
+        accumulatedData.append(data)
+        lock.unlock()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didCompleteWithError error: Error?
+    ) {
+        lock.lock()
+        let isOversized = oversized
+        let blockedRedirect = redirectStatus
+        let responseSnapshot = httpResponse
+        let dataSnapshot = accumulatedData
+        accumulatedData.removeAll(keepingCapacity: false)
+        lock.unlock()
+
+        settleOnce(session) {
+            if isOversized {
+                self.call.reject("Response exceeds 8 MiB private LAN bridge limit")
+                return
+            }
+
+            if let status = blockedRedirect {
+                self.call.reject("Redirects are forbidden on private LAN bridge (status \(status))")
+                return
+            }
+
+            if let error = error {
+                self.call.reject(error.localizedDescription)
+                return
+            }
+
+            guard let httpResponse = responseSnapshot else {
+                self.call.reject("Invalid HTTP response")
+                return
+            }
+
+            if httpResponse.statusCode >= 300 && httpResponse.statusCode <= 399 {
+                self.call.reject("Redirects are forbidden on private LAN bridge (status \(httpResponse.statusCode))")
+                return
+            }
+
+            let bodyText = String(data: dataSnapshot, encoding: .utf8) ?? ""
+            var responseHeaders: [String: String] = [:]
+            for (k, v) in httpResponse.allHeaderFields {
+                if let keyStr = k as? String {
+                    responseHeaders[keyStr.lowercased()] = "\(v)"
+                }
+            }
+
+            self.call.resolve([
+                "status": httpResponse.statusCode,
+                "headers": responseHeaders,
+                "body": bodyText
+            ])
+        }
     }
 }
 
@@ -23,8 +155,8 @@ private final class NoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate 
  * - Strict loopback (`localhost`, `::1`, `127.0.0.0/8`), RFC1918 (`10/8`,
  *   `172.16/12`, `192.168/16`), and RFC 6762 `.local` allowlist checked on
  *   raw authority BEFORE URL canonicalization.
- * - Redirects denied via custom `URLSessionTaskDelegate`.
- * - 8 MiB response body cap.
+ * - Redirects denied via `URLSessionDataDelegate`.
+ * - Incremental 8 MiB response body cap enforced during streaming.
  */
 @objc(NaiaLanBridgePlugin)
 public class NaiaLanBridgePlugin: CAPPlugin, CAPBridgedPlugin {
@@ -36,7 +168,6 @@ public class NaiaLanBridgePlugin: CAPPlugin, CAPBridgedPlugin {
 
     private static let maxResponseBytes = 8 * 1024 * 1024 // 8 MiB
     private static let defaultTimeoutSeconds: TimeInterval = 15.0
-    private let redirectDelegate = NoRedirectSessionDelegate()
 
     private static func containsControlChars(_ s: String) -> Bool {
         for scalar in s.unicodeScalars {
@@ -210,46 +341,12 @@ public class NaiaLanBridgePlugin: CAPPlugin, CAPBridgedPlugin {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeoutSeconds
         config.timeoutIntervalForResource = timeoutSeconds
-        let session = URLSession(configuration: config, delegate: redirectDelegate, delegateQueue: nil)
-
-        let task = session.dataTask(with: req) { data, response, error in
-            defer { session.finishTasksAndInvalidate() }
-
-            if let error = error {
-                call.reject(error.localizedDescription)
-                return
-            }
-
-            guard let httpResponse = response as? HTTPURLResponse else {
-                call.reject("Invalid HTTP response")
-                return
-            }
-
-            if httpResponse.statusCode >= 300 && httpResponse.statusCode <= 399 {
-                call.reject("Redirects are forbidden on private LAN bridge (status \(httpResponse.statusCode))")
-                return
-            }
-
-            let responseData = data ?? Data()
-            if responseData.count > Self.maxResponseBytes {
-                call.reject("Response exceeds 8 MiB private LAN bridge limit")
-                return
-            }
-
-            let bodyText = String(data: responseData, encoding: .utf8) ?? ""
-            var responseHeaders: [String: String] = [:]
-            for (k, v) in httpResponse.allHeaderFields {
-                if let keyStr = k as? String {
-                    responseHeaders[keyStr.lowercased()] = "\(v)"
-                }
-            }
-
-            call.resolve([
-                "status": httpResponse.statusCode,
-                "headers": responseHeaders,
-                "body": bodyText
-            ])
-        }
+        let delegate = StreamingLanRequestDelegate(
+            call: call,
+            maxResponseBytes: Self.maxResponseBytes
+        )
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        let task = session.dataTask(with: req)
         task.resume()
     }
 }

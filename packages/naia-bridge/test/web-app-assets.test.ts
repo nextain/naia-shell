@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -20,10 +21,24 @@ function createDistFixture(): { distDir: string; outsideFile: string } {
 	const root = makeTempDir("naia-webapp-test-");
 	const distDir = path.join(root, "dist-web");
 	const assetsDir = path.join(distDir, "assets");
+	const brandDir = path.join(distDir, "brand");
 	fs.mkdirSync(assetsDir, { recursive: true });
+	fs.mkdirSync(brandDir, { recursive: true });
 	fs.writeFileSync(
 		path.join(distDir, "index.html"),
-		"<!doctype html><html><head><title>Naia Offline</title></head><body><div id='root'>ok</div></body></html>",
+		[
+			"<!doctype html><html><head>",
+			"<title>Naia Offline</title>",
+			'<link rel="manifest" href="/manifest.webmanifest" />',
+			'<link rel="icon" type="image/webp" href="/brand/naia-favicon.webp" />',
+			'<script type="module" src="/assets/index-a1b2c3d4.js"></script>',
+			"</head><body><div id='root'>ok</div></body></html>",
+		].join(""),
+		"utf8",
+	);
+	fs.writeFileSync(
+		path.join(assetsDir, "index-a1b2c3d4.js"),
+		"export const booted = true;\n",
 		"utf8",
 	);
 	fs.writeFileSync(
@@ -35,6 +50,15 @@ function createDistFixture(): { distDir: string; outsideFile: string } {
 		path.join(assetsDir, "style-deadbeef.css"),
 		"body { color: #111; }\n",
 		"utf8",
+	);
+	fs.writeFileSync(
+		path.join(distDir, "manifest.webmanifest"),
+		JSON.stringify({ name: "Naia", short_name: "Naia" }),
+		"utf8",
+	);
+	fs.writeFileSync(
+		path.join(brandDir, "naia-favicon.webp"),
+		Buffer.from("RIFF\x00\x00\x00\x00WEBP"),
 	);
 	fs.writeFileSync(
 		path.join(distDir, ".env"),
@@ -189,6 +213,56 @@ describe("createWebAppAssetsHandler", () => {
 			expect(healthRes.headers["access-control-allow-origin"]).toBe(
 				`http://127.0.0.1:${handle.port}`,
 			);
+
+			// /v1/health still reaches the bridge API (never intercepted)
+			const v1HealthRes = await rawHttpRequest({
+				port: handle.port,
+				path: "/v1/health",
+			});
+			expect(v1HealthRes.status).toBe(200);
+			expect(JSON.parse(v1HealthRes.body)).toMatchObject({ ok: true });
+
+			// Parse root-relative src= and href= asset URLs from /app HTML and verify every asset loads with exact MIME
+			const refUrls = Array.from(
+				r1.body.matchAll(/\b(?:src|href)="([^"]+)"/g),
+				(m) => m[1],
+			);
+			expect(refUrls).toEqual([
+				"/manifest.webmanifest",
+				"/brand/naia-favicon.webp",
+				"/assets/index-a1b2c3d4.js",
+			]);
+
+			const expectedMime: Record<string, string> = {
+				"/manifest.webmanifest": "application/manifest+json; charset=utf-8",
+				"/brand/naia-favicon.webp": "image/webp",
+				"/assets/index-a1b2c3d4.js": "text/javascript; charset=utf-8",
+			};
+			for (const assetUrl of refUrls) {
+				const assetRes = await rawHttpRequest({
+					port: handle.port,
+					path: assetUrl,
+				});
+				expect(assetRes.status, assetUrl).toBe(200);
+				expect(assetRes.headers["content-type"], assetUrl).toBe(
+					expectedMime[assetUrl],
+				);
+			}
+
+			// Missing root-level assets return 404 (never SPA fallback outside /app)
+			const missingRootAsset = await rawHttpRequest({
+				port: handle.port,
+				path: "/assets/missing.js",
+			});
+			expect(missingRootAsset.status).toBe(404);
+			expect(JSON.parse(missingRootAsset.body)).toEqual({ error: "not_found" });
+
+			const missingBrandAsset = await rawHttpRequest({
+				port: handle.port,
+				path: "/brand/missing.webp",
+			});
+			expect(missingBrandAsset.status).toBe(404);
+			expect(JSON.parse(missingBrandAsset.body)).toEqual({ error: "not_found" });
 		} finally {
 			await handle.close();
 		}
@@ -283,6 +357,37 @@ describe("createWebAppAssetsHandler", () => {
 			});
 			expect(postRes.status).toBe(405);
 			expect(JSON.parse(postRes.body)).toEqual({ error: "method_not_allowed" });
+
+			// Root-level traversal, dotfile, and symlink escapes are blocked
+			const rootDotfile = await rawHttpRequest({
+				port: handle.port,
+				path: "/.env",
+			});
+			expect(rootDotfile.status).toBe(403);
+			expect(JSON.parse(rootDotfile.body)).toEqual({ error: "invalid_path" });
+
+			const rootTraversal = await rawHttpRequest({
+				port: handle.port,
+				path: "/../secret",
+			});
+			expect(rootTraversal.status).toBe(403);
+			expect(JSON.parse(rootTraversal.body)).toEqual({ error: "invalid_path" });
+
+			const rootEncodedTraversal = await rawHttpRequest({
+				port: handle.port,
+				path: "/%2e%2e/secret",
+			});
+			expect(rootEncodedTraversal.status).toBe(403);
+			expect(JSON.parse(rootEncodedTraversal.body)).toEqual({
+				error: "invalid_path",
+			});
+
+			const rootSymlink = await rawHttpRequest({
+				port: handle.port,
+				path: "/escape.txt",
+			});
+			expect(rootSymlink.status).toBe(403);
+			expect(JSON.parse(rootSymlink.body)).toEqual({ error: "invalid_path" });
 		} finally {
 			await handle.close();
 		}
@@ -340,6 +445,121 @@ describe("naia-bridge CLI --web-dist-dir and --offline", () => {
 		const offlineWithRelay = parseArgs(["--offline", "--relay"], {});
 		expect(offlineWithRelay.offline).toBe(true);
 		expect(offlineWithRelay.relayEnabled).toBe(true);
+
+		const offlineWithRelayUrlOnly = parseArgs(
+			["--offline", "--relay-url", "wss://example.org"],
+			{},
+		);
+		expect(offlineWithRelayUrlOnly.offline).toBe(true);
+		expect(offlineWithRelayUrlOnly.relayEnabled).toBe(false);
+		expect(offlineWithRelayUrlOnly.relayUrl).toBe("");
+
+		const offlineWithExplicitRelayAndUrl = parseArgs(
+			["--offline", "--relay", "--relay-url", "wss://example.org"],
+			{},
+		);
+		expect(offlineWithExplicitRelayAndUrl.offline).toBe(true);
+		expect(offlineWithExplicitRelayAndUrl.relayEnabled).toBe(true);
+		expect(offlineWithExplicitRelayAndUrl.relayUrl).toBe("wss://example.org");
+	});
+
+	it("makes zero outbound TCP connections when started with --offline --relay-url <probe>", async () => {
+		const { distDir } = createDistFixture();
+		const stateDir = makeTempDir("naia-bridge-cli-offline-probe-");
+		const binPath = path.resolve(import.meta.dirname, "../bin/naia-bridge.mjs");
+
+		let probeConnectionCount = 0;
+		const probeServer = net.createServer((socket) => {
+			probeConnectionCount += 1;
+			socket.destroy();
+		});
+		await new Promise<void>((resolve) => {
+			probeServer.listen(0, "127.0.0.1", () => resolve());
+		});
+		const probeAddr = probeServer.address();
+		const probePort =
+			typeof probeAddr === "object" && probeAddr ? probeAddr.port : 0;
+		expect(probePort).toBeGreaterThan(0);
+
+		const child = spawn(
+			process.execPath,
+			[
+				binPath,
+				"--no-interactive",
+				"--no-open",
+				"--offline",
+				"--relay-url",
+				`ws://127.0.0.1:${probePort}`,
+				"--web-dist-dir",
+				distDir,
+				"--host",
+				"127.0.0.1",
+				"--port",
+				"0",
+				"--state-dir",
+				stateDir,
+				"--workspace-allow",
+				stateDir,
+				"--print-ready-json",
+			],
+			{ stdio: ["pipe", "pipe", "pipe"] },
+		);
+
+		try {
+			const ready = await new Promise<{
+				port: number;
+				connectUrl: string;
+			}>((resolve, reject) => {
+				let stdout = "";
+				let stderr = "";
+				const timer = setTimeout(() => {
+					reject(
+						new Error(
+							`Timed out waiting for ready JSON. stdout=${stdout} stderr=${stderr}`,
+						),
+					);
+				}, 10000);
+				child.stdout.setEncoding("utf8");
+				child.stderr.setEncoding("utf8");
+				child.stderr.on("data", (c: string) => {
+					stderr += c;
+				});
+				child.stdout.on("data", (chunk: string) => {
+					stdout += chunk;
+					const nl = stdout.indexOf("\n");
+					if (nl >= 0) {
+						clearTimeout(timer);
+						resolve(JSON.parse(stdout.slice(0, nl)));
+					}
+				});
+				child.on("error", (err) => {
+					clearTimeout(timer);
+					reject(err);
+				});
+			});
+
+			const appRes = await rawHttpRequest({ port: ready.port, path: "/app" });
+			expect(appRes.status).toBe(200);
+			expect(ready.connectUrl).not.toContain("relay=");
+
+			await new Promise((r) => setTimeout(r, 300));
+			expect(probeConnectionCount).toBe(0);
+		} finally {
+			child.stdin.end();
+			await new Promise<void>((resolve) => {
+				const killTimer = setTimeout(() => {
+					child.kill("SIGKILL");
+					resolve();
+				}, 3000);
+				child.once("close", () => {
+					clearTimeout(killTimer);
+					resolve();
+				});
+			});
+			await new Promise<void>((resolve) => {
+				probeServer.close(() => resolve());
+			});
+		}
 	});
 
 	it("starts with --web-dist-dir + --offline + --print-ready-json and serves /app over loopback", async () => {

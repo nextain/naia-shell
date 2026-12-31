@@ -23,8 +23,10 @@ import {
 	buildCapacitorConfigForPlatform,
 	createCapacitorStagingPlan,
 	parseCliArgs,
+	patchAndroidMainActivityPlugins,
 	patchAndroidManifestOAuth,
 	patchIosInfoPlistOAuth,
+	patchIosXcodePbxproj,
 	stageCapacitorApp,
 } from "../stage-capacitor-app.mjs";
 
@@ -107,7 +109,17 @@ describe("stage-capacitor-app.mjs parameterization", () => {
 		const iosCfg = buildCapacitorConfigForPlatform("ios");
 		expect(iosCfg.appId).toBe("land.naia.app");
 		expect(iosCfg.server.iosScheme).toBe("capacitor");
+		expect(iosCfg.packageClassList).toEqual([
+			"NaiaLanBridgePlugin",
+			"NaiaVoiceAudioPlugin",
+		]);
 		expect(OAUTH_DEEP_LINK_URL).toBe("land.naia.app://auth/callback");
+
+		const iosTeamCfg = buildCapacitorConfigForPlatform("ios", {
+			appId: "io.naia.team",
+			voiceEnabled: false,
+		});
+		expect(iosTeamCfg.packageClassList).toEqual(["NaiaLanBridgePlugin"]);
 	});
 
 	it("parameterizes land.naia.word for Android & iOS including OAuth manifest/plist patching", () => {
@@ -265,5 +277,63 @@ describe("stage-capacitor-app.mjs parameterization", () => {
 		).toThrow();
 		expect(() => parseCliArgs(["--voice-enabled", "maybe"])).toThrow();
 		expect(() => parseCliArgs(["--flag-secure-android", "1"])).toThrow();
+	});
+
+	it("exports patchAndroidMainActivityPlugins and patchIosXcodePbxproj with idempotent behavior", () => {
+		const javaSrc = [
+			"package land.naia.app;",
+			"import com.getcapacitor.BridgeActivity;",
+			"public class MainActivity extends BridgeActivity {}",
+			"",
+		].join("\n");
+		const patchedJava = patchAndroidMainActivityPlugins(javaSrc, {
+			isKotlin: false,
+			includeLanPlugin: true,
+			includeVoicePlugin: true,
+		});
+		expect(patchedJava).toContain("registerPlugin(NaiaLanBridgePlugin.class);");
+		expect(patchedJava).toContain(
+			"registerPlugin(NaiaVoiceAudioPlugin.class);",
+		);
+		expect(
+			patchAndroidMainActivityPlugins(patchedJava, {
+				isKotlin: false,
+				includeLanPlugin: true,
+				includeVoicePlugin: true,
+			}),
+		).toBe(patchedJava);
+
+		const minimalPbx = [
+			"/* Begin PBXBuildFile section */",
+			"/* End PBXBuildFile section */",
+			"/* Begin PBXFileReference section */",
+			"/* End PBXFileReference section */",
+			"/* Begin PBXGroup section */",
+			"\t\t504EC3061FED79650016851F /* App */ = {",
+			"\t\t\tisa = PBXGroup;",
+			"\t\t\tchildren = (",
+			"\t\t\t);",
+			"\t\t};",
+			"/* End PBXGroup section */",
+			"/* Begin PBXSourcesBuildPhase section */",
+			"\t\t504EC3001FED79650016851F /* Sources */ = {",
+			"\t\t\tisa = PBXSourcesBuildPhase;",
+			"\t\t\tfiles = (",
+			"\t\t\t);",
+			"\t\t};",
+			"/* End PBXSourcesBuildPhase section */",
+		].join("\n");
+		const patchedPbx = patchIosXcodePbxproj(minimalPbx, {
+			includeLanPlugin: true,
+			includeVoicePlugin: false,
+		});
+		expect(patchedPbx).toContain("Plugins/NaiaLanBridgePlugin.swift");
+		expect(patchedPbx).not.toContain("NaiaVoiceAudioPlugin.swift");
+		expect(
+			patchIosXcodePbxproj(patchedPbx, {
+				includeLanPlugin: true,
+				includeVoicePlugin: false,
+			}),
+		).toBe(patchedPbx);
 	});
 });

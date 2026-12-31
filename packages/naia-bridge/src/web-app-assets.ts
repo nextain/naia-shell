@@ -45,6 +45,38 @@ const NO_CACHE_BASENAMES = new Set<string>([
 	"sw.js",
 ]);
 
+const RESERVED_BRIDGE_PATH_RE =
+	/^\/(?:$|health$|favicon\.ico$|ui(?:\/|$)|v1(?:\/|$)|relay(?:\/|$))/i;
+
+/**
+ * Returns true when an incoming HTTP request should be routed to the local
+ * `dist-web` asset handler:
+ * - Always true for `/app` and `/app/*` (so method/security guards apply).
+ * - True for `GET`/`HEAD` requests to root-relative `dist-web` asset paths
+ *   (`/assets/*`, `/brand/*`, `/manifest.webmanifest`, etc.) that do NOT match
+ *   reserved bridge routes (`/`, `/ui`, `/ui/*`, `/v1`, `/v1/*`, `/health`,
+ *   `/relay`, `/relay/*`, `/favicon.ico`).
+ */
+export function shouldHandleWebAppAssetRequest(
+	method: string | undefined,
+	rawUrl: string | undefined,
+): boolean {
+	const url = rawUrl ?? "";
+	if (/^\/app(?:\/|\?|$)/.test(url)) {
+		return true;
+	}
+	const upperMethod = (method ?? "GET").toUpperCase();
+	if (upperMethod !== "GET" && upperMethod !== "HEAD") {
+		return false;
+	}
+	const queryIndex = url.indexOf("?");
+	const rawPathname = queryIndex < 0 ? url : url.slice(0, queryIndex);
+	if (!rawPathname.startsWith("/")) {
+		return false;
+	}
+	return !RESERVED_BRIDGE_PATH_RE.test(rawPathname);
+}
+
 function isStrictlyInsideRoot(candidate: string, root: string): boolean {
 	return candidate.startsWith(`${root}${path.sep}`);
 }
@@ -192,12 +224,22 @@ export function createWebAppAssetsHandler(opts: WebAppAssetsHandlerOptions) {
 			return;
 		}
 
-		if (decodedPathname !== "/app" && !decodedPathname.startsWith("/app/")) {
-			fail(404, "not_found");
-			return;
+		const isAppPrefix =
+			decodedPathname === "/app" || decodedPathname.startsWith("/app/");
+
+		if (!isAppPrefix) {
+			if (
+				!decodedPathname.startsWith("/") ||
+				RESERVED_BRIDGE_PATH_RE.test(decodedPathname)
+			) {
+				fail(404, "not_found");
+				return;
+			}
 		}
 
-		const rel = decodedPathname.slice("/app".length);
+		const rel = isAppPrefix
+			? decodedPathname.slice("/app".length)
+			: decodedPathname;
 		const serveFile = async (
 			targetRealPath: string,
 			relForHeaders: string,
@@ -232,12 +274,16 @@ export function createWebAppAssetsHandler(opts: WebAppAssetsHandlerOptions) {
 			await serveFile(realIndex, "index.html");
 		};
 
-		if (rel === "" || rel === "/") {
+		if (isAppPrefix && (rel === "" || rel === "/")) {
 			await serveIndexHtml();
 			return;
 		}
 
 		const cleanRel = rel.replace(/^\/+/, "");
+		if (!cleanRel) {
+			fail(404, "not_found");
+			return;
+		}
 		const segments = cleanRel.split("/");
 		for (const seg of segments) {
 			if (seg === ".." || seg === "." || seg.startsWith(".")) {
@@ -259,7 +305,7 @@ export function createWebAppAssetsHandler(opts: WebAppAssetsHandlerOptions) {
 			const code = (err as NodeJS.ErrnoException)?.code;
 			if (code === "ENOENT" || code === "ENOTDIR") {
 				// SPA fallback ONLY for extensionless paths under /app/*
-				if (!/\.[^/]+$/.test(cleanRel)) {
+				if (isAppPrefix && !/\.[^/]+$/.test(cleanRel)) {
 					await serveIndexHtml();
 					return;
 				}
@@ -284,7 +330,7 @@ export function createWebAppAssetsHandler(opts: WebAppAssetsHandlerOptions) {
 		}
 
 		if (!stat.isFile()) {
-			if (!/\.[^/]+$/.test(cleanRel)) {
+			if (isAppPrefix && !/\.[^/]+$/.test(cleanRel)) {
 				await serveIndexHtml();
 				return;
 			}

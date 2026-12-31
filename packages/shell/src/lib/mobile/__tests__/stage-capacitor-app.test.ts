@@ -28,9 +28,25 @@ interface StageCapacitorModule {
 	ANDROID_LAN_PLUGIN_DEST_REL: string;
 	IOS_LAN_PLUGIN_SRC_REL: string;
 	IOS_LAN_PLUGIN_DEST_REL: string;
+	patchAndroidMainActivityPlugins: (
+		source: string,
+		options?: {
+			isKotlin?: boolean;
+			includeLanPlugin?: boolean;
+			includeVoicePlugin?: boolean;
+		},
+	) => string;
+	patchIosXcodePbxproj: (
+		pbxprojContent: string,
+		options?: {
+			includeLanPlugin?: boolean;
+			includeVoicePlugin?: boolean;
+		},
+	) => string;
 	createCapacitorStagingPlan: (options: Record<string, unknown>) => {
 		preservesShellPackageJson: boolean;
 		capacitorConfig: {
+			packageClassList?: string[];
 			server?: { androidScheme?: string; iosScheme?: string };
 			android?: { allowMixedContent?: boolean };
 		};
@@ -43,6 +59,7 @@ interface StageCapacitorModule {
 		plan: {
 			preservesShellPackageJson: boolean;
 			capacitorConfig: {
+				packageClassList?: string[];
 				server?: { androidScheme?: string; iosScheme?: string };
 				android?: { allowMixedContent?: boolean };
 			};
@@ -403,5 +420,263 @@ describe("stage-capacitor-app native voice plugin staging", () => {
 		expect(readFileSync(iosLanPath, "utf8")).toContain(
 			'public let jsName = "NaiaLanBridge"',
 		);
+		expect(readFileSync(iosLanPath, "utf8")).toContain("CAPBridgedPlugin");
+	});
+
+	it("registers Android MainActivity.java and MainActivity.kt plugins BEFORE super.onCreate idempotently and removes voice when voiceEnabled=false", async () => {
+		const { stageCapacitorApp } = await loadStageModule();
+		const distDir = createDistWithManifest();
+
+		// 1. Java MainActivity fixture (empty Capacitor BridgeActivity subclass)
+		const javaStageDir = createTempDir("naia-stage-android-java-");
+		const javaMainPath = join(
+			javaStageDir,
+			"android/app/src/main/java/land/naia/app/MainActivity.java",
+		);
+		mkdirSync(join(javaStageDir, "android/app/src/main/java/land/naia/app"), {
+			recursive: true,
+		});
+		writeFileSync(
+			javaMainPath,
+			[
+				"package land.naia.app;",
+				"",
+				"import com.getcapacitor.BridgeActivity;",
+				"",
+				"public class MainActivity extends BridgeActivity {}",
+				"",
+			].join("\n"),
+			"utf8",
+		);
+
+		stageCapacitorApp({
+			platform: "android",
+			distDir,
+			stageDir: javaStageDir,
+			releaseTag: "v0.1.0-slice3b-test",
+			appId: "land.naia.app",
+			appName: "Naia",
+			voiceEnabled: true,
+		});
+
+		const patchedJava1 = readFileSync(javaMainPath, "utf8");
+		expect(patchedJava1).toContain("import android.os.Bundle;");
+		expect(patchedJava1).toContain(
+			"import land.naia.capacitor.lan.NaiaLanBridgePlugin;",
+		);
+		expect(patchedJava1).toContain(
+			"import land.naia.capacitor.voice.NaiaVoiceAudioPlugin;",
+		);
+		const lanIdxJava = patchedJava1.indexOf(
+			"registerPlugin(NaiaLanBridgePlugin.class);",
+		);
+		const voiceIdxJava = patchedJava1.indexOf(
+			"registerPlugin(NaiaVoiceAudioPlugin.class);",
+		);
+		const superIdxJava = patchedJava1.indexOf(
+			"super.onCreate(savedInstanceState);",
+		);
+		expect(lanIdxJava).toBeGreaterThan(-1);
+		expect(voiceIdxJava).toBeGreaterThan(-1);
+		expect(superIdxJava).toBeGreaterThan(lanIdxJava);
+		expect(superIdxJava).toBeGreaterThan(voiceIdxJava);
+
+		// Re-stage with voiceEnabled: true -> idempotent
+		stageCapacitorApp({
+			platform: "android",
+			distDir,
+			stageDir: javaStageDir,
+			releaseTag: "v0.1.0-slice3b-test",
+			appId: "land.naia.app",
+			appName: "Naia",
+			voiceEnabled: true,
+		});
+		expect(readFileSync(javaMainPath, "utf8")).toBe(patchedJava1);
+
+		// Re-stage with voiceEnabled: false -> keeps LAN, removes Voice
+		stageCapacitorApp({
+			platform: "android",
+			distDir,
+			stageDir: javaStageDir,
+			releaseTag: "v0.1.0-slice3b-test",
+			appId: "land.naia.app",
+			appName: "Naia",
+			voiceEnabled: false,
+		});
+		const patchedJavaNoVoice = readFileSync(javaMainPath, "utf8");
+		expect(patchedJavaNoVoice).toContain(
+			"import land.naia.capacitor.lan.NaiaLanBridgePlugin;",
+		);
+		expect(patchedJavaNoVoice).toContain(
+			"registerPlugin(NaiaLanBridgePlugin.class);",
+		);
+		expect(patchedJavaNoVoice).not.toContain("NaiaVoiceAudioPlugin");
+
+		// 2. Kotlin MainActivity fixture
+		const ktStageDir = createTempDir("naia-stage-android-kt-");
+		const ktMainPath = join(
+			ktStageDir,
+			"android/app/src/main/java/io/naia/team/MainActivity.kt",
+		);
+		mkdirSync(join(ktStageDir, "android/app/src/main/java/io/naia/team"), {
+			recursive: true,
+		});
+		writeFileSync(
+			ktMainPath,
+			[
+				"package io.naia.team",
+				"",
+				"import com.getcapacitor.BridgeActivity",
+				"",
+				"class MainActivity : BridgeActivity()",
+				"",
+			].join("\n"),
+			"utf8",
+		);
+
+		stageCapacitorApp({
+			platform: "android",
+			distDir,
+			stageDir: ktStageDir,
+			releaseTag: "v0.1.0-slice3b-test",
+			appId: "io.naia.team",
+			appName: "Naia Team",
+			voiceEnabled: false,
+		});
+		const patchedKt = readFileSync(ktMainPath, "utf8");
+		expect(patchedKt).toContain("import android.os.Bundle");
+		expect(patchedKt).toContain(
+			"import land.naia.capacitor.lan.NaiaLanBridgePlugin",
+		);
+		expect(patchedKt).not.toContain("NaiaVoiceAudioPlugin");
+		const lanIdxKt = patchedKt.indexOf(
+			"registerPlugin(NaiaLanBridgePlugin::class.java)",
+		);
+		const superIdxKt = patchedKt.indexOf("super.onCreate(savedInstanceState)");
+		expect(lanIdxKt).toBeGreaterThan(-1);
+		expect(superIdxKt).toBeGreaterThan(lanIdxKt);
+	});
+
+	it("registers iOS packageClassList and patches Xcode project.pbxproj idempotently (and drops voice when voiceEnabled=false)", async () => {
+		const { IOS_LAN_PLUGIN_DEST_REL, stageCapacitorApp } =
+			await loadStageModule();
+		const distDir = createDistWithManifest();
+		const iosStageDir = createTempDir("naia-stage-ios-pbxproj-");
+		const pbxprojPath = join(
+			iosStageDir,
+			"ios/App/App.xcodeproj/project.pbxproj",
+		);
+		mkdirSync(join(iosStageDir, "ios/App/App.xcodeproj"), { recursive: true });
+		writeFileSync(
+			pbxprojPath,
+			[
+				"// !$*UTF8*$!",
+				"{",
+				"\tobjects = {",
+				"/* Begin PBXBuildFile section */",
+				"\t\t504EC3081FED79650016851F /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 504EC3071FED79650016851F /* AppDelegate.swift */; };",
+				"/* End PBXBuildFile section */",
+				"/* Begin PBXFileReference section */",
+				'\t\t504EC3071FED79650016851F /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };',
+				"/* End PBXFileReference section */",
+				"/* Begin PBXGroup section */",
+				"\t\t504EC3061FED79650016851F /* App */ = {",
+				"\t\t\tisa = PBXGroup;",
+				"\t\t\tchildren = (",
+				"\t\t\t\t504EC3071FED79650016851F /* AppDelegate.swift */,",
+				"\t\t\t);",
+				"\t\t\tpath = App;",
+				'\t\t\tsourceTree = "<group>";',
+				"\t\t};",
+				"/* End PBXGroup section */",
+				"/* Begin PBXSourcesBuildPhase section */",
+				"\t\t504EC3001FED79650016851F /* Sources */ = {",
+				"\t\t\tisa = PBXSourcesBuildPhase;",
+				"\t\t\tbuildActionMask = 2147483647;",
+				"\t\t\tfiles = (",
+				"\t\t\t\t504EC3081FED79650016851F /* AppDelegate.swift in Sources */,",
+				"\t\t\t);",
+				"\t\t\trunOnlyForDeploymentPostprocessing = 0;",
+				"\t\t};",
+				"/* End PBXSourcesBuildPhase section */",
+				"\t};",
+				"}",
+				"",
+			].join("\n"),
+			"utf8",
+		);
+
+		// Stage with voiceEnabled: true
+		stageCapacitorApp({
+			platform: "ios",
+			distDir,
+			stageDir: iosStageDir,
+			releaseTag: "v0.1.0-slice3b-test",
+			appId: "land.naia.app",
+			appName: "Naia",
+			voiceEnabled: true,
+		});
+
+		const capCfgWithVoice = JSON.parse(
+			readFileSync(join(iosStageDir, "capacitor.config.json"), "utf8"),
+		);
+		expect(capCfgWithVoice.packageClassList).toEqual([
+			"NaiaLanBridgePlugin",
+			"NaiaVoiceAudioPlugin",
+		]);
+		expect(
+			readFileSync(join(iosStageDir, IOS_LAN_PLUGIN_DEST_REL), "utf8"),
+		).toContain("CAPBridgedPlugin");
+
+		const pbxWithVoice = readFileSync(pbxprojPath, "utf8");
+		expect(pbxWithVoice).toContain("path = Plugins/NaiaLanBridgePlugin.swift;");
+		expect(pbxWithVoice).toContain(
+			"/* NaiaLanBridgePlugin.swift in Sources */",
+		);
+		expect(pbxWithVoice).toContain(
+			"path = Plugins/NaiaVoiceAudioPlugin.swift;",
+		);
+		expect(pbxWithVoice).toContain(
+			"/* NaiaVoiceAudioPlugin.swift in Sources */",
+		);
+		// Verify App PBXGroup children and PBXSourcesBuildPhase both contain LAN + Voice
+		expect(pbxWithVoice).toMatch(
+			/\/\* App \*\/[\s\S]*children = \([\s\S]*NaiaLanBridgePlugin\.swift[\s\S]*NaiaVoiceAudioPlugin\.swift[\s\S]*\);/,
+		);
+		expect(pbxWithVoice).toMatch(
+			/isa = PBXSourcesBuildPhase;[\s\S]*files = \([\s\S]*NaiaLanBridgePlugin\.swift in Sources[\s\S]*NaiaVoiceAudioPlugin\.swift in Sources[\s\S]*\);/,
+		);
+
+		// Re-stage with voiceEnabled: true -> idempotent
+		stageCapacitorApp({
+			platform: "ios",
+			distDir,
+			stageDir: iosStageDir,
+			releaseTag: "v0.1.0-slice3b-test",
+			appId: "land.naia.app",
+			appName: "Naia",
+			voiceEnabled: true,
+		});
+		expect(readFileSync(pbxprojPath, "utf8")).toBe(pbxWithVoice);
+
+		// Re-stage with voiceEnabled: false -> keeps LAN, drops Voice cleanly
+		stageCapacitorApp({
+			platform: "ios",
+			distDir,
+			stageDir: iosStageDir,
+			releaseTag: "v0.1.0-slice3b-test",
+			appId: "io.naia.team",
+			appName: "Naia Team",
+			voiceEnabled: false,
+		});
+		const capCfgNoVoice = JSON.parse(
+			readFileSync(join(iosStageDir, "capacitor.config.json"), "utf8"),
+		);
+		expect(capCfgNoVoice.packageClassList).toEqual(["NaiaLanBridgePlugin"]);
+
+		const pbxNoVoice = readFileSync(pbxprojPath, "utf8");
+		expect(pbxNoVoice).toContain("path = Plugins/NaiaLanBridgePlugin.swift;");
+		expect(pbxNoVoice).toContain("/* NaiaLanBridgePlugin.swift in Sources */");
+		expect(pbxNoVoice).not.toContain("NaiaVoiceAudioPlugin.swift");
 	});
 });

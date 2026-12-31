@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
 	createPrivateLanFetch,
@@ -213,5 +215,169 @@ describe("createPrivateLanFetch", () => {
 
 		expect(pluginRequest).not.toHaveBeenCalled();
 		expect(fetchImpl).not.toHaveBeenCalled();
+	});
+
+	it("preserves Request method, merged headers, and body in BOTH native plugin and fallback paths", async () => {
+		const pluginCalls: LanBridgeRequestOptions[] = [];
+		const plugin: NaiaLanBridgePlugin = {
+			request: vi.fn(async (opts: LanBridgeRequestOptions) => {
+				pluginCalls.push(opts);
+				return { status: 200, headers: {}, body: "ok" };
+			}),
+		};
+
+		const nativeLanFetch = createPrivateLanFetch({ plugin });
+
+		// 1a. Native plugin path with Request and no init
+		const req1 = new Request("http://192.168.1.50:3940/v1/chat", {
+			method: "POST",
+			headers: {
+				"x-req": "from-request",
+				"content-type": "application/json",
+			},
+			body: '{"hello":"lan"}',
+		});
+		await nativeLanFetch(req1);
+		expect(pluginCalls[0]).toEqual({
+			url: "http://192.168.1.50:3940/v1/chat",
+			method: "POST",
+			headers: {
+				"x-req": "from-request",
+				"content-type": "application/json",
+			},
+			body: '{"hello":"lan"}',
+		});
+
+		// 1b. Native plugin path with Request and overriding init.headers (preserving x-req from Request)
+		const req2 = new Request("http://192.168.1.50:3940/v1/chat", {
+			method: "POST",
+			headers: {
+				"x-req": "from-request",
+				"content-type": "application/json",
+			},
+			body: '{"hello":"lan"}',
+		});
+		await nativeLanFetch(req2, {
+			headers: {
+				"x-override": "from-init",
+				"content-type": "text/plain",
+			},
+		});
+		expect(pluginCalls[1]).toEqual({
+			url: "http://192.168.1.50:3940/v1/chat",
+			method: "POST",
+			headers: {
+				"x-req": "from-request",
+				"x-override": "from-init",
+				"content-type": "text/plain",
+			},
+			body: '{"hello":"lan"}',
+		});
+
+		// 2a. Fallback fetch path with Request and no init
+		const fallbackCalls: Array<{
+			url: string;
+			method?: string;
+			headers: Record<string, string>;
+			bodyText: string;
+			redirect?: RequestRedirect;
+		}> = [];
+		const fetchImpl = vi.fn(
+			async (input: RequestInfo | URL, init?: RequestInit) => {
+				const h = new Headers(init?.headers);
+				const headersRecord: Record<string, string> = {};
+				h.forEach((v, k) => {
+					headersRecord[k] = v;
+				});
+				const bodyText =
+					init?.body instanceof ArrayBuffer
+						? new TextDecoder().decode(init.body)
+						: typeof init?.body === "string"
+							? init.body
+							: "";
+				fallbackCalls.push({
+					url: String(input),
+					method: init?.method,
+					headers: headersRecord,
+					bodyText,
+					redirect: init?.redirect,
+				});
+				return new Response("ok", { status: 200 });
+			},
+		) as unknown as typeof fetch;
+
+		const fallbackLanFetch = createPrivateLanFetch({ fetchImpl, win: {} });
+		const req3 = new Request("http://192.168.1.50:3940/v1/chat", {
+			method: "POST",
+			headers: {
+				"x-req": "from-request",
+				"content-type": "application/json",
+			},
+			body: '{"hello":"lan"}',
+		});
+		await fallbackLanFetch(req3);
+		expect(fallbackCalls[0]).toEqual({
+			url: "http://192.168.1.50:3940/v1/chat",
+			method: "POST",
+			headers: {
+				"x-req": "from-request",
+				"content-type": "application/json",
+			},
+			bodyText: '{"hello":"lan"}',
+			redirect: "error",
+		});
+
+		// 2b. Fallback fetch path with Request and overriding init.headers
+		const req4 = new Request("http://192.168.1.50:3940/v1/chat", {
+			method: "POST",
+			headers: {
+				"x-req": "from-request",
+				"content-type": "application/json",
+			},
+			body: '{"hello":"lan"}',
+		});
+		await fallbackLanFetch(req4, {
+			headers: {
+				"x-override": "from-init",
+				"content-type": "text/plain",
+			},
+		});
+		expect(fallbackCalls[1]).toEqual({
+			url: "http://192.168.1.50:3940/v1/chat",
+			method: "POST",
+			headers: {
+				"x-req": "from-request",
+				"x-override": "from-init",
+				"content-type": "text/plain",
+			},
+			bodyText: '{"hello":"lan"}',
+			redirect: "error",
+		});
+	});
+});
+
+describe("NaiaLanBridgePlugin.swift native streaming & CAPBridgedPlugin contract", () => {
+	it("implements CAPBridgedPlugin and enforces incremental 8 MiB streaming cap via URLSessionDataDelegate", () => {
+		const swiftPath = path.resolve(
+			import.meta.dirname,
+			"../native/ios/NaiaLanBridgePlugin.swift",
+		);
+		const src = fs.readFileSync(swiftPath, "utf8");
+
+		// CAPBridgedPlugin conformance
+		expect(src).toContain("CAPBridgedPlugin");
+		expect(src).toContain('public let identifier = "NaiaLanBridgePlugin"');
+		expect(src).toContain('public let jsName = "NaiaLanBridge"');
+		expect(src).toContain('CAPPluginMethod(name: "request"');
+
+		// Incremental streaming 8 MiB cap via URLSessionDataDelegate
+		expect(src).toContain("URLSessionDataDelegate");
+		expect(src).toContain("willPerformHTTPRedirection");
+		expect(src).toContain("expectedContentLength");
+		expect(src).toContain("didReceive data: Data");
+		expect(src).toContain("dataTask.cancel()");
+		expect(src).toContain("didCompleteWithError");
+		// Must not use buffered completion-handler dataTask
+		expect(src).not.toMatch(/session\.dataTask\(with:\s*req\)\s*\{/);
 	});
 });

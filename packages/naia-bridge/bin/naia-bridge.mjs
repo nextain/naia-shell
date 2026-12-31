@@ -407,10 +407,11 @@ export function parseArgs(argv, env = process.env) {
 		}
 	}
 
-	if (opts.offline && !relayExplicit && !relayUrlExplicit) {
+	if (opts.offline && !relayExplicit) {
 		opts.relayEnabled = false;
 		opts.relayUrl = "";
 		opts.explicitFlags.relayEnabled = false;
+		delete opts.explicitFlags.relayUrl;
 	}
 	if (opts.dev && !appUrlExplicit) {
 		opts.appUrl = DEV_APP_URL;

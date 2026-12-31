@@ -212,6 +212,44 @@ function headersToRecord(headersInit?: HeadersInit): Record<string, string> {
 	return result;
 }
 
+function mergeHeadersToRecord(
+	baseHeaders?: Headers,
+	overrideInit?: HeadersInit,
+): Record<string, string> {
+	if (!baseHeaders) {
+		return headersToRecord(overrideInit);
+	}
+	const result = headersToRecord(baseHeaders);
+	if (!overrideInit) {
+		return result;
+	}
+	const overrides = headersToRecord(overrideInit);
+	for (const [key, value] of Object.entries(overrides)) {
+		const lowerKey = key.toLowerCase();
+		for (const existingKey of Object.keys(result)) {
+			if (existingKey.toLowerCase() === lowerKey && existingKey !== key) {
+				delete result[existingKey];
+			}
+		}
+		result[key] = value;
+	}
+	return result;
+}
+
+function mergeHeadersInstance(
+	baseHeaders: Headers,
+	overrideInit?: HeadersInit,
+): Headers {
+	const merged = new Headers(baseHeaders);
+	if (overrideInit !== undefined) {
+		const overrides = new Headers(overrideInit);
+		overrides.forEach((value, key) => {
+			merged.set(key, value);
+		});
+	}
+	return merged;
+}
+
 export interface CreatePrivateLanFetchOptions {
 	fetchImpl?: typeof fetch;
 	timeoutMs?: number;
@@ -243,32 +281,39 @@ export function createPrivateLanFetch(
 
 		const validatedUrl = validatePrivateLanBridgeUrl(rawUrl);
 
+		const isRequestInput =
+			typeof Request !== "undefined" && input instanceof Request;
+		const method = (
+			init?.method ??
+			(isRequestInput ? input.method : "GET")
+		).toUpperCase();
+
 		const plugin =
 			options.plugin ??
 			resolveDefaultWindow(options.win)?.Capacitor?.Plugins?.NaiaLanBridge;
 
 		if (typeof plugin?.request === "function") {
-			const method = (
-				init?.method ??
-				(typeof Request !== "undefined" && input instanceof Request
-					? input.method
-					: "GET")
-			).toUpperCase();
-
-			const headers = headersToRecord(
-				init?.headers ??
-					(typeof Request !== "undefined" && input instanceof Request
-						? input.headers
-						: undefined),
+			const headers = mergeHeadersToRecord(
+				isRequestInput ? input.headers : undefined,
+				init?.headers,
 			);
 
 			let body: string | undefined;
-			if (typeof init?.body === "string") {
-				body = init.body;
-			} else if (init?.body !== undefined && init?.body !== null) {
-				throw new Error(
-					"NaiaLanBridge native request currently supports string bodies only",
-				);
+			if (init?.body !== undefined) {
+				if (typeof init.body === "string") {
+					body = init.body;
+				} else if (init.body !== null) {
+					throw new Error(
+						"NaiaLanBridge native request currently supports string bodies only",
+					);
+				}
+			} else if (
+				isRequestInput &&
+				method !== "GET" &&
+				method !== "HEAD" &&
+				input.body !== null
+			) {
+				body = await input.clone().text();
 			}
 
 			const requestOpts: LanBridgeRequestOptions = {
@@ -295,6 +340,23 @@ export function createPrivateLanFetch(
 		const fetchImpl = options.fetchImpl ?? globalThis.fetch;
 		if (typeof fetchImpl !== "function") {
 			throw new Error("No fetch implementation available");
+		}
+		if (isRequestInput) {
+			const mergedHeaders = mergeHeadersInstance(input.headers, init?.headers);
+			const fallbackBody =
+				init?.body !== undefined
+					? init.body
+					: method !== "GET" && method !== "HEAD" && input.body !== null
+						? await input.clone().arrayBuffer()
+						: undefined;
+			return fetchImpl(validatedUrl.toString(), {
+				...init,
+				method,
+				headers: mergedHeaders,
+				signal: init?.signal ?? input.signal,
+				...(fallbackBody !== undefined ? { body: fallbackBody } : {}),
+				redirect: "error",
+			});
 		}
 		return fetchImpl(validatedUrl.toString(), {
 			...init,

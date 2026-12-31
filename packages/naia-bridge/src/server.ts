@@ -57,7 +57,10 @@ import { createMasterAttachmentsRoutes } from "./master-attachments-routes.js";
 import { createControlApiHandler, type ControlApiOptions } from "./control-api.js";
 import { ControlSessionManager } from "./control-auth.js";
 import { createUiAssetsHandler } from "./ui-assets.js";
-import { createWebAppAssetsHandler } from "./web-app-assets.js";
+import {
+	createWebAppAssetsHandler,
+	shouldHandleWebAppAssetRequest,
+} from "./web-app-assets.js";
 import {
 	BrowserCdpError,
 	isBrowserEnabled,
@@ -1229,7 +1232,10 @@ export async function createBridgeServer(
 			res.end();
 			return;
 		}
-		if (webAppAssetsHandler && /^\/app(?:\/|\?|$)/.test(req.url ?? "")) {
+		if (
+			webAppAssetsHandler &&
+			shouldHandleWebAppAssetRequest(req.method, req.url)
+		) {
 			await webAppAssetsHandler(req, res);
 			return;
 		}
