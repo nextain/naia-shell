@@ -120,28 +120,85 @@ function tokenize(text: string): string[] {
 		.filter((t) => t.length > 0);
 }
 
-function stripQuotes(value: string): string {
-	const trimmed = value.trim();
-	if (
-		(trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-		(trimmed.startsWith("'") && trimmed.endsWith("'"))
-	) {
-		return trimmed.slice(1, -1).trim();
+function stripYamlScalarValue(rawVal: string): string {
+	const trimmed = rawVal.trim();
+	if (!trimmed) return "";
+
+	if (trimmed.startsWith('"')) {
+		let out = "";
+		for (let i = 1; i < trimmed.length; i += 1) {
+			const ch = trimmed[i];
+			if (ch === "\\" && i + 1 < trimmed.length) {
+				out += trimmed[i + 1];
+				i += 1;
+				continue;
+			}
+			if (ch === '"') {
+				return out.trim();
+			}
+			out += ch;
+		}
+		return out.trim();
 	}
-	return trimmed;
+
+	if (trimmed.startsWith("'")) {
+		let out = "";
+		for (let i = 1; i < trimmed.length; i += 1) {
+			const ch = trimmed[i];
+			if (ch === "'") {
+				if (trimmed[i + 1] === "'") {
+					out += "'";
+					i += 1;
+					continue;
+				}
+				return out.trim();
+			}
+			out += ch;
+		}
+		return out.trim();
+	}
+
+	return trimmed.replace(/(?:^|\s+)#.*$/, "").trim();
 }
 
 function parseInlineList(raw: string): string[] {
 	const trimmed = raw.trim();
-	if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-		const inner = trimmed.slice(1, -1).trim();
-		if (!inner) return [];
-		return inner
-			.split(",")
-			.map((item) => stripQuotes(item))
-			.filter((item) => item.length > 0);
+	if (trimmed.startsWith("[")) {
+		let quote: '"' | "'" | null = null;
+		let closeIdx = -1;
+		for (let i = 1; i < trimmed.length; i += 1) {
+			const ch = trimmed[i];
+			if (quote === '"') {
+				if (ch === "\\" && i + 1 < trimmed.length) {
+					i += 1;
+					continue;
+				}
+				if (ch === '"') quote = null;
+			} else if (quote === "'") {
+				if (ch === "'") {
+					if (trimmed[i + 1] === "'") {
+						i += 1;
+						continue;
+					}
+					quote = null;
+				}
+			} else if (ch === '"' || ch === "'") {
+				quote = ch;
+			} else if (ch === "]") {
+				closeIdx = i;
+				break;
+			}
+		}
+		if (closeIdx !== -1) {
+			const inner = trimmed.slice(1, closeIdx).trim();
+			if (!inner) return [];
+			return inner
+				.split(",")
+				.map((item) => stripYamlScalarValue(item))
+				.filter((item) => item.length > 0);
+		}
 	}
-	const single = stripQuotes(trimmed);
+	const single = stripYamlScalarValue(trimmed);
 	return single ? [single] : [];
 }
 
@@ -177,7 +234,7 @@ function parseSkillMetadata(
 			if (!trimmed || trimmed.startsWith("#")) continue;
 
 			if (activeListKey && /^-\s+/.test(trimmed)) {
-				const item = stripQuotes(trimmed.replace(/^-\s+/, ""));
+				const item = stripYamlScalarValue(trimmed.replace(/^-\s+/, ""));
 				if (item) {
 					if (activeListKey === "triggers") fmTriggers.push(item);
 					else fmTags.push(item);
@@ -194,17 +251,18 @@ function parseSkillMetadata(
 			const key = kvMatch[1].toLowerCase();
 			const val = kvMatch[2].trim();
 			if (key === "name") {
-				fmName = stripQuotes(val);
+				fmName = stripYamlScalarValue(val);
 				activeListKey = null;
 			} else if (key === "description") {
-				fmDescription = stripQuotes(val);
+				fmDescription = stripYamlScalarValue(val);
 				activeListKey = null;
 			} else if (key === "disable-model-invocation" || key === "disable_model_invocation") {
-				disableModelInvocation = stripQuotes(val).toLowerCase() === "true";
+				disableModelInvocation = stripYamlScalarValue(val).toLowerCase() === "true";
 				activeListKey = null;
 			} else if (key === "triggers" || key === "tags") {
-				if (val.length > 0) {
-					const items = parseInlineList(val);
+				const valNoLeadingComment = val.startsWith("#") ? "" : val;
+				if (valNoLeadingComment.length > 0) {
+					const items = parseInlineList(valNoLeadingComment);
 					if (key === "triggers") fmTriggers.push(...items);
 					else fmTags.push(...items);
 					activeListKey = null;
@@ -220,9 +278,11 @@ function parseSkillMetadata(
 	const triggers = Array.from(new Set(fmTriggers.map((t) => maskSecrets(t)))).filter(Boolean);
 	const tags = Array.from(new Set(fmTags.map((t) => maskSecrets(t)))).filter(Boolean);
 
-	// Fail-closed external trust boundary: parse YAML frontmatter ONLY.
-	// Never scan or copy untrusted body lines (heading or paragraph) into name/description.
-	if (trustLevel === "external") {
+	// Fail-closed boundary: for external skills OR disable-model-invocation skills,
+	// parse YAML frontmatter ONLY. Never scan or copy body headings or paragraphs
+	// into name/description so search(), blocked load(), and resource previews
+	// never leak restricted body text.
+	if (trustLevel === "external" || disableModelInvocation) {
 		const name = maskSecrets(fmName || fallbackDirName || "skill");
 		const description = maskSecrets(fmDescription.trim());
 		return { name, description, triggers, tags, disableModelInvocation };

@@ -323,6 +323,7 @@ describe("naia-mcp real stdio process", () => {
 		const extSkillsDir = path.join(root, "ext-skills");
 		await fs.mkdir(path.join(wsSkillsDir, "auto-guide"), { recursive: true });
 		await fs.mkdir(path.join(wsSkillsDir, "manual-ops"), { recursive: true });
+		await fs.mkdir(path.join(wsSkillsDir, "manual-inline-comment"), { recursive: true });
 		await fs.mkdir(path.join(extSkillsDir, "ext-plugin"), { recursive: true });
 
 		await fs.writeFile(
@@ -349,6 +350,17 @@ describe("naia-mcp real stdio process", () => {
 				"---",
 				"# Manual Ops",
 				"SECRET_MANUAL_RUNBOOK_BODY",
+			].join("\n"),
+			"utf8",
+		);
+		await fs.writeFile(
+			path.join(wsSkillsDir, "manual-inline-comment", "SKILL.md"),
+			[
+				"---",
+				"name: manual-inline-comment",
+				"disable-model-invocation: true # manual only",
+				"---",
+				"RESTRICTED_MANUAL_ONLY_BODY_PARAGRAPH",
 			].join("\n"),
 			"utf8",
 		);
@@ -479,6 +491,29 @@ describe("naia-mcp real stdio process", () => {
 		expect(manualPreview.reason).toBe("disable_model_invocation");
 		expect(manualPreview.entry.id).toBe("manual-ops");
 		expect(manualPreview.entry.disableModelInvocation).toBe(true);
+
+		// resources/read: naia://skills/<manual-inline-comment> with inline comment & no frontmatter description -> ZERO body leak
+		const readManualInlineRes = await client.request("resources/read", {
+			uri: "naia://skills/manual-inline-comment",
+		});
+		expect(readManualInlineRes.error).toBeUndefined();
+		const manualInlineContents = readManualInlineRes.result?.contents as Array<{
+			uri: string;
+			mimeType: string;
+			text: string;
+		}>;
+		expect(manualInlineContents[0]?.mimeType).toBe("application/json");
+		expect(manualInlineContents[0]?.text).not.toContain("RESTRICTED_MANUAL_ONLY_BODY_PARAGRAPH");
+		const manualInlinePreview = JSON.parse(manualInlineContents[0].text) as {
+			blocked: boolean;
+			reason: string;
+			entry: { id: string; description: string; disableModelInvocation: boolean };
+		};
+		expect(manualInlinePreview.blocked).toBe(true);
+		expect(manualInlinePreview.reason).toBe("disable_model_invocation");
+		expect(manualInlinePreview.entry.id).toBe("manual-inline-comment");
+		expect(manualInlinePreview.entry.description).toBe("");
+		expect(manualInlinePreview.entry.disableModelInvocation).toBe(true);
 
 		// resources/read: naia://skills/<id> external -> JSON preview only, ZERO body content
 		const readExtRes = await client.request("resources/read", {

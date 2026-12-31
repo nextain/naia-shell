@@ -517,4 +517,95 @@ describe("SkillRouter", () => {
 			router.load({ id: "ws-skill", expectedSha256: wsSha }),
 		).rejects.toThrow('Skill integrity mismatch for "ws-skill"');
 	});
+
+	it("strips YAML inline comments and never leaks body text into name/description for disable-model-invocation skills", async () => {
+		const root = await makeTempDir();
+		const wsDir = path.join(root, "workspace");
+		await fs.mkdir(path.join(wsDir, "manual-inline-comment"), { recursive: true });
+		await fs.mkdir(path.join(wsDir, "manual-quoted-comment"), { recursive: true });
+		await fs.mkdir(path.join(wsDir, "manual-upper-comment"), { recursive: true });
+
+		await fs.writeFile(
+			path.join(wsDir, "manual-inline-comment", "SKILL.md"),
+			[
+				"---",
+				"name: manual-inline-comment",
+				"disable-model-invocation: true # manual only",
+				"triggers: [manual, inline] # inline list comment",
+				"---",
+				"RESTRICTED_MANUAL_ONLY_BODY_PARAGRAPH",
+			].join("\n"),
+			"utf8",
+		);
+		await fs.writeFile(
+			path.join(wsDir, "manual-quoted-comment", "SKILL.md"),
+			[
+				"---",
+				'name: "manual-quoted-comment" # quoted name comment',
+				'disable-model-invocation: "true" # manual only',
+				"---",
+				"# SECRET_HEADING_MUST_NOT_LEAK",
+				"RESTRICTED_QUOTED_BODY_PARAGRAPH",
+			].join("\n"),
+			"utf8",
+		);
+		await fs.writeFile(
+			path.join(wsDir, "manual-upper-comment", "SKILL.md"),
+			[
+				"---",
+				"disable-model-invocation: TRUE # comment",
+				"---",
+				"# SECRET_UPPER_HEADING",
+				"RESTRICTED_UPPER_BODY_PARAGRAPH",
+			].join("\n"),
+			"utf8",
+		);
+
+		const router = new SkillRouter({
+			skillRoots: [{ dir: wsDir, trustLevel: "workspace" }],
+		});
+
+		const searchRes = await router.search({ query: "manual-inline-comment" });
+		expect(searchRes.results.length).toBe(1);
+		const entry = searchRes.results[0].entry;
+		expect(entry.id).toBe("manual-inline-comment");
+		expect(entry.disableModelInvocation).toBe(true);
+		expect(entry.executionPolicy).toBe("manual_invocation_only");
+		expect(entry.description).toBe("");
+		expect(entry.triggers).toEqual(["manual", "inline"]);
+		expect(JSON.stringify(searchRes)).not.toContain("RESTRICTED_MANUAL_ONLY_BODY_PARAGRAPH");
+
+		const loadBlocked = await router.load({ id: "manual-inline-comment" });
+		expect(loadBlocked.ok).toBe(false);
+		expect(loadBlocked.blocked).toBe(true);
+		expect(loadBlocked.reason).toBe("disable_model_invocation");
+		expect(loadBlocked.entry.description).toBe("");
+		expect(loadBlocked.content).toBeUndefined();
+		expect(JSON.stringify(loadBlocked)).not.toContain("RESTRICTED_MANUAL_ONLY_BODY_PARAGRAPH");
+
+		const loadAllowed = await router.load({
+			id: "manual-inline-comment",
+			allowManualOnly: true,
+		});
+		expect(loadAllowed.ok).toBe(true);
+		expect(loadAllowed.blocked).toBe(false);
+		expect(loadAllowed.content).toContain("RESTRICTED_MANUAL_ONLY_BODY_PARAGRAPH");
+
+		// Verify quoted and uppercase variants also parse as disableModelInvocation === true without leaking headings/body
+		const index = await router.listIndex();
+		const quotedEntry = index.find((e) => e.id === "manual-quoted-comment")!;
+		const upperEntry = index.find((e) => e.id === "manual-upper-comment")!;
+		expect(quotedEntry.name).toBe("manual-quoted-comment");
+		expect(quotedEntry.disableModelInvocation).toBe(true);
+		expect(quotedEntry.executionPolicy).toBe("manual_invocation_only");
+		expect(quotedEntry.description).toBe("");
+		expect(upperEntry.name).toBe("manual-upper-comment");
+		expect(upperEntry.disableModelInvocation).toBe(true);
+		expect(upperEntry.executionPolicy).toBe("manual_invocation_only");
+		expect(upperEntry.description).toBe("");
+		expect(JSON.stringify(index)).not.toContain("SECRET_HEADING_MUST_NOT_LEAK");
+		expect(JSON.stringify(index)).not.toContain("SECRET_UPPER_HEADING");
+		expect(JSON.stringify(index)).not.toContain("RESTRICTED_QUOTED_BODY_PARAGRAPH");
+		expect(JSON.stringify(index)).not.toContain("RESTRICTED_UPPER_BODY_PARAGRAPH");
+	});
 });
