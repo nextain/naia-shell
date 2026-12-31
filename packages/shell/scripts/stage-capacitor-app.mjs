@@ -38,6 +38,120 @@ export const ALLOW_NAVIGATION_HOSTS = Object.freeze([
 ]);
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const REVERSE_DNS_APP_ID_RE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
+const OAUTH_CALLBACK_URL_RE = /^([a-z][a-z0-9+.-]*):\/\/auth\/callback$/;
+const NAV_HOST_RE =
+	/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i;
+
+export const KNOWN_APP_IDS = Object.freeze([
+	"land.naia.app",
+	"land.naia.word",
+	"io.naia.team",
+]);
+
+export function validateAppId(appId) {
+	if (typeof appId !== "string" || !REVERSE_DNS_APP_ID_RE.test(appId.trim())) {
+		throw new Error(
+			`Invalid --app-id "${String(appId)}": expected reverse-DNS identifier (e.g. land.naia.app, land.naia.word, io.naia.team)`,
+		);
+	}
+	return appId.trim();
+}
+
+export function validateAppName(appName) {
+	if (typeof appName !== "string" || appName.trim().length === 0) {
+		throw new Error("Invalid --app-name: non-empty string is required");
+	}
+	return appName.trim();
+}
+
+export function parseOAuthCallbackUrl(oauthCallbackUrl) {
+	if (typeof oauthCallbackUrl !== "string") {
+		throw new Error(
+			"Invalid --oauth-callback-url: expected <scheme>://auth/callback",
+		);
+	}
+	const trimmed = oauthCallbackUrl.trim();
+	const match = OAUTH_CALLBACK_URL_RE.exec(trimmed);
+	if (!match) {
+		throw new Error(
+			`Invalid --oauth-callback-url "${oauthCallbackUrl}": must match <scheme>://auth/callback`,
+		);
+	}
+	return { url: trimmed, scheme: match[1] };
+}
+
+export function validateAllowNavigationHosts(hosts) {
+	if (!Array.isArray(hosts) || hosts.length === 0) {
+		throw new Error(
+			"Invalid --allow-navigation: at least one hostname is required",
+		);
+	}
+	const normalized = [];
+	for (const raw of hosts) {
+		if (typeof raw !== "string") {
+			throw new Error(
+				`Invalid --allow-navigation host "${String(raw)}": expected hostname`,
+			);
+		}
+		const trimmed = raw.trim();
+		if (!NAV_HOST_RE.test(trimmed)) {
+			throw new Error(
+				`Invalid --allow-navigation host "${raw}": expected valid hostname without scheme or path`,
+			);
+		}
+		if (!normalized.includes(trimmed)) {
+			normalized.push(trimmed);
+		}
+	}
+	return normalized;
+}
+
+function parseBooleanOption(value, flagName) {
+	if (typeof value === "boolean") {
+		return value;
+	}
+	if (value === "true") return true;
+	if (value === "false") return false;
+	throw new Error(
+		`Invalid --${flagName} "${String(value)}": expected "true" or "false"`,
+	);
+}
+
+function resolveBridgeOverrides(options = {}) {
+	const appId =
+		options.appId !== undefined ? validateAppId(options.appId) : APP_ID;
+	const appName =
+		options.appName !== undefined ? validateAppName(options.appName) : APP_NAME;
+	const rawCallbackUrl =
+		options.oauthCallbackUrl !== undefined
+			? options.oauthCallbackUrl
+			: `${appId}://auth/callback`;
+	const { url: oauthCallbackUrl, scheme: oauthScheme } =
+		parseOAuthCallbackUrl(rawCallbackUrl);
+	const allowNavigationHosts =
+		options.allowNavigationHosts !== undefined
+			? validateAllowNavigationHosts(options.allowNavigationHosts)
+			: [...ALLOW_NAVIGATION_HOSTS];
+	const voiceEnabled =
+		options.voiceEnabled !== undefined
+			? parseBooleanOption(options.voiceEnabled, "voice-enabled")
+			: appId !== "io.naia.team";
+	const flagSecureAndroid =
+		options.flagSecureAndroid !== undefined
+			? parseBooleanOption(options.flagSecureAndroid, "flag-secure-android")
+			: false;
+
+	return {
+		appId,
+		appName,
+		oauthCallbackUrl,
+		oauthScheme,
+		allowNavigationHosts,
+		voiceEnabled,
+		flagSecureAndroid,
+	};
+}
 
 export function validateStagedManifest(raw) {
 	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
@@ -116,18 +230,27 @@ export function validateStagedManifest(raw) {
 	};
 }
 
-export function buildCapacitorConfigForPlatform(platform) {
+export function buildCapacitorConfigForPlatform(platform, options = {}) {
 	if (!VALID_PLATFORMS.includes(platform)) {
 		throw new Error(
 			`Invalid platform: expected one of ${VALID_PLATFORMS.join(", ")}`,
 		);
 	}
+	const resolved = resolveBridgeOverrides(options);
 	const base = {
-		appId: APP_ID,
-		appName: APP_NAME,
+		appId: resolved.appId,
+		appName: resolved.appName,
 		webDir: "dist-web",
 		server: {
-			allowNavigation: [...ALLOW_NAVIGATION_HOSTS],
+			allowNavigation: [...resolved.allowNavigationHosts],
+		},
+		plugins: {
+			NaiaBridge: {
+				voiceEnabled: resolved.voiceEnabled,
+				screenProtection: {
+					flagSecureAndroid: resolved.flagSecureAndroid,
+				},
+			},
 		},
 	};
 	if (platform === "android") {
@@ -155,14 +278,16 @@ export function buildCapacitorConfigForPlatform(platform) {
 	};
 }
 
-export function patchAndroidManifestOAuth(xml) {
-	if (xml.includes(APP_ID)) return xml;
+export function patchAndroidManifestOAuth(xml, options = {}) {
+	const resolved = resolveBridgeOverrides(options);
+	const scheme = resolved.oauthScheme;
+	if (xml.includes(`android:scheme="${scheme}"`)) return xml;
 	const intent = [
 		"            <intent-filter>",
 		'                <action android:name="android.intent.action.VIEW" />',
 		'                <category android:name="android.intent.category.DEFAULT" />',
 		'                <category android:name="android.intent.category.BROWSABLE" />',
-		`                <data android:scheme="${APP_ID}" android:host="auth" android:pathPrefix="/callback" />`,
+		`                <data android:scheme="${scheme}" android:host="auth" android:pathPrefix="/callback" />`,
 		"            </intent-filter>",
 		"        </activity>",
 	].join("\n");
@@ -245,14 +370,17 @@ function hasUrlSchemeInUrlTypes(urlTypesBody, scheme) {
 	return false;
 }
 
-export function patchIosInfoPlistOAuth(plistXml) {
+export function patchIosInfoPlistOAuth(plistXml, options = {}) {
+	const resolved = resolveBridgeOverrides(options);
+	const scheme = resolved.oauthScheme;
+	const urlName = resolved.appId;
 	const urlTypeEntry = [
 		"\t\t<dict>",
 		"\t\t\t<key>CFBundleURLName</key>",
-		`\t\t\t<string>${APP_ID}</string>`,
+		`\t\t\t<string>${urlName}</string>`,
 		"\t\t\t<key>CFBundleURLSchemes</key>",
 		"\t\t\t<array>",
-		`\t\t\t\t<string>${APP_ID}</string>`,
+		`\t\t\t\t<string>${scheme}</string>`,
 		"\t\t\t</array>",
 		"\t\t</dict>",
 	].join("\n");
@@ -279,7 +407,7 @@ export function patchIosInfoPlistOAuth(plistXml) {
 			arrayBlock.openEnd,
 			arrayBlock.closeStart,
 		);
-		if (hasUrlSchemeInUrlTypes(urlTypesBody, APP_ID)) {
+		if (hasUrlSchemeInUrlTypes(urlTypesBody, scheme)) {
 			return plistXml;
 		}
 		const beforeClose = plistXml.slice(0, arrayBlock.closeStart);
@@ -387,7 +515,11 @@ export function createCapacitorStagingPlan(options) {
 		}
 	}
 
-	const capacitorConfig = buildCapacitorConfigForPlatform(platform);
+	const resolvedOverrides = resolveBridgeOverrides(options);
+	const capacitorConfig = buildCapacitorConfigForPlatform(
+		platform,
+		resolvedOverrides,
+	);
 	const resolvedStageDir = resolve(stageDir);
 
 	const platformDetails =
@@ -401,10 +533,10 @@ export function createCapacitorStagingPlan(options) {
 						"@capacitor/assets@3",
 					],
 					deepLink: {
-						scheme: APP_ID,
+						scheme: resolvedOverrides.oauthScheme,
 						host: "auth",
 						pathPrefix: "/callback",
-						url: OAUTH_DEEP_LINK_URL,
+						url: resolvedOverrides.oauthCallbackUrl,
 						manifestRelativePath: "android/app/src/main/AndroidManifest.xml",
 					},
 				}
@@ -417,10 +549,10 @@ export function createCapacitorStagingPlan(options) {
 						"@capacitor/assets@3",
 					],
 					deepLink: {
-						scheme: APP_ID,
-						url: OAUTH_DEEP_LINK_URL,
+						scheme: resolvedOverrides.oauthScheme,
+						url: resolvedOverrides.oauthCallbackUrl,
 						infoPlistRelativePath: "ios/App/App/Info.plist",
-						CFBundleURLSchemes: [APP_ID],
+						CFBundleURLSchemes: [resolvedOverrides.oauthScheme],
 					},
 				};
 
@@ -432,6 +564,16 @@ export function createCapacitorStagingPlan(options) {
 		stageDir: resolvedStageDir,
 		manifest,
 		capacitorConfig,
+		bridgeConfig: {
+			appId: resolvedOverrides.appId,
+			appName: resolvedOverrides.appName,
+			oauthCallbackUrl: resolvedOverrides.oauthCallbackUrl,
+			allowNavigationHosts: resolvedOverrides.allowNavigationHosts,
+			voiceEnabled: resolvedOverrides.voiceEnabled,
+			screenProtection: {
+				flagSecureAndroid: resolvedOverrides.flagSecureAndroid,
+			},
+		},
 		...platformDetails,
 		preservesShellPackageJson: true,
 	};
@@ -462,6 +604,7 @@ export function stageCapacitorApp(options) {
 		if (existsSync(androidManifestPath)) {
 			const updated = patchAndroidManifestOAuth(
 				readFileSync(androidManifestPath, "utf8"),
+				plan.bridgeConfig,
 			);
 			writeFileSync(androidManifestPath, updated, "utf8");
 		}
@@ -473,6 +616,7 @@ export function stageCapacitorApp(options) {
 		if (existsSync(iosPlistPath)) {
 			const updated = patchIosInfoPlistOAuth(
 				readFileSync(iosPlistPath, "utf8"),
+				plan.bridgeConfig,
 			);
 			writeFileSync(iosPlistPath, updated, "utf8");
 		}
@@ -513,6 +657,30 @@ export function parseCliArgs(argv) {
 				break;
 			case "instance":
 				parsed.instance = value;
+				break;
+			case "app-id":
+				parsed.appId = value;
+				break;
+			case "app-name":
+				parsed.appName = value;
+				break;
+			case "oauth-callback-url":
+				parsed.oauthCallbackUrl = value;
+				break;
+			case "allow-navigation":
+				parsed.allowNavigationHosts = value
+					.split(",")
+					.map((s) => s.trim())
+					.filter(Boolean);
+				break;
+			case "voice-enabled":
+				parsed.voiceEnabled = parseBooleanOption(value, "voice-enabled");
+				break;
+			case "flag-secure-android":
+				parsed.flagSecureAndroid = parseBooleanOption(
+					value,
+					"flag-secure-android",
+				);
 				break;
 			default:
 				throw new Error(`Unknown option: --${key}`);

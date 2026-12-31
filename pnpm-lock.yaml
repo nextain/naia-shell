@@ -31,6 +31,18 @@ importers:
         specifier: ^5.7.2
         version: 5.9.3
 
+  packages/capacitor-native-bridge:
+    devDependencies:
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.0
+      typescript:
+        specifier: ^5.7.2
+        version: 5.9.3
+      vitest:
+        specifier: ^2.1.8
+        version: 2.1.9(@types/node@22.20.0)(jsdom@28.1.0)
+
   packages/character-player:
     dependencies:
       fflate:
@@ -299,6 +311,18 @@ importers:
       ws:
         specifier: ^8.19.0
         version: 8.21.0
+
+  packages/ui-chat-core:
+    devDependencies:
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.0
+      typescript:
+        specifier: ^5.7.2
+        version: 5.9.3
+      vitest:
+        specifier: ^2.1.8
+        version: 2.1.9(@types/node@22.20.0)(jsdom@28.1.0)
 
 packages:
 
