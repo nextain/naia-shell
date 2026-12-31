@@ -10,13 +10,14 @@
 //!   `NamedTempFile` + `write_all` + `sync_all` + `persist`; `abort` removes
 //!   the session with 0 bytes written.
 //! - `draftSync` stores snapshots strictly under
-//!   `<app_data_dir>/ext-drafts/<accountScopeHash>/<appId>/<sha256(docKey)>.{json,bin}`,
+//!   `<app_data_dir>/ext-drafts/<accountScopeHash>/<appId>/<sha256(docKey)>.json`
+//!   pointing to generation-stamped `<sha256(docKey)>-<rand32hex>.bin` blobs,
 //!   never inside `work/docs/`, with zero Unicode normalization.
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -429,14 +430,68 @@ pub fn is_ole2_magic(bytes: &[u8]) -> bool {
     bytes.len() >= OLE2_MAGIC.len() && bytes[..OLE2_MAGIC.len()] == OLE2_MAGIC
 }
 
-pub fn has_valid_document_magic(bytes: &[u8], allowed_exts: &[&str]) -> bool {
-    let allows_zip = allowed_exts
-        .iter()
-        .any(|ext| ext.eq_ignore_ascii_case("docx") || ext.eq_ignore_ascii_case("hwpx"));
-    let allows_ole2 = allowed_exts
-        .iter()
-        .any(|ext| ext.eq_ignore_ascii_case("hwp"));
-    (allows_zip && is_zip_magic(bytes)) || (allows_ole2 && is_ole2_magic(bytes))
+fn has_valid_magic_for_extension(bytes: &[u8], ext: &str) -> bool {
+    match ext {
+        "docx" | "hwpx" => is_zip_magic(bytes),
+        "hwp" => is_ole2_magic(bytes),
+        _ => false,
+    }
+}
+
+fn random_hex_32() -> Result<String, String> {
+    let mut random = [0u8; 16];
+    getrandom::fill(&mut random).map_err(|e| format!("CSPRNG failed: {e}"))?;
+    let mut out = String::with_capacity(32);
+    for byte in random {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    Ok(out)
+}
+
+fn is_valid_blob_file_name(name: &str, expected_leaf: Option<&str>) -> bool {
+    if name.is_empty()
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+        || name.bytes().any(|b| b <= 0x1f || b == 0x7f)
+    {
+        return false;
+    }
+    let Some(stem) = name.strip_suffix(".bin") else {
+        return false;
+    };
+    if let Some((leaf_part, gen_part)) = stem.split_once('-') {
+        if !is_lower_hex(leaf_part, 64) {
+            return false;
+        }
+        if let Some(expected) = expected_leaf {
+            if leaf_part != expected {
+                return false;
+            }
+        }
+        let gen_len = gen_part.len();
+        (16..=32).contains(&gen_len)
+            && gen_part
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    } else {
+        if !is_lower_hex(stem, 64) {
+            return false;
+        }
+        if let Some(expected) = expected_leaf {
+            if stem != expected {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+fn is_regular_non_symlink_file(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|meta| !meta.file_type().is_symlink() && meta.is_file())
+        .unwrap_or(false)
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -538,47 +593,33 @@ fn parse_accept_extensions(accept: Option<&[String]>) -> Result<Vec<&'static str
     Ok(out)
 }
 
-#[tauri::command]
-pub async fn ext_bridge_open_file(
-    app: tauri::AppHandle,
-    accept: Option<Vec<String>>,
+pub(crate) fn read_selected_document_file(
+    path: &Path,
+    allowed_exts: &[&str],
+    workspace_root: Option<&Path>,
 ) -> ExtBridgeOpenFileResponse {
-    let allowed_exts = match parse_accept_extensions(accept.as_deref()) {
-        Ok(exts) => exts,
-        Err(msg) => return ExtBridgeOpenFileResponse::err("INVALID_FORMAT", msg),
-    };
-
-    let picked = match tauri::async_runtime::spawn_blocking(move || {
-        app.dialog()
-            .file()
-            .add_filter("Documents", &allowed_exts)
-            .blocking_pick_file()
-    })
-    .await
+    let ext = match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
     {
-        Ok(res) => res,
-        Err(e) => {
+        Some(ext)
+            if matches!(ext.as_str(), "docx" | "hwpx" | "hwp")
+                && allowed_exts
+                    .iter()
+                    .any(|allowed| allowed.eq_ignore_ascii_case(&ext)) =>
+        {
+            ext
+        }
+        _ => {
             return ExtBridgeOpenFileResponse::err(
-                "IO_ERROR",
-                format!("File picker task failed: {e}"),
+                "INVALID_FORMAT",
+                "Selected file extension is not permitted",
             );
         }
     };
 
-    let path = match picked {
-        None => {
-            return ExtBridgeOpenFileResponse::err("CANCELLED", "User cancelled file picker");
-        }
-        Some(FilePath::Path(p)) => p,
-        Some(_) => {
-            return ExtBridgeOpenFileResponse::err(
-                "IO_ERROR",
-                "Unsupported non-filesystem picker result",
-            );
-        }
-    };
-
-    let file = match File::open(&path) {
+    let file = match File::open(path) {
         Ok(f) => f,
         Err(e) => {
             return ExtBridgeOpenFileResponse::err(
@@ -609,21 +650,14 @@ pub async fn ext_bridge_open_file(
         );
     }
 
-    // Recompute allowed_exts (small static slice) for magic validation
-    let allowed_exts_check = parse_accept_extensions(accept.as_deref()).unwrap_or_default();
-    if !has_valid_document_magic(&bytes, &allowed_exts_check) {
+    if !has_valid_magic_for_extension(&bytes, &ext) {
         return ExtBridgeOpenFileResponse::err(
             "INVALID_FORMAT",
-            "Selected file does not match allowed document format signature",
+            "Selected file content signature does not match its extension",
         );
     }
 
-    if let Some(path_str) = path.to_str() {
-        let _ = crate::workspace::grant_open_file(path_str);
-    }
-
-    let workspace_root = crate::workspace::canonical_workspace_root().ok();
-    let (source, source_path) = compute_workspace_source(&path, workspace_root.as_deref());
+    let (source, source_path) = compute_workspace_source(path, workspace_root);
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -640,6 +674,57 @@ pub async fn ext_bridge_open_file(
         error_code: None,
         error: None,
     }
+}
+
+#[tauri::command]
+pub async fn ext_bridge_open_file(
+    app: tauri::AppHandle,
+    accept: Option<Vec<String>>,
+) -> ExtBridgeOpenFileResponse {
+    let allowed_exts = match parse_accept_extensions(accept.as_deref()) {
+        Ok(exts) => exts,
+        Err(msg) => return ExtBridgeOpenFileResponse::err("INVALID_FORMAT", msg),
+    };
+
+    let dialog_exts = allowed_exts.clone();
+    let picked = match tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .add_filter("Documents", &dialog_exts)
+            .blocking_pick_file()
+    })
+    .await
+    {
+        Ok(res) => res,
+        Err(e) => {
+            return ExtBridgeOpenFileResponse::err(
+                "IO_ERROR",
+                format!("File picker task failed: {e}"),
+            );
+        }
+    };
+
+    let path = match picked {
+        None => {
+            return ExtBridgeOpenFileResponse::err("CANCELLED", "User cancelled file picker");
+        }
+        Some(FilePath::Path(p)) => p,
+        Some(_) => {
+            return ExtBridgeOpenFileResponse::err(
+                "IO_ERROR",
+                "Unsupported non-filesystem picker result",
+            );
+        }
+    };
+
+    let workspace_root = crate::workspace::canonical_workspace_root().ok();
+    let response = read_selected_document_file(&path, &allowed_exts, workspace_root.as_deref());
+    if response.ok {
+        if let Some(path_str) = path.to_str() {
+            let _ = crate::workspace::grant_open_file(path_str);
+        }
+    }
+    response
 }
 
 // ---------------------------------------------------------------------------
@@ -661,14 +746,7 @@ fn pending_save_sessions() -> &'static Mutex<HashMap<String, PendingSaveSession>
 }
 
 fn generate_session_id() -> Result<String, String> {
-    let mut random = [0u8; 16];
-    getrandom::fill(&mut random).map_err(|e| format!("CSPRNG failed: {e}"))?;
-    let mut out = String::with_capacity(32);
-    for byte in random {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    Ok(out)
+    random_hex_32()
 }
 
 fn stage_pending_save_session_at(
@@ -900,6 +978,14 @@ fn draft_store_mutex() -> &'static Mutex<()> {
     DRAFT_STORE_MUTEX.get_or_init(|| Mutex::new(()))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredDraftEnvelope {
+    record: TempRecoveryMetadata,
+    blob_file: String,
+    bytes_sha256: String,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct DraftStoreCore {
     base_dir: PathBuf,
@@ -982,12 +1068,70 @@ impl DraftStoreCore {
         now_ms.saturating_sub(saved_at_ms) > self.ttl_ms()
     }
 
-    fn leaf_paths(app_dir: &Path, doc_key: &str) -> (PathBuf, PathBuf) {
-        let leaf = sha256_hex(doc_key.as_bytes());
-        (
-            app_dir.join(format!("{leaf}.json")),
-            app_dir.join(format!("{leaf}.bin")),
-        )
+    fn leaf_key(doc_key: &str) -> String {
+        sha256_hex(doc_key.as_bytes())
+    }
+
+    fn leaf_json_path(app_dir: &Path, leaf: &str) -> PathBuf {
+        app_dir.join(format!("{leaf}.json"))
+    }
+
+    fn generate_blob_file_name(leaf: &str) -> Result<String, DraftStoreErr> {
+        let rand32 = random_hex_32()
+            .map_err(|e| DraftStoreErr::new("IO_ERROR", format!("Failed to generate blob name: {e}")))?;
+        Ok(format!("{leaf}-{rand32}.bin"))
+    }
+
+    fn remove_leaf_blobs(app_dir: &Path, leaf: &str, keep_blob_name: Option<&str>) -> bool {
+        let Ok(entries) = fs::read_dir(app_dir) else {
+            return false;
+        };
+        let mut removed_any = false;
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let Some(name_str) = file_name.to_str() else {
+                continue;
+            };
+            if !is_valid_blob_file_name(name_str, Some(leaf)) {
+                continue;
+            }
+            if keep_blob_name == Some(name_str) {
+                continue;
+            }
+            if fs::remove_file(entry.path()).is_ok() {
+                removed_any = true;
+            }
+        }
+        removed_any
+    }
+
+    fn read_envelope(
+        app_dir: &Path,
+        json_path: &Path,
+        expected_leaf: &str,
+    ) -> Result<(StoredDraftEnvelope, PathBuf), DraftStoreErr> {
+        if !is_regular_non_symlink_file(json_path) {
+            return Err(DraftStoreErr::new(
+                "IO_ERROR",
+                "Draft metadata file is not a regular file",
+            ));
+        }
+        let raw_json = fs::read(json_path).map_err(|e| {
+            DraftStoreErr::new("IO_ERROR", format!("Failed to read draft metadata: {e}"))
+        })?;
+        let envelope: StoredDraftEnvelope = serde_json::from_slice(&raw_json).map_err(|e| {
+            DraftStoreErr::new("IO_ERROR", format!("Corrupt draft metadata: {e}"))
+        })?;
+        if !is_valid_blob_file_name(&envelope.blob_file, Some(expected_leaf))
+            || !is_lower_hex(&envelope.bytes_sha256, 64)
+        {
+            return Err(DraftStoreErr::new(
+                "IO_ERROR",
+                "Corrupt draft envelope blob reference or hash",
+            ));
+        }
+        let blob_path = app_dir.join(&envelope.blob_file);
+        Ok((envelope, blob_path))
     }
 
     fn ensure_no_symlink_dir(path: &Path) -> Result<(), DraftStoreErr> {
@@ -1031,32 +1175,57 @@ impl DraftStoreCore {
             DraftStoreErr::new("IO_ERROR", format!("Failed to read draft dir: {e}"))
         })?;
         let mut out = Vec::new();
+        let mut referenced_blobs = HashSet::new();
+        let mut bin_candidates: Vec<(String, PathBuf)> = Vec::new();
+
         for entry in read_dir {
             let Ok(entry) = entry else { continue };
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            let ext = path.extension().and_then(|e| e.to_str());
+            if ext == Some("bin") {
+                if let Some(name) = entry.file_name().to_str() {
+                    if is_valid_blob_file_name(name, None) && is_regular_non_symlink_file(&path) {
+                        bin_candidates.push((name.to_string(), path));
+                    }
+                }
                 continue;
             }
-            let Ok(meta) = fs::symlink_metadata(&path) else {
+            if ext != Some("json") {
+                continue;
+            }
+            if !is_regular_non_symlink_file(&path) {
+                continue;
+            }
+            let Some(leaf) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            if meta.file_type().is_symlink() || !meta.is_file() {
+            if !is_lower_hex(leaf, 64) {
                 continue;
             }
-            let bin_path = path.with_extension("bin");
-            let Ok(raw) = fs::read(&path) else { continue };
-            let Ok(record) = serde_json::from_slice::<TempRecoveryMetadata>(&raw) else {
+            let Ok((envelope, blob_path)) = Self::read_envelope(app_dir, &path, leaf) else {
                 let _ = fs::remove_file(&path);
-                let _ = fs::remove_file(&bin_path);
+                let _ = Self::remove_leaf_blobs(app_dir, leaf, None);
                 continue;
             };
-            if self.is_expired(record.saved_at_ms, now_ms) || !bin_path.is_file() {
+            if self.is_expired(envelope.record.saved_at_ms, now_ms)
+                || !is_regular_non_symlink_file(&blob_path)
+            {
                 let _ = fs::remove_file(&path);
-                let _ = fs::remove_file(&bin_path);
+                let _ = fs::remove_file(&blob_path);
+                let _ = Self::remove_leaf_blobs(app_dir, leaf, None);
                 continue;
             }
-            out.push((path, bin_path, record));
+            referenced_blobs.insert(envelope.blob_file);
+            out.push((path, blob_path, envelope.record));
         }
+
+        // Sweep any unreferenced stale <leaf>-*.bin or legacy <leaf>.bin files.
+        for (name, path) in bin_candidates {
+            if !referenced_blobs.contains(&name) {
+                let _ = fs::remove_file(&path);
+            }
+        }
+
         Ok(out)
     }
 
@@ -1092,25 +1261,34 @@ impl DraftStoreCore {
             return Ok((None, None));
         }
         Self::ensure_no_symlink_dir(&app_dir)?;
-        let (json_path, bin_path) = Self::leaf_paths(&app_dir, doc_key);
-        if !json_path.is_file() || !bin_path.is_file() {
+        let leaf = Self::leaf_key(doc_key);
+        let json_path = Self::leaf_json_path(&app_dir, &leaf);
+        if !json_path.exists() {
             return Ok((None, None));
         }
-        let raw_json = fs::read(&json_path).map_err(|e| {
-            DraftStoreErr::new("IO_ERROR", format!("Failed to read draft metadata: {e}"))
-        })?;
-        let record: TempRecoveryMetadata = serde_json::from_slice(&raw_json).map_err(|e| {
-            DraftStoreErr::new("IO_ERROR", format!("Corrupt draft metadata: {e}"))
-        })?;
-        if self.is_expired(record.saved_at_ms, now_ms) {
+        let (envelope, blob_path) = Self::read_envelope(&app_dir, &json_path, &leaf)?;
+        if self.is_expired(envelope.record.saved_at_ms, now_ms) {
             let _ = fs::remove_file(&json_path);
-            let _ = fs::remove_file(&bin_path);
+            let _ = fs::remove_file(&blob_path);
+            let _ = Self::remove_leaf_blobs(&app_dir, &leaf, None);
             return Ok((None, None));
         }
-        let bytes = fs::read(&bin_path).map_err(|e| {
+        if !is_regular_non_symlink_file(&blob_path) {
+            return Err(DraftStoreErr::new(
+                "IO_ERROR",
+                "Draft payload blob is missing or invalid",
+            ));
+        }
+        let bytes = fs::read(&blob_path).map_err(|e| {
             DraftStoreErr::new("IO_ERROR", format!("Failed to read draft payload: {e}"))
         })?;
-        Ok((Some(record), Some(bytes)))
+        if sha256_hex(&bytes) != envelope.bytes_sha256 {
+            return Err(DraftStoreErr::new(
+                "IO_ERROR",
+                "Draft payload integrity check failed (SHA-256 mismatch)",
+            ));
+        }
+        Ok((Some(envelope.record), Some(bytes)))
     }
 
     pub(crate) fn list(
@@ -1150,10 +1328,32 @@ impl DraftStoreCore {
         &self,
         account_scope_hash: &str,
         app_id: &str,
-        mut record: TempRecoveryMetadata,
+        record: TempRecoveryMetadata,
         bytes: &[u8],
         now_ms: u64,
     ) -> Result<u64, DraftStoreErr> {
+        self.put_with_metadata_writer(
+            account_scope_hash,
+            app_id,
+            record,
+            bytes,
+            now_ms,
+            atomic_write_file,
+        )
+    }
+
+    fn put_with_metadata_writer<F>(
+        &self,
+        account_scope_hash: &str,
+        app_id: &str,
+        mut record: TempRecoveryMetadata,
+        bytes: &[u8],
+        now_ms: u64,
+        write_metadata: F,
+    ) -> Result<u64, DraftStoreErr>
+    where
+        F: FnOnce(&Path, &[u8]) -> std::io::Result<()>,
+    {
         let _ = self.app_dir(account_scope_hash, app_id)?;
         if !validate_doc_key(&record.doc_key) {
             return Err(DraftStoreErr::new("INVALID_KEY", "Invalid docKey"));
@@ -1186,6 +1386,16 @@ impl DraftStoreCore {
             .lock()
             .map_err(|_| DraftStoreErr::new("IO_ERROR", "Draft store lock poisoned"))?;
         let app_dir = self.ensure_app_dir_safe(account_scope_hash, app_id)?;
+
+        let leaf = Self::leaf_key(&record.doc_key);
+        let json_path = Self::leaf_json_path(&app_dir, &leaf);
+        let prev_blob_path = if json_path.exists() {
+            Self::read_envelope(&app_dir, &json_path, &leaf)
+                .ok()
+                .map(|(_, blob_path)| blob_path)
+        } else {
+            None
+        };
 
         // Prune expired and collect other existing entries (excluding overwritten docKey).
         let existing = self.read_all_app_entries_pruning_expired(&app_dir, now_ms)?;
@@ -1231,30 +1441,46 @@ impl DraftStoreCore {
         record.saved_at_ms = saved_at_ms;
         record.byte_length = bytes.len() as u64;
 
-        let json_bytes = serde_json::to_vec(&record).map_err(|e| {
+        let new_blob_name = Self::generate_blob_file_name(&leaf)?;
+        let new_blob_path = app_dir.join(&new_blob_name);
+        let envelope = StoredDraftEnvelope {
+            record,
+            blob_file: new_blob_name.clone(),
+            bytes_sha256: sha256_hex(bytes),
+        };
+        let envelope_bytes = serde_json::to_vec(&envelope).map_err(|e| {
             DraftStoreErr::new("IO_ERROR", format!("Failed to serialize draft metadata: {e}"))
         })?;
 
-        let (json_path, bin_path) = Self::leaf_paths(&app_dir, &record.doc_key);
-        // Write .bin first atomically, then .json atomically.
-        atomic_write_file(&bin_path, bytes).map_err(|e| {
+        // Write new generation-stamped .bin atomically — NEVER overwrite prev_blob_path.
+        atomic_write_file(&new_blob_path, bytes).map_err(|e| {
             DraftStoreErr::new("IO_ERROR", format!("Failed to write draft payload: {e}"))
         })?;
-        if let Err(e) = atomic_write_file(&json_path, &json_bytes) {
-            // Clean up orphan .bin if .json did not already exist.
-            if !json_path.exists() {
-                let _ = fs::remove_file(&bin_path);
-            }
+
+        // Commit <leaf>.json atomically. On failure, delete ONLY new_blob_path so the
+        // previous <leaf>.json + prev_blob_path pair stays 100% untouched.
+        if let Err(e) = write_metadata(&json_path, &envelope_bytes) {
+            let _ = fs::remove_file(&new_blob_path);
             return Err(DraftStoreErr::new(
                 "IO_ERROR",
                 format!("Failed to write draft metadata: {e}"),
             ));
         }
 
+        // Only AFTER <leaf>.json commits: best-effort delete previous blob and any stale blobs.
+        if let Some(prev_blob) = prev_blob_path {
+            if prev_blob != new_blob_path {
+                let _ = fs::remove_file(&prev_blob);
+            }
+        }
+        let _ = Self::remove_leaf_blobs(&app_dir, &leaf, Some(&new_blob_name));
+
         // Evict oldest excess entries beyond max_snapshots.
-        for (evict_json, evict_bin, _) in others.into_iter().skip(keep_count) {
+        for (evict_json, evict_bin, evict_rec) in others.into_iter().skip(keep_count) {
             let _ = fs::remove_file(&evict_json);
             let _ = fs::remove_file(&evict_bin);
+            let evict_leaf = Self::leaf_key(&evict_rec.doc_key);
+            let _ = Self::remove_leaf_blobs(&app_dir, &evict_leaf, None);
         }
 
         Ok(saved_at_ms)
@@ -1277,13 +1503,21 @@ impl DraftStoreCore {
             return Ok(false);
         }
         Self::ensure_no_symlink_dir(&app_dir)?;
-        let (json_path, bin_path) = Self::leaf_paths(&app_dir, doc_key);
-        let existed = json_path.exists() || bin_path.exists();
+        let leaf = Self::leaf_key(doc_key);
+        let json_path = Self::leaf_json_path(&app_dir, &leaf);
+        let mut existed = false;
         if json_path.exists() {
-            let _ = fs::remove_file(&json_path);
+            if let Ok((_, blob_path)) = Self::read_envelope(&app_dir, &json_path, &leaf) {
+                if fs::remove_file(&blob_path).is_ok() {
+                    existed = true;
+                }
+            }
+            if fs::remove_file(&json_path).is_ok() {
+                existed = true;
+            }
         }
-        if bin_path.exists() {
-            let _ = fs::remove_file(&bin_path);
+        if Self::remove_leaf_blobs(&app_dir, &leaf, None) {
+            existed = true;
         }
         Ok(existed)
     }
@@ -1924,5 +2158,239 @@ mod tests {
         assert!(!exp_res.ok);
         assert_eq!(exp_res.error_code.as_deref(), Some("CANCELLED"));
         assert!(!dest_expired.exists());
+    }
+
+    fn make_ole2(body: &[u8]) -> Vec<u8> {
+        let mut out = OLE2_MAGIC.to_vec();
+        out.extend_from_slice(body);
+        out
+    }
+
+    #[test]
+    fn draft_overwrite_failure_preserves_original_pair_and_cleans_orphan_blob() {
+        let tmp = TempDir::new().unwrap();
+        let store = DraftStoreCore::new(tmp.path().to_path_buf());
+        let scope = sample_scope_a();
+        let app_id = "land.naia.word";
+        let doc_key = "new:20000001-0000-0000-0000-000000000001";
+
+        let mut rec_v1 = make_record(doc_key, 1_000);
+        rec_v1.doc_revision = 1;
+        rec_v1.preview_snippet = Some("v1-preview".to_string());
+        let bytes_v1 = make_zip(b"version-1-payload");
+        rec_v1.byte_length = bytes_v1.len() as u64;
+
+        store
+            .put(&scope, app_id, rec_v1.clone(), &bytes_v1, 1_000)
+            .unwrap();
+
+        let app_dir = tmp
+            .path()
+            .join(EXT_DRAFTS_DIR_NAME)
+            .join(&scope)
+            .join(app_id);
+        let initial_files: Vec<String> = fs::read_dir(&app_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(initial_files.len(), 2);
+
+        let mut rec_v2 = make_record(doc_key, 2_000);
+        rec_v2.doc_revision = 2;
+        rec_v2.preview_snippet = Some("v2-preview".to_string());
+        let bytes_v2 = make_zip(b"version-2-payload-longer");
+
+        let err = store
+            .put_with_metadata_writer(
+                &scope,
+                app_id,
+                rec_v2,
+                &bytes_v2,
+                2_000,
+                |_path, _bytes| Err(std::io::Error::other("injected metadata write failure")),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "IO_ERROR");
+
+        // Original (record_v1, bytes_v1) pair is 100% intact.
+        let (got_rec, got_bytes) = store.get(&scope, app_id, doc_key, 2_000).unwrap();
+        assert_eq!(got_rec.unwrap(), rec_v1);
+        assert_eq!(got_bytes.unwrap(), bytes_v1);
+
+        // Newly staged orphan blob was cleaned up; exact original 2 files remain.
+        let after_files: Vec<String> = fs::read_dir(&app_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(after_files, initial_files);
+    }
+
+    #[test]
+    fn draft_overwrite_success_replaces_pair_and_deletes_previous_blob() {
+        let tmp = TempDir::new().unwrap();
+        let store = DraftStoreCore::new(tmp.path().to_path_buf());
+        let scope = sample_scope_a();
+        let app_id = "land.naia.word";
+        let doc_key = "new:20000002-0000-0000-0000-000000000002";
+
+        let mut rec_v1 = make_record(doc_key, 1_000);
+        rec_v1.doc_revision = 1;
+        let bytes_v1 = make_zip(b"v1-bytes");
+        store
+            .put(&scope, app_id, rec_v1, &bytes_v1, 1_000)
+            .unwrap();
+
+        let app_dir = tmp
+            .path()
+            .join(EXT_DRAFTS_DIR_NAME)
+            .join(&scope)
+            .join(app_id);
+        let v1_blob_name = fs::read_dir(&app_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .find(|n| n.ends_with(".bin"))
+            .unwrap();
+
+        let mut rec_v2 = make_record(doc_key, 2_000);
+        rec_v2.doc_revision = 2;
+        rec_v2.preview_snippet = Some("v2-updated".to_string());
+        let bytes_v2 = make_zip(b"v2-bytes-new");
+        rec_v2.byte_length = bytes_v2.len() as u64;
+
+        store
+            .put(&scope, app_id, rec_v2.clone(), &bytes_v2, 2_000)
+            .unwrap();
+
+        let (got_rec, got_bytes) = store.get(&scope, app_id, doc_key, 2_000).unwrap();
+        assert_eq!(got_rec.unwrap(), rec_v2);
+        assert_eq!(got_bytes.unwrap(), bytes_v2);
+
+        // Previous blob was deleted and replaced by a fresh generation-stamped blob.
+        assert!(!app_dir.join(&v1_blob_name).exists());
+        let after_files: Vec<String> = fs::read_dir(&app_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(after_files.len(), 2);
+        let v2_blob_name = after_files.iter().find(|n| n.ends_with(".bin")).unwrap();
+        assert_ne!(v2_blob_name, &v1_blob_name);
+    }
+
+    #[test]
+    fn draft_get_fails_closed_on_blob_sha256_tamper() {
+        let tmp = TempDir::new().unwrap();
+        let store = DraftStoreCore::new(tmp.path().to_path_buf());
+        let scope = sample_scope_a();
+        let app_id = "land.naia.word";
+        let doc_key = "new:20000003-0000-0000-0000-000000000003";
+
+        let rec = make_record(doc_key, 1_000);
+        let bytes = make_zip(b"authentic-payload");
+        store.put(&scope, app_id, rec, &bytes, 1_000).unwrap();
+
+        let app_dir = tmp
+            .path()
+            .join(EXT_DRAFTS_DIR_NAME)
+            .join(&scope)
+            .join(app_id);
+        let blob_path = fs::read_dir(&app_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().and_then(|e| e.to_str()) == Some("bin"))
+            .unwrap();
+        fs::write(&blob_path, make_zip(b"tampered-payload!")).unwrap();
+
+        let err = store.get(&scope, app_id, doc_key, 1_000).unwrap_err();
+        assert_eq!(err.code, "IO_ERROR");
+    }
+
+    #[test]
+    fn open_file_validates_extension_and_extension_paired_magic_bytes() {
+        let ws = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        let docs_dir = ws.path().join("docs");
+        fs::create_dir_all(&docs_dir).unwrap();
+
+        let default_exts = &["docx", "hwpx", "hwp"];
+
+        // 1. ZIP bytes in fake.hwp -> rejected even under default filters
+        let fake_hwp = docs_dir.join("fake.hwp");
+        fs::write(&fake_hwp, make_zip(b"zip-pretending-to-be-hwp")).unwrap();
+        let res = read_selected_document_file(&fake_hwp, default_exts, Some(ws.path()));
+        assert!(!res.ok);
+        assert_eq!(res.error_code.as_deref(), Some("INVALID_FORMAT"));
+
+        // 2. OLE2 bytes in fake.docx and fake.hwpx -> rejected
+        let fake_docx = docs_dir.join("fake.docx");
+        fs::write(&fake_docx, make_ole2(b"ole2-pretending-to-be-docx")).unwrap();
+        let res = read_selected_document_file(&fake_docx, default_exts, Some(ws.path()));
+        assert!(!res.ok);
+        assert_eq!(res.error_code.as_deref(), Some("INVALID_FORMAT"));
+
+        let fake_hwpx = docs_dir.join("fake.hwpx");
+        fs::write(&fake_hwpx, make_ole2(b"ole2-pretending-to-be-hwpx")).unwrap();
+        let res = read_selected_document_file(&fake_hwpx, default_exts, Some(ws.path()));
+        assert!(!res.ok);
+        assert_eq!(res.error_code.as_deref(), Some("INVALID_FORMAT"));
+
+        // 3. Disallowed extension notes.txt (even with ZIP bytes) -> rejected
+        let notes_txt = docs_dir.join("notes.txt");
+        fs::write(&notes_txt, make_zip(b"zip-in-txt")).unwrap();
+        let res = read_selected_document_file(&notes_txt, default_exts, Some(ws.path()));
+        assert!(!res.ok);
+        assert_eq!(res.error_code.as_deref(), Some("INVALID_FORMAT"));
+
+        // 4. Valid report.docx rejected when allowed_exts = &["hwp"]
+        let report_docx = docs_dir.join("report.docx");
+        let zip_payload = make_zip(b"valid-docx-content");
+        fs::write(&report_docx, &zip_payload).unwrap();
+        let res = read_selected_document_file(&report_docx, &["hwp"], Some(ws.path()));
+        assert!(!res.ok);
+        assert_eq!(res.error_code.as_deref(), Some("INVALID_FORMAT"));
+
+        // 5. Valid ZIP report.docx inside workspace -> accepted with host-file + relative sourcePath
+        let res = read_selected_document_file(&report_docx, default_exts, Some(ws.path()));
+        assert!(res.ok);
+        assert_eq!(res.file_name.as_deref(), Some("report.docx"));
+        assert_eq!(res.source.as_deref(), Some("host-file"));
+        assert_eq!(res.source_path.as_deref(), Some("docs/report.docx"));
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(res.bytes_base64.unwrap())
+                .unwrap(),
+            zip_payload
+        );
+
+        // 6. Valid ZIP report.hwpx with NFD filename inside workspace -> preserves raw UTF-8
+        let nfd_name = "\u{1100}\u{1161}.hwpx";
+        let report_hwpx = docs_dir.join(nfd_name);
+        let hwpx_payload = make_zip(b"valid-hwpx-content");
+        fs::write(&report_hwpx, &hwpx_payload).unwrap();
+        let res = read_selected_document_file(&report_hwpx, default_exts, Some(ws.path()));
+        assert!(res.ok);
+        assert_eq!(res.file_name.as_deref(), Some(nfd_name));
+        assert_eq!(res.source.as_deref(), Some("host-file"));
+        assert_eq!(res.source_path.as_deref(), Some(format!("docs/{nfd_name}").as_str()));
+
+        // 7. Valid OLE2 legacy.hwp outside workspace -> accepted with local-file + None sourcePath
+        let legacy_hwp = outside.path().join("legacy.hwp");
+        let ole2_payload = make_ole2(b"valid-hwp-content");
+        fs::write(&legacy_hwp, &ole2_payload).unwrap();
+        let res = read_selected_document_file(&legacy_hwp, default_exts, Some(ws.path()));
+        assert!(res.ok);
+        assert_eq!(res.file_name.as_deref(), Some("legacy.hwp"));
+        assert_eq!(res.source.as_deref(), Some("local-file"));
+        assert_eq!(res.source_path, None);
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(res.bytes_base64.unwrap())
+                .unwrap(),
+            ole2_payload
+        );
     }
 }
