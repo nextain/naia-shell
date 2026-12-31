@@ -1,6 +1,10 @@
 import XCTest
 import UIKit
+#if canImport(NaiaExtBridgeLib)
+@testable import NaiaExtBridgeLib
+#else
 @testable import App
+#endif
 
 /// Executable XCTest suite for `NaiaExtBridgePlugin` (compiled and executed on
 /// iOS Xcode CI runners).

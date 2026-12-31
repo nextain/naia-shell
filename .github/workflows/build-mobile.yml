@@ -158,38 +158,30 @@ jobs:
           npx cap sync android
           npx @capacitor/assets generate --android --iconBackgroundColor '#0b1020' --iconBackgroundColorDark '#0b1020' --splashBackgroundColor '#0b1020' --splashBackgroundColorDark '#0b1020'
 
-      - name: Register land.naia.app OAuth deep-link intent filter
+      - name: Stage native plugins, FileProvider, Gradle test deps, and OAuth deep link
         shell: bash
+        env:
+          INPUT_RELEASE_REF: ${{ inputs.release_ref }}
+          DEFAULT_REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          MANIFEST="$CAPACITOR_STAGE_DIR/android/app/src/main/AndroidManifest.xml"
-          test -f "$MANIFEST"
-          node -e '
-            const fs = require("node:fs");
-            const p = process.argv[1];
-            let xml = fs.readFileSync(p, "utf8");
-            if (!xml.includes("land.naia.app")) {
-              const intent = [
-                "            <intent-filter>",
-                "                <action android:name=\"android.intent.action.VIEW\" />",
-                "                <category android:name=\"android.intent.category.DEFAULT\" />",
-                "                <category android:name=\"android.intent.category.BROWSABLE\" />",
-                "                <data android:scheme=\"land.naia.app\" android:host=\"auth\" android:pathPrefix=\"/callback\" />",
-                "            </intent-filter>",
-                "        </activity>"
-              ].join("\n");
-              xml = xml.replace("</activity>", intent);
-              fs.writeFileSync(p, xml, "utf8");
-            }
-          ' "$MANIFEST"
+          RESOLVED_TAG="${INPUT_RELEASE_REF:-${DEFAULT_REF_NAME:-main}}"
+          node packages/shell/scripts/stage-capacitor-app.mjs \
+            --platform android \
+            --instance "$NAIA_MOBILE_INSTANCE" \
+            --dist-dir packages/shell/dist-web \
+            --stage-dir "$CAPACITOR_STAGE_DIR" \
+            --release-tag "$RESOLVED_TAG"
+          cd "$CAPACITOR_STAGE_DIR"
+          npx cap copy android
 
-      - name: Build Android debug APK
+      - name: Run Android unit tests and build debug APK
         shell: bash
         run: |
           set -euo pipefail
           cd "$CAPACITOR_STAGE_DIR/android"
           chmod +x ./gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew testDebugUnitTest assembleDebug --no-daemon
 
       - name: Smoke-verify APK size and AndroidManifest
         shell: bash
@@ -244,3 +236,169 @@ jobs:
           path: packages/shell/dist-mobile/Naia-mobile-${{ env.NAIA_MOBILE_INSTANCE }}-debug.apk
           if-no-files-found: error
           retention-days: 14
+
+  test-ios-ext-bridge:
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      NAIA_MOBILE_INSTANCE: ${{ inputs.instance || 'dev' }}
+      IOS_STAGE_DIR: /tmp/naia-capacitor-ios-stage
+      IOS_SPM_TEST_DIR: /tmp/naia-ios-ext-bridge-tests
+
+    steps:
+      - name: Validate optional release_ref input
+        shell: bash
+        env:
+          INPUT_RELEASE_REF: ${{ inputs.release_ref }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_RELEASE_REF" ]; then
+            if ! [[ "$INPUT_RELEASE_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$ ]] \
+              || [[ "$INPUT_RELEASE_REF" == *".."* ]] \
+              || [[ "$INPUT_RELEASE_REF" == *"//"* ]] \
+              || [[ "$INPUT_RELEASE_REF" == *"@{"* ]] \
+              || [[ "$INPUT_RELEASE_REF" == *. ]] \
+              || [[ "$INPUT_RELEASE_REF" == */ ]] \
+              || [[ "$INPUT_RELEASE_REF" == *.lock ]] \
+              || [[ "$INPUT_RELEASE_REF" == *.lock/* ]]; then
+              echo "::error::Invalid release_ref input"
+              exit 1
+            fi
+          fi
+
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ inputs.release_ref }}
+
+      - name: Set up Node 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22.23.1"
+
+      - name: Stage iOS NaiaExtBridge plugin and XCTest suite
+        shell: bash
+        env:
+          INPUT_RELEASE_REF: ${{ inputs.release_ref }}
+          DEFAULT_REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          RESOLVED_TAG="${INPUT_RELEASE_REF:-${DEFAULT_REF_NAME:-main}}"
+          COMMIT_SHA="$(git rev-parse HEAD)"
+          BUILT_AT="$(TZ=UTC git show -s --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd HEAD)"
+          SHELL_VERSION=$(node -p 'require("./packages/shell/package.json").version')
+          MINIMAL_DIST="/tmp/naia-ios-minimal-dist"
+          rm -rf "$MINIMAL_DIST" "$IOS_STAGE_DIR"
+          mkdir -p "$MINIMAL_DIST/assets"
+          printf '<!doctype html><html><body>Naia iOS Test Fixture</body></html>\n' > "$MINIMAL_DIST/index.html"
+          printf 'export const ready = true;\n' > "$MINIMAL_DIST/assets/app.js"
+          node packages/shell/scripts/generate-bundle-manifest.mjs \
+            --out-dir "$MINIMAL_DIST" \
+            --target mobile \
+            --release-tag "$RESOLVED_TAG" \
+            --git-sha "$COMMIT_SHA" \
+            --built-at "$BUILT_AT" \
+            --shell-version "$SHELL_VERSION" \
+            --min-bridge-version "2.0.0"
+          node packages/shell/scripts/stage-capacitor-app.mjs \
+            --platform ios \
+            --instance "$NAIA_MOBILE_INSTANCE" \
+            --dist-dir "$MINIMAL_DIST" \
+            --stage-dir "$IOS_STAGE_DIR" \
+            --release-tag "$RESOLVED_TAG"
+          test -f "$IOS_STAGE_DIR/ios/App/App/Plugins/NaiaExtBridgePlugin.swift"
+          test -f "$IOS_STAGE_DIR/ios/App/AppTests/NaiaExtBridgePluginTests.swift"
+
+      - name: Build ephemeral SwiftPM package and run NaiaExtBridgePluginTests on iOS Simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "$IOS_SPM_TEST_DIR"
+          mkdir -p \
+            "$IOS_SPM_TEST_DIR/Sources/Capacitor" \
+            "$IOS_SPM_TEST_DIR/Sources/NaiaExtBridgeLib" \
+            "$IOS_SPM_TEST_DIR/Tests/NaiaExtBridgeTests"
+
+          cat <<'EOF' > "$IOS_SPM_TEST_DIR/Package.swift"
+          // swift-tools-version: 5.9
+          import PackageDescription
+
+          let package = Package(
+              name: "NaiaExtBridgeTests",
+              platforms: [.iOS(.v15)],
+              products: [
+                  .library(name: "NaiaExtBridgeLib", targets: ["NaiaExtBridgeLib"]),
+              ],
+              targets: [
+                  .target(name: "Capacitor"),
+                  .target(name: "NaiaExtBridgeLib", dependencies: ["Capacitor"]),
+                  .testTarget(name: "NaiaExtBridgeTests", dependencies: ["NaiaExtBridgeLib"]),
+              ]
+          )
+          EOF
+
+          cat <<'EOF' > "$IOS_SPM_TEST_DIR/Sources/Capacitor/CapacitorShim.swift"
+          import Foundation
+          import UIKit
+
+          public let CAPPluginReturnPromise = "promise"
+
+          public protocol CAPBridgeProtocol: AnyObject {
+              var viewController: UIViewController? { get }
+          }
+
+          public protocol CAPBridgedPlugin {
+              var identifier: String { get }
+              var jsName: String { get }
+              var pluginMethods: [CAPPluginMethod] { get }
+          }
+
+          @objc open class CAPPluginMethod: NSObject {
+              public let name: String
+              public let returnType: String
+
+              public init(name: String, returnType: String) {
+                  self.name = name
+                  self.returnType = returnType
+                  super.init()
+              }
+          }
+
+          @objc open class CAPPluginCall: NSObject {
+              open var jsObjectRepresentation: NSDictionary { [:] }
+              open func getString(_ key: String) -> String? { nil }
+              open func getArray(_ key: String) -> [Any]? { nil }
+              open func getObject(_ key: String) -> [String: Any]? { nil }
+              open func resolve(_ data: [String: Any] = [:]) {}
+              open func reject(_ message: String, _ code: String? = nil, _ error: Error? = nil, _ data: [String: Any]? = nil) {}
+          }
+
+          @objc open class CAPPlugin: NSObject {
+              open weak var bridge: CAPBridgeProtocol?
+              public override init() {
+                  super.init()
+              }
+          }
+          EOF
+
+          cp "$IOS_STAGE_DIR/ios/App/App/Plugins/NaiaExtBridgePlugin.swift" \
+            "$IOS_SPM_TEST_DIR/Sources/NaiaExtBridgeLib/NaiaExtBridgePlugin.swift"
+          cp "$IOS_STAGE_DIR/ios/App/AppTests/NaiaExtBridgePluginTests.swift" \
+            "$IOS_SPM_TEST_DIR/Tests/NaiaExtBridgeTests/NaiaExtBridgePluginTests.swift"
+
+          SIM_NAME="$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          for runtime, devices in sorted(data.get("devices", {}).items(), reverse=True):
+              if "iOS" not in runtime:
+                  continue
+              for dev in devices:
+                  if dev.get("isAvailable") and "iPhone" in dev.get("name", ""):
+                      print(dev["name"])
+                      sys.exit(0)
+          sys.exit(1)
+          ')"
+          echo "Running NaiaExtBridgePluginTests on iOS Simulator: $SIM_NAME"
+          cd "$IOS_SPM_TEST_DIR"
+          xcodebuild test \
+            -scheme NaiaExtBridgeTests \
+            -destination "platform=iOS Simulator,name=$SIM_NAME"

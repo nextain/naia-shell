@@ -63,6 +63,10 @@ export const ANDROID_EXT_BRIDGE_PLUGIN_SRC_REL =
 	"packages/capacitor-native-bridge/native/android/NaiaExtBridgePlugin.java";
 export const ANDROID_EXT_BRIDGE_PLUGIN_DEST_REL =
 	"android/app/src/main/java/land/naia/capacitor/ext/NaiaExtBridgePlugin.java";
+export const ANDROID_EXT_BRIDGE_TEST_SRC_REL =
+	"packages/capacitor-native-bridge/native/android/NaiaExtBridgeDraftStoreTest.java";
+export const ANDROID_EXT_BRIDGE_TEST_DEST_REL =
+	"android/app/src/test/java/land/naia/capacitor/ext/NaiaExtBridgeDraftStoreTest.java";
 export const ANDROID_EXT_SHARE_PROVIDER_SRC_REL =
 	"packages/capacitor-native-bridge/native/android/NaiaExtShareFileProvider.java";
 export const ANDROID_EXT_SHARE_PROVIDER_DEST_REL =
@@ -71,6 +75,10 @@ export const IOS_EXT_BRIDGE_PLUGIN_SRC_REL =
 	"packages/capacitor-native-bridge/native/ios/NaiaExtBridgePlugin.swift";
 export const IOS_EXT_BRIDGE_PLUGIN_DEST_REL =
 	"ios/App/App/Plugins/NaiaExtBridgePlugin.swift";
+export const IOS_EXT_BRIDGE_TEST_SRC_REL =
+	"packages/capacitor-native-bridge/native/ios/NaiaExtBridgePluginTests.swift";
+export const IOS_EXT_BRIDGE_TEST_DEST_REL =
+	"ios/App/AppTests/NaiaExtBridgePluginTests.swift";
 
 export const ANDROID_EXT_FILE_PATHS_XML_REL =
 	"android/app/src/main/res/xml/naia_ext_file_paths.xml";
@@ -397,6 +405,32 @@ export function patchAndroidFilePathsXml(xml) {
 	return input;
 }
 
+export function patchAndroidAppBuildGradle(gradleContent) {
+	if (typeof gradleContent !== "string") {
+		return gradleContent;
+	}
+	if (gradleContent.includes("org.json:json")) {
+		return gradleContent;
+	}
+	const depLine = "testImplementation 'org.json:json:20240303'";
+	const singleLineEmpty = /^([ \t]*)dependencies\s*\{\s*\}/m;
+	if (singleLineEmpty.test(gradleContent)) {
+		return gradleContent.replace(
+			singleLineEmpty,
+			(_, indent) =>
+				`${indent}dependencies {\n${indent}    ${depLine}\n${indent}}`,
+		);
+	}
+	const depsBlockStart = /^([ \t]*)(dependencies\s*\{)/m;
+	if (depsBlockStart.test(gradleContent)) {
+		return gradleContent.replace(
+			depsBlockStart,
+			(_, indent, header) => `${indent}${header}\n${indent}    ${depLine}`,
+		);
+	}
+	return gradleContent;
+}
+
 const ANDROID_LAN_PLUGIN_IMPORT = "land.naia.capacitor.lan.NaiaLanBridgePlugin";
 const ANDROID_EXT_BRIDGE_PLUGIN_IMPORT =
 	"land.naia.capacitor.ext.NaiaExtBridgePlugin";
@@ -650,6 +684,12 @@ const IOS_PBXPROJ_PLUGIN_SPECS = Object.freeze({
 		fileRefId: "A1A100040000000000000001",
 		buildFileId: "A1A100040000000000000002",
 	},
+	extBridgeTests: {
+		name: "NaiaExtBridgePluginTests.swift",
+		path: "NaiaExtBridgePluginTests.swift",
+		fileRefId: "A1A100050000000000000001",
+		buildFileId: "A1A100050000000000000002",
+	},
 });
 
 function escapeRegExp(str) {
@@ -735,6 +775,96 @@ function ensurePbxprojPluginEntries(content, spec) {
 	return out;
 }
 
+function findPbxNativeTargetSourcesPhaseId(content, targetName) {
+	const targetSection = getPbxSection(content, "PBXNativeTarget") ?? content;
+	const escapedName = escapeRegExp(targetName);
+	const targetRe = new RegExp(
+		`/\\* ${escapedName} \\*/\\s*=\\s*\\{[^}]*?isa = PBXNativeTarget;[^}]*?buildPhases = \\(([\\s\\S]*?)\\);`,
+	);
+	const targetMatch = targetRe.exec(targetSection);
+	if (!targetMatch) return null;
+	const sourcesMatch = /([A-F0-9]{16,32})\s*\/\*\s*Sources\s*\*\//.exec(
+		targetMatch[1],
+	);
+	return sourcesMatch ? sourcesMatch[1] : null;
+}
+
+function hasPbxGroup(content, groupName) {
+	const groupSection = getPbxSection(content, "PBXGroup") ?? content;
+	const escapedName = escapeRegExp(groupName);
+	return new RegExp(
+		`/\\* ${escapedName} \\*/\\s*=\\s*\\{\\s*isa = PBXGroup;\\s*children = \\(`,
+	).test(groupSection);
+}
+
+function ensurePbxprojAppTestsEntries(content, spec) {
+	const hasGroup = hasPbxGroup(content, "AppTests");
+	const sourcesPhaseId = findPbxNativeTargetSourcesPhaseId(content, "AppTests");
+	if (!hasGroup && !sourcesPhaseId) {
+		return content;
+	}
+
+	let out = content;
+
+	const fileRefSection = getPbxSection(out, "PBXFileReference") ?? "";
+	const fileRefLine = `\t\t${spec.fileRefId} /* ${spec.name} */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ${spec.path}; sourceTree = "<group>"; };\n`;
+	if (
+		!fileRefSection.includes(spec.fileRefId) &&
+		!fileRefSection.includes(spec.name)
+	) {
+		out = out.replace(
+			/(\/\* End PBXFileReference section \*\/)/,
+			`${fileRefLine}$1`,
+		);
+	}
+
+	if (hasGroup) {
+		out = out.replace(
+			/(\/\* AppTests \*\/\s*=\s*\{\s*isa = PBXGroup;\s*children = \()([\s\S]*?)(\n[ \t]*\);)/,
+			(match, prefix, childrenBody, suffix) => {
+				if (
+					childrenBody.includes(spec.fileRefId) ||
+					childrenBody.includes(spec.name)
+				) {
+					return match;
+				}
+				const trailingNewline = childrenBody.endsWith("\n") ? "" : "\n";
+				return `${prefix}${childrenBody}${trailingNewline}\t\t\t\t${spec.fileRefId} /* ${spec.name} */,${suffix}`;
+			},
+		);
+	}
+
+	if (sourcesPhaseId) {
+		const buildSection = getPbxSection(out, "PBXBuildFile") ?? "";
+		const buildFileLine = `\t\t${spec.buildFileId} /* ${spec.name} in Sources */ = {isa = PBXBuildFile; fileRef = ${spec.fileRefId} /* ${spec.name} */; };\n`;
+		if (
+			!buildSection.includes(spec.buildFileId) &&
+			!buildSection.includes(`${spec.name} in Sources`)
+		) {
+			out = out.replace(
+				/(\/\* End PBXBuildFile section \*\/)/,
+				`${buildFileLine}$1`,
+			);
+		}
+
+		const phaseRe = new RegExp(
+			`(${escapeRegExp(sourcesPhaseId)}\\s*/\\*\\s*Sources\\s*\\*/\\s*=\\s*\\{[^}]*?isa = PBXSourcesBuildPhase;[^}]*?files = \\()([\\s\\S]*?)(\\n[ \\t]*\\);)`,
+		);
+		out = out.replace(phaseRe, (match, prefix, filesBody, suffix) => {
+			if (
+				filesBody.includes(spec.buildFileId) ||
+				filesBody.includes(`${spec.name} in Sources`)
+			) {
+				return match;
+			}
+			const trailingNewline = filesBody.endsWith("\n") ? "" : "\n";
+			return `${prefix}${filesBody}${trailingNewline}\t\t\t\t${spec.buildFileId} /* ${spec.name} in Sources */,${suffix}`;
+		});
+	}
+
+	return out;
+}
+
 export function patchIosXcodePbxproj(
 	pbxprojContent,
 	{
@@ -756,8 +886,16 @@ export function patchIosXcodePbxproj(
 
 	if (includeExtBridgePlugin) {
 		out = ensurePbxprojPluginEntries(out, IOS_PBXPROJ_PLUGIN_SPECS.extBridge);
+		out = ensurePbxprojAppTestsEntries(
+			out,
+			IOS_PBXPROJ_PLUGIN_SPECS.extBridgeTests,
+		);
 	} else {
 		out = removePbxprojPluginEntries(out, IOS_PBXPROJ_PLUGIN_SPECS.extBridge);
+		out = removePbxprojPluginEntries(
+			out,
+			IOS_PBXPROJ_PLUGIN_SPECS.extBridgeTests,
+		);
 	}
 
 	if (includeVoicePlugin) {
@@ -1091,6 +1229,21 @@ export function createCapacitorStagingPlan(options) {
 				}
 			: null;
 
+	const extBridgeNativeTest =
+		platform === "android"
+			? {
+					name: "NaiaExtBridgeDraftStoreTest",
+					platform: "android",
+					sourceRelativePath: ANDROID_EXT_BRIDGE_TEST_SRC_REL,
+					destRelativePath: ANDROID_EXT_BRIDGE_TEST_DEST_REL,
+				}
+			: {
+					name: "NaiaExtBridgePluginTests",
+					platform: "ios",
+					sourceRelativePath: IOS_EXT_BRIDGE_TEST_SRC_REL,
+					destRelativePath: IOS_EXT_BRIDGE_TEST_DEST_REL,
+				};
+
 	return {
 		platform,
 		instance,
@@ -1113,6 +1266,7 @@ export function createCapacitorStagingPlan(options) {
 		lanBridgePlugin,
 		extBridgePlugin,
 		extShareFileProvider,
+		extBridgeNativeTest,
 		...platformDetails,
 		preservesShellPackageJson: true,
 	};
@@ -1213,6 +1367,24 @@ export function stageCapacitorApp(options) {
 		cpSync(providerSourcePath, providerDestPath, { force: true });
 	}
 
+	if (plan.extBridgeNativeTest) {
+		const testSourcePath = join(
+			REPO_ROOT,
+			plan.extBridgeNativeTest.sourceRelativePath,
+		);
+		if (!existsSync(testSourcePath) || !statSync(testSourcePath).isFile()) {
+			throw new Error(
+				`Missing native test template for ${plan.extBridgeNativeTest.name}: ${plan.extBridgeNativeTest.sourceRelativePath}`,
+			);
+		}
+		const testDestPath = join(
+			plan.stageDir,
+			plan.extBridgeNativeTest.destRelativePath,
+		);
+		mkdirSync(dirname(testDestPath), { recursive: true });
+		cpSync(testSourcePath, testDestPath, { force: true });
+	}
+
 	if (plan.platform === "android") {
 		for (const staleKtRel of ANDROID_STALE_KT_PLUGIN_DEST_RELS) {
 			rmSync(join(plan.stageDir, staleKtRel), { force: true });
@@ -1228,6 +1400,16 @@ export function stageCapacitorApp(options) {
 			);
 			updated = patchAndroidManifestFileProvider(updated);
 			writeFileSync(androidManifestPath, updated, "utf8");
+		}
+		const androidAppBuildGradlePath = join(
+			plan.stageDir,
+			"android/app/build.gradle",
+		);
+		if (existsSync(androidAppBuildGradlePath)) {
+			const updatedGradle = patchAndroidAppBuildGradle(
+				readFileSync(androidAppBuildGradlePath, "utf8"),
+			);
+			writeFileSync(androidAppBuildGradlePath, updatedGradle, "utf8");
 		}
 		const filePathsXmlPath = join(
 			plan.stageDir,

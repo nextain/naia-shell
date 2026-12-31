@@ -30,15 +30,20 @@ interface StageCapacitorModule {
 	IOS_LAN_PLUGIN_DEST_REL: string;
 	ANDROID_EXT_BRIDGE_PLUGIN_SRC_REL: string;
 	ANDROID_EXT_BRIDGE_PLUGIN_DEST_REL: string;
+	ANDROID_EXT_BRIDGE_TEST_SRC_REL: string;
+	ANDROID_EXT_BRIDGE_TEST_DEST_REL: string;
 	ANDROID_EXT_SHARE_PROVIDER_SRC_REL: string;
 	ANDROID_EXT_SHARE_PROVIDER_DEST_REL: string;
 	IOS_EXT_BRIDGE_PLUGIN_SRC_REL: string;
 	IOS_EXT_BRIDGE_PLUGIN_DEST_REL: string;
+	IOS_EXT_BRIDGE_TEST_SRC_REL: string;
+	IOS_EXT_BRIDGE_TEST_DEST_REL: string;
 	ANDROID_EXT_FILE_PATHS_XML_REL: string;
 	ANDROID_FILE_PATHS_XML_REL: string;
 	IOS_BRIDGE_VIEW_CONTROLLER_DEST_REL: string;
 	patchAndroidManifestFileProvider: (xml: string) => string;
 	patchAndroidFilePathsXml: (xml: string) => string;
+	patchAndroidAppBuildGradle: (gradleContent: string) => string;
 	renderIosBridgeViewControllerSwift: (options?: {
 		includeLanPlugin?: boolean;
 		includeExtBridgePlugin?: boolean;
@@ -74,6 +79,7 @@ interface StageCapacitorModule {
 		lanBridgePlugin: StagedNativePlugin;
 		extBridgePlugin: StagedNativePlugin;
 		extShareFileProvider: StagedNativePlugin | null;
+		extBridgeNativeTest: StagedNativePlugin;
 	};
 	stageCapacitorApp: (options: Record<string, unknown>) => {
 		applied: boolean;
@@ -89,6 +95,7 @@ interface StageCapacitorModule {
 			lanBridgePlugin: StagedNativePlugin;
 			extBridgePlugin: StagedNativePlugin;
 			extShareFileProvider: StagedNativePlugin | null;
+			extBridgeNativeTest: StagedNativePlugin;
 		};
 	};
 }
@@ -1193,5 +1200,300 @@ describe("stage-capacitor-app native voice plugin staging", () => {
 			restagedCollisionManifest.match(/\$\{applicationId\}\.other/g)?.length,
 		).toBe(1);
 		expect(readFileSync(collisionFilePathsPath, "utf8")).toBe(createdFilePaths);
+	});
+
+	it("stages Android NaiaExtBridgeDraftStoreTest.java and patches android/app/build.gradle with org.json:json idempotently", async () => {
+		const {
+			ANDROID_EXT_BRIDGE_TEST_DEST_REL,
+			ANDROID_EXT_BRIDGE_TEST_SRC_REL,
+			patchAndroidAppBuildGradle,
+			stageCapacitorApp,
+		} = await loadStageModule();
+		const distDir = createDistWithManifest();
+		const androidStageDir = createTempDir("naia-stage-android-test-gradle-");
+		const buildGradlePath = join(androidStageDir, "android/app/build.gradle");
+
+		mkdirSync(join(androidStageDir, "android/app"), { recursive: true });
+		writeFileSync(
+			buildGradlePath,
+			[
+				"apply plugin: 'com.android.application'",
+				"",
+				"dependencies {",
+				'    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"',
+				'    testImplementation "junit:junit:$junitVersion"',
+				"}",
+				"",
+			].join("\n"),
+			"utf8",
+		);
+
+		const result = stageCapacitorApp({
+			platform: "android",
+			distDir,
+			stageDir: androidStageDir,
+			releaseTag: "v0.1.0-slice3b-test",
+			appId: "land.naia.app",
+			appName: "Naia",
+		});
+
+		expect(result.applied).toBe(true);
+		expect(result.plan.extBridgeNativeTest).toEqual({
+			name: "NaiaExtBridgeDraftStoreTest",
+			platform: "android",
+			sourceRelativePath: ANDROID_EXT_BRIDGE_TEST_SRC_REL,
+			destRelativePath: ANDROID_EXT_BRIDGE_TEST_DEST_REL,
+		});
+
+		const stagedTestPath = join(
+			androidStageDir,
+			ANDROID_EXT_BRIDGE_TEST_DEST_REL,
+		);
+		expect(existsSync(stagedTestPath)).toBe(true);
+		const testSrc = readFileSync(stagedTestPath, "utf8");
+		expect(testSrc).toContain("package land.naia.capacitor.ext;");
+		expect(testSrc).toContain("public class NaiaExtBridgeDraftStoreTest");
+
+		const patchedGradle1 = readFileSync(buildGradlePath, "utf8");
+		expect(patchedGradle1).toContain(
+			"testImplementation 'org.json:json:20240303'",
+		);
+		expect(patchAndroidAppBuildGradle(patchedGradle1)).toBe(patchedGradle1);
+
+		// Re-stage -> idempotent (single org.json:json entry)
+		stageCapacitorApp({
+			platform: "android",
+			distDir,
+			stageDir: androidStageDir,
+			releaseTag: "v0.1.0-slice3b-test",
+			appId: "land.naia.app",
+			appName: "Naia",
+		});
+		const patchedGradle2 = readFileSync(buildGradlePath, "utf8");
+		expect(patchedGradle2).toBe(patchedGradle1);
+		expect(patchedGradle2.match(/org\.json:json/g)?.length).toBe(1);
+	});
+
+	it("stages iOS NaiaExtBridgePluginTests.swift, wires it into AppTests in project.pbxproj when present, and never adds it to the App target when absent", async () => {
+		const {
+			IOS_EXT_BRIDGE_TEST_DEST_REL,
+			IOS_EXT_BRIDGE_TEST_SRC_REL,
+			stageCapacitorApp,
+		} = await loadStageModule();
+		const distDir = createDistWithManifest();
+
+		// Case 1: project.pbxproj WITHOUT AppTests target/group -> must NOT add test file to App target
+		const iosNoTestsStageDir = createTempDir("naia-stage-ios-no-apptests-");
+		const noTestsPbxPath = join(
+			iosNoTestsStageDir,
+			"ios/App/App.xcodeproj/project.pbxproj",
+		);
+		mkdirSync(join(iosNoTestsStageDir, "ios/App/App.xcodeproj"), {
+			recursive: true,
+		});
+		writeFileSync(
+			noTestsPbxPath,
+			[
+				"// !$*UTF8*$!",
+				"{",
+				"\tobjects = {",
+				"/* Begin PBXBuildFile section */",
+				"\t\t504EC3081FED79650016851F /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 504EC3071FED79650016851F /* AppDelegate.swift */; };",
+				"/* End PBXBuildFile section */",
+				"/* Begin PBXFileReference section */",
+				'\t\t504EC3071FED79650016851F /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };',
+				"/* End PBXFileReference section */",
+				"/* Begin PBXGroup section */",
+				"\t\t504EC3061FED79650016851F /* App */ = {",
+				"\t\t\tisa = PBXGroup;",
+				"\t\t\tchildren = (",
+				"\t\t\t\t504EC3071FED79650016851F /* AppDelegate.swift */,",
+				"\t\t\t);",
+				"\t\t\tpath = App;",
+				'\t\t\tsourceTree = "<group>";',
+				"\t\t};",
+				"/* End PBXGroup section */",
+				"/* Begin PBXNativeTarget section */",
+				"\t\t504EC3031FED79650016851F /* App */ = {",
+				"\t\t\tisa = PBXNativeTarget;",
+				"\t\t\tbuildPhases = (",
+				"\t\t\t\t504EC3001FED79650016851F /* Sources */,",
+				"\t\t\t);",
+				"\t\t\tname = App;",
+				"\t\t};",
+				"/* End PBXNativeTarget section */",
+				"/* Begin PBXSourcesBuildPhase section */",
+				"\t\t504EC3001FED79650016851F /* Sources */ = {",
+				"\t\t\tisa = PBXSourcesBuildPhase;",
+				"\t\t\tbuildActionMask = 2147483647;",
+				"\t\t\tfiles = (",
+				"\t\t\t\t504EC3081FED79650016851F /* AppDelegate.swift in Sources */,",
+				"\t\t\t);",
+				"\t\t\trunOnlyForDeploymentPostprocessing = 0;",
+				"\t\t};",
+				"/* End PBXSourcesBuildPhase section */",
+				"\t};",
+				"}",
+				"",
+			].join("\n"),
+			"utf8",
+		);
+
+		const noTestsResult = stageCapacitorApp({
+			platform: "ios",
+			distDir,
+			stageDir: iosNoTestsStageDir,
+			releaseTag: "v0.1.0-slice3b-test",
+			appId: "land.naia.app",
+			appName: "Naia",
+			voiceEnabled: false,
+		});
+
+		expect(noTestsResult.applied).toBe(true);
+		expect(noTestsResult.plan.extBridgeNativeTest).toEqual({
+			name: "NaiaExtBridgePluginTests",
+			platform: "ios",
+			sourceRelativePath: IOS_EXT_BRIDGE_TEST_SRC_REL,
+			destRelativePath: IOS_EXT_BRIDGE_TEST_DEST_REL,
+		});
+		const stagedTestNoTargetPath = join(
+			iosNoTestsStageDir,
+			IOS_EXT_BRIDGE_TEST_DEST_REL,
+		);
+		expect(existsSync(stagedTestNoTargetPath)).toBe(true);
+		expect(readFileSync(stagedTestNoTargetPath, "utf8")).toContain(
+			"final class NaiaExtBridgePluginTests: XCTestCase",
+		);
+
+		const pbxWithoutAppTests = readFileSync(noTestsPbxPath, "utf8");
+		expect(pbxWithoutAppTests).not.toContain("NaiaExtBridgePluginTests.swift");
+		expect(pbxWithoutAppTests).not.toContain("A1A100050000000000000001");
+		expect(pbxWithoutAppTests).not.toContain("A1A100050000000000000002");
+
+		// Case 2: project.pbxproj WITH AppTests group & target -> wires ONLY into AppTests, NEVER into App
+		const iosWithTestsStageDir = createTempDir("naia-stage-ios-with-apptests-");
+		const withTestsPbxPath = join(
+			iosWithTestsStageDir,
+			"ios/App/App.xcodeproj/project.pbxproj",
+		);
+		mkdirSync(join(iosWithTestsStageDir, "ios/App/App.xcodeproj"), {
+			recursive: true,
+		});
+		writeFileSync(
+			withTestsPbxPath,
+			[
+				"// !$*UTF8*$!",
+				"{",
+				"\tobjects = {",
+				"/* Begin PBXBuildFile section */",
+				"\t\t504EC3081FED79650016851F /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 504EC3071FED79650016851F /* AppDelegate.swift */; };",
+				"\t\t604EC3081FED79650016851F /* AppTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 604EC3071FED79650016851F /* AppTests.swift */; };",
+				"/* End PBXBuildFile section */",
+				"/* Begin PBXFileReference section */",
+				'\t\t504EC3071FED79650016851F /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };',
+				'\t\t604EC3071FED79650016851F /* AppTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppTests.swift; sourceTree = "<group>"; };',
+				"/* End PBXFileReference section */",
+				"/* Begin PBXGroup section */",
+				"\t\t504EC3061FED79650016851F /* App */ = {",
+				"\t\t\tisa = PBXGroup;",
+				"\t\t\tchildren = (",
+				"\t\t\t\t504EC3071FED79650016851F /* AppDelegate.swift */,",
+				"\t\t\t);",
+				"\t\t\tpath = App;",
+				'\t\t\tsourceTree = "<group>";',
+				"\t\t};",
+				"\t\t604EC3061FED79650016851F /* AppTests */ = {",
+				"\t\t\tisa = PBXGroup;",
+				"\t\t\tchildren = (",
+				"\t\t\t\t604EC3071FED79650016851F /* AppTests.swift */,",
+				"\t\t\t);",
+				"\t\t\tpath = AppTests;",
+				'\t\t\tsourceTree = "<group>";',
+				"\t\t};",
+				"/* End PBXGroup section */",
+				"/* Begin PBXNativeTarget section */",
+				"\t\t504EC3031FED79650016851F /* App */ = {",
+				"\t\t\tisa = PBXNativeTarget;",
+				"\t\t\tbuildPhases = (",
+				"\t\t\t\t504EC3001FED79650016851F /* Sources */,",
+				"\t\t\t);",
+				"\t\t\tname = App;",
+				"\t\t};",
+				"\t\t604EC3031FED79650016851F /* AppTests */ = {",
+				"\t\t\tisa = PBXNativeTarget;",
+				"\t\t\tbuildPhases = (",
+				"\t\t\t\t604EC3001FED79650016851F /* Sources */,",
+				"\t\t\t);",
+				"\t\t\tname = AppTests;",
+				"\t\t};",
+				"/* End PBXNativeTarget section */",
+				"/* Begin PBXSourcesBuildPhase section */",
+				"\t\t504EC3001FED79650016851F /* Sources */ = {",
+				"\t\t\tisa = PBXSourcesBuildPhase;",
+				"\t\t\tbuildActionMask = 2147483647;",
+				"\t\t\tfiles = (",
+				"\t\t\t\t504EC3081FED79650016851F /* AppDelegate.swift in Sources */,",
+				"\t\t\t);",
+				"\t\t\trunOnlyForDeploymentPostprocessing = 0;",
+				"\t\t};",
+				"\t\t604EC3001FED79650016851F /* Sources */ = {",
+				"\t\t\tisa = PBXSourcesBuildPhase;",
+				"\t\t\tbuildActionMask = 2147483647;",
+				"\t\t\tfiles = (",
+				"\t\t\t\t604EC3081FED79650016851F /* AppTests.swift in Sources */,",
+				"\t\t\t);",
+				"\t\t\trunOnlyForDeploymentPostprocessing = 0;",
+				"\t\t};",
+				"/* End PBXSourcesBuildPhase section */",
+				"\t};",
+				"}",
+				"",
+			].join("\n"),
+			"utf8",
+		);
+
+		stageCapacitorApp({
+			platform: "ios",
+			distDir,
+			stageDir: iosWithTestsStageDir,
+			releaseTag: "v0.1.0-slice3b-test",
+			appId: "land.naia.app",
+			appName: "Naia",
+			voiceEnabled: false,
+		});
+
+		const pbxWithAppTests1 = readFileSync(withTestsPbxPath, "utf8");
+		expect(pbxWithAppTests1).toContain("A1A100050000000000000001");
+		expect(pbxWithAppTests1).toContain("A1A100050000000000000002");
+		expect(pbxWithAppTests1).toContain("path = NaiaExtBridgePluginTests.swift;");
+		expect(pbxWithAppTests1).toContain(
+			"/* NaiaExtBridgePluginTests.swift in Sources */",
+		);
+		// Must be in AppTests PBXGroup and AppTests PBXSourcesBuildPhase (604EC300...)
+		expect(pbxWithAppTests1).toMatch(
+			/\/\* AppTests \*\/\s*=\s*\{\s*isa = PBXGroup;\s*children = \([\s\S]*?A1A100050000000000000001 \/\* NaiaExtBridgePluginTests\.swift \*\/,[\s\S]*?\);/,
+		);
+		expect(pbxWithAppTests1).toMatch(
+			/604EC3001FED79650016851F \/\* Sources \*\/ = \{[\s\S]*?files = \([\s\S]*?A1A100050000000000000002 \/\* NaiaExtBridgePluginTests\.swift in Sources \*\/,[\s\S]*?\);/,
+		);
+		// Must NOT be in main App PBXGroup or main App PBXSourcesBuildPhase (504EC300...)
+		const appSourcesPhase = pbxWithAppTests1.match(
+			/504EC3001FED79650016851F \/\* Sources \*\/ = \{[\s\S]*?\};/,
+		)?.[0];
+		expect(appSourcesPhase).toBeTruthy();
+		expect(appSourcesPhase).not.toContain("NaiaExtBridgePluginTests.swift");
+		expect(appSourcesPhase).not.toContain("A1A100050000000000000002");
+
+		// Re-stage -> idempotent
+		stageCapacitorApp({
+			platform: "ios",
+			distDir,
+			stageDir: iosWithTestsStageDir,
+			releaseTag: "v0.1.0-slice3b-test",
+			appId: "land.naia.app",
+			appName: "Naia",
+			voiceEnabled: false,
+		});
+		expect(readFileSync(withTestsPbxPath, "utf8")).toBe(pbxWithAppTests1);
 	});
 });
