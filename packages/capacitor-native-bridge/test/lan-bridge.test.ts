@@ -381,3 +381,29 @@ describe("NaiaLanBridgePlugin.swift native streaming & CAPBridgedPlugin contract
 		expect(src).not.toMatch(/session\.dataTask\(with:\s*req\)\s*\{/);
 	});
 });
+
+describe("NaiaLanBridgePlugin.java pure-Java Android contract", () => {
+	it("implements pure-Java Capacitor plugin with private-LAN allowlist, no redirects, executor cleanup, and 8 MiB streaming cap", () => {
+		const javaPath = path.resolve(
+			import.meta.dirname,
+			"../native/android/NaiaLanBridgePlugin.java",
+		);
+		const src = fs.readFileSync(javaPath, "utf8");
+
+		expect(src).toContain("package land.naia.capacitor.lan;");
+		expect(src).toContain('@CapacitorPlugin(name = "NaiaLanBridge")');
+		expect(src).toContain("public class NaiaLanBridgePlugin extends Plugin");
+		expect(src).toContain("@PluginMethod");
+		expect(src).toContain("public void request(PluginCall call)");
+		expect(src).toContain("setInstanceFollowRedirects(false)");
+		expect(src).toContain("ExecutorService");
+		expect(src).toContain("handleOnDestroy()");
+		expect(src).toContain("executor.shutdownNow()");
+		expect(src).toContain("8 * 1024 * 1024");
+		expect(src).toContain("getContentLengthLong()");
+		expect(src).toContain("total > MAX_RESPONSE_BYTES");
+		expect(src).toContain("extractRawAuthorityHost");
+		expect(src).toContain("isPrivateLanHostname");
+		expect(src).toContain("validatePrivateLanUrl");
+	});
+});

@@ -28,6 +28,12 @@ interface StageCapacitorModule {
 	ANDROID_LAN_PLUGIN_DEST_REL: string;
 	IOS_LAN_PLUGIN_SRC_REL: string;
 	IOS_LAN_PLUGIN_DEST_REL: string;
+	IOS_BRIDGE_VIEW_CONTROLLER_DEST_REL: string;
+	renderIosBridgeViewControllerSwift: (options?: {
+		includeLanPlugin?: boolean;
+		includeVoicePlugin?: boolean;
+	}) => string;
+	patchIosMainStoryboard: (storyboardXml: string) => string;
 	patchAndroidMainActivityPlugins: (
 		source: string,
 		options?: {
@@ -141,14 +147,35 @@ afterEach(() => {
 });
 
 describe("stage-capacitor-app native voice plugin staging", () => {
-	it("stages NaiaVoiceAudioPlugin.kt for Android when voiceEnabled is true (land.naia.app)", async () => {
+	it("stages NaiaVoiceAudioPlugin.java for Android when voiceEnabled is true (land.naia.app) and removes stale .kt files", async () => {
 		const {
+			ANDROID_LAN_PLUGIN_DEST_REL,
 			ANDROID_VOICE_PLUGIN_DEST_REL,
 			ANDROID_VOICE_PLUGIN_SRC_REL,
 			stageCapacitorApp,
 		} = await loadStageModule();
 		const distDir = createDistWithManifest();
 		const stageDir = createTempDir("naia-stage-android-app-");
+
+		// Pre-populate stale .kt files to verify cleanup
+		const staleLanKt = join(
+			stageDir,
+			"android/app/src/main/java/land/naia/capacitor/lan/NaiaLanBridgePlugin.kt",
+		);
+		const staleVoiceKt = join(
+			stageDir,
+			"android/app/src/main/java/land/naia/capacitor/voice/NaiaVoiceAudioPlugin.kt",
+		);
+		mkdirSync(
+			join(stageDir, "android/app/src/main/java/land/naia/capacitor/lan"),
+			{ recursive: true },
+		);
+		mkdirSync(
+			join(stageDir, "android/app/src/main/java/land/naia/capacitor/voice"),
+			{ recursive: true },
+		);
+		writeFileSync(staleLanKt, "// stale kt\n", "utf8");
+		writeFileSync(staleVoiceKt, "// stale kt\n", "utf8");
 
 		const result = stageCapacitorApp({
 			platform: "android",
@@ -161,6 +188,9 @@ describe("stage-capacitor-app native voice plugin staging", () => {
 
 		expect(result.applied).toBe(true);
 		expect(result.plan.preservesShellPackageJson).toBe(true);
+		expect(ANDROID_VOICE_PLUGIN_SRC_REL.endsWith(".java")).toBe(true);
+		expect(ANDROID_VOICE_PLUGIN_DEST_REL.endsWith(".java")).toBe(true);
+		expect(ANDROID_LAN_PLUGIN_DEST_REL.endsWith(".java")).toBe(true);
 		expect(result.plan.nativePlugins).toEqual([
 			{
 				name: "NaiaVoiceAudio",
@@ -172,9 +202,14 @@ describe("stage-capacitor-app native voice plugin staging", () => {
 
 		const destPath = join(stageDir, ANDROID_VOICE_PLUGIN_DEST_REL);
 		expect(existsSync(destPath)).toBe(true);
-		expect(readFileSync(destPath, "utf8")).toContain(
-			'@CapacitorPlugin(name = "NaiaVoiceAudio")',
-		);
+		const voiceSrc = readFileSync(destPath, "utf8");
+		expect(voiceSrc).toContain("package land.naia.capacitor.voice;");
+		expect(voiceSrc).toContain('@CapacitorPlugin(name = "NaiaVoiceAudio")');
+		expect(voiceSrc).toContain("public class NaiaVoiceAudioPlugin extends Plugin");
+
+		// Zero .kt files remain
+		expect(existsSync(staleLanKt)).toBe(false);
+		expect(existsSync(staleVoiceKt)).toBe(false);
 	});
 
 	it("stages NaiaVoiceAudioPlugin.swift for iOS when voiceEnabled is true (land.naia.app)", async () => {
@@ -212,7 +247,7 @@ describe("stage-capacitor-app native voice plugin staging", () => {
 		);
 	});
 
-	it("stages NaiaVoiceAudioPlugin.kt for land.naia.word Android", async () => {
+	it("stages NaiaVoiceAudioPlugin.java for land.naia.word Android", async () => {
 		const { ANDROID_VOICE_PLUGIN_DEST_REL, stageCapacitorApp } =
 			await loadStageModule();
 		const distDir = createDistWithManifest();
@@ -394,8 +429,11 @@ describe("stage-capacitor-app native voice plugin staging", () => {
 		});
 		const androidLanPath = join(androidStageDir, ANDROID_LAN_PLUGIN_DEST_REL);
 		expect(existsSync(androidLanPath)).toBe(true);
-		expect(readFileSync(androidLanPath, "utf8")).toContain(
-			'@CapacitorPlugin(name = "NaiaLanBridge")',
+		const androidLanSrc = readFileSync(androidLanPath, "utf8");
+		expect(androidLanSrc).toContain("package land.naia.capacitor.lan;");
+		expect(androidLanSrc).toContain('@CapacitorPlugin(name = "NaiaLanBridge")');
+		expect(androidLanSrc).toContain(
+			"public class NaiaLanBridgePlugin extends Plugin",
 		);
 
 		const iosResult = stageCapacitorApp({
@@ -557,16 +595,49 @@ describe("stage-capacitor-app native voice plugin staging", () => {
 		expect(superIdxKt).toBeGreaterThan(lanIdxKt);
 	});
 
-	it("registers iOS packageClassList and patches Xcode project.pbxproj idempotently (and drops voice when voiceEnabled=false)", async () => {
-		const { IOS_LAN_PLUGIN_DEST_REL, stageCapacitorApp } =
-			await loadStageModule();
+	it("registers iOS plugins via NaiaBridgeViewController.swift, Main.storyboard, and project.pbxproj surviving cap copy/sync", async () => {
+		const {
+			IOS_BRIDGE_VIEW_CONTROLLER_DEST_REL,
+			IOS_LAN_PLUGIN_DEST_REL,
+			stageCapacitorApp,
+		} = await loadStageModule();
 		const distDir = createDistWithManifest();
 		const iosStageDir = createTempDir("naia-stage-ios-pbxproj-");
 		const pbxprojPath = join(
 			iosStageDir,
 			"ios/App/App.xcodeproj/project.pbxproj",
 		);
+		const storyboardPath = join(
+			iosStageDir,
+			"ios/App/App/Base.lproj/Main.storyboard",
+		);
+		const iosCapConfigPath = join(iosStageDir, "ios/App/App/capacitor.config.json");
+		const bridgeVcPath = join(iosStageDir, IOS_BRIDGE_VIEW_CONTROLLER_DEST_REL);
+
 		mkdirSync(join(iosStageDir, "ios/App/App.xcodeproj"), { recursive: true });
+		mkdirSync(join(iosStageDir, "ios/App/App/Base.lproj"), { recursive: true });
+		writeFileSync(
+			iosCapConfigPath,
+			JSON.stringify({ appId: "land.naia.app", packageClassList: [] }, null, 2),
+			"utf8",
+		);
+		writeFileSync(
+			storyboardPath,
+			[
+				'<?xml version="1.0" encoding="UTF-8"?>',
+				'<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0">',
+				"    <scenes>",
+				'        <scene sceneID="tne-QT-ifu">',
+				"            <objects>",
+				'                <viewController id="BYZ-38-t0r" customClass="CAPBridgeViewController" customModule="Capacitor" sceneMemberID="viewController"/>',
+				"            </objects>",
+				"        </scene>",
+				"    </scenes>",
+				"</document>",
+				"",
+			].join("\n"),
+			"utf8",
+		);
 		writeFileSync(
 			pbxprojPath,
 			[
@@ -617,18 +688,49 @@ describe("stage-capacitor-app native voice plugin staging", () => {
 			voiceEnabled: true,
 		});
 
+		// Root capacitor.config.json does NOT rely on packageClassList
 		const capCfgWithVoice = JSON.parse(
 			readFileSync(join(iosStageDir, "capacitor.config.json"), "utf8"),
 		);
-		expect(capCfgWithVoice.packageClassList).toEqual([
-			"NaiaLanBridgePlugin",
-			"NaiaVoiceAudioPlugin",
-		]);
+		expect(capCfgWithVoice.packageClassList).toBeUndefined();
+
+		// Simulate Capacitor 6 `cap copy` / `cap sync` wiping ios/App/App/capacitor.config.json packageClassList
+		writeFileSync(
+			iosCapConfigPath,
+			JSON.stringify({ packageClassList: [] }, null, 2),
+			"utf8",
+		);
+
+		// Registration survives cap copy/sync via NaiaBridgeViewController.swift + Main.storyboard + project.pbxproj
+		expect(existsSync(bridgeVcPath)).toBe(true);
+		const bridgeVcWithVoice = readFileSync(bridgeVcPath, "utf8");
+		expect(bridgeVcWithVoice).toContain(
+			"class NaiaBridgeViewController: CAPBridgeViewController",
+		);
+		expect(bridgeVcWithVoice).toContain("override open func capacitorDidLoad()");
+		expect(bridgeVcWithVoice).toContain(
+			"bridge?.registerPluginInstance(NaiaLanBridgePlugin())",
+		);
+		expect(bridgeVcWithVoice).toContain(
+			"bridge?.registerPluginInstance(NaiaVoiceAudioPlugin())",
+		);
+
+		const storyboardPatched = readFileSync(storyboardPath, "utf8");
+		expect(storyboardPatched).toContain(
+			'customClass="NaiaBridgeViewController" customModule="App" customModuleProvider="target"',
+		);
+		expect(storyboardPatched).not.toContain('customClass="CAPBridgeViewController"');
+		expect(storyboardPatched).not.toContain('customModule="Capacitor"');
+
 		expect(
 			readFileSync(join(iosStageDir, IOS_LAN_PLUGIN_DEST_REL), "utf8"),
 		).toContain("CAPBridgedPlugin");
 
 		const pbxWithVoice = readFileSync(pbxprojPath, "utf8");
+		expect(pbxWithVoice).toContain("path = NaiaBridgeViewController.swift;");
+		expect(pbxWithVoice).toContain(
+			"/* NaiaBridgeViewController.swift in Sources */",
+		);
 		expect(pbxWithVoice).toContain("path = Plugins/NaiaLanBridgePlugin.swift;");
 		expect(pbxWithVoice).toContain(
 			"/* NaiaLanBridgePlugin.swift in Sources */",
@@ -639,15 +741,15 @@ describe("stage-capacitor-app native voice plugin staging", () => {
 		expect(pbxWithVoice).toContain(
 			"/* NaiaVoiceAudioPlugin.swift in Sources */",
 		);
-		// Verify App PBXGroup children and PBXSourcesBuildPhase both contain LAN + Voice
+		// Verify App PBXGroup children and PBXSourcesBuildPhase contain BridgeVC + LAN + Voice
 		expect(pbxWithVoice).toMatch(
-			/\/\* App \*\/[\s\S]*children = \([\s\S]*NaiaLanBridgePlugin\.swift[\s\S]*NaiaVoiceAudioPlugin\.swift[\s\S]*\);/,
+			/\/\* App \*\/[\s\S]*children = \([\s\S]*NaiaBridgeViewController\.swift[\s\S]*NaiaLanBridgePlugin\.swift[\s\S]*NaiaVoiceAudioPlugin\.swift[\s\S]*\);/,
 		);
 		expect(pbxWithVoice).toMatch(
-			/isa = PBXSourcesBuildPhase;[\s\S]*files = \([\s\S]*NaiaLanBridgePlugin\.swift in Sources[\s\S]*NaiaVoiceAudioPlugin\.swift in Sources[\s\S]*\);/,
+			/isa = PBXSourcesBuildPhase;[\s\S]*files = \([\s\S]*NaiaBridgeViewController\.swift in Sources[\s\S]*NaiaLanBridgePlugin\.swift in Sources[\s\S]*NaiaVoiceAudioPlugin\.swift in Sources[\s\S]*\);/,
 		);
 
-		// Re-stage with voiceEnabled: true -> idempotent
+		// Re-stage with voiceEnabled: true -> idempotent across storyboard, bridge VC, and pbxproj
 		stageCapacitorApp({
 			platform: "ios",
 			distDir,
@@ -657,9 +759,11 @@ describe("stage-capacitor-app native voice plugin staging", () => {
 			appName: "Naia",
 			voiceEnabled: true,
 		});
+		expect(readFileSync(storyboardPath, "utf8")).toBe(storyboardPatched);
+		expect(readFileSync(bridgeVcPath, "utf8")).toBe(bridgeVcWithVoice);
 		expect(readFileSync(pbxprojPath, "utf8")).toBe(pbxWithVoice);
 
-		// Re-stage with voiceEnabled: false -> keeps LAN, drops Voice cleanly
+		// Re-stage with voiceEnabled: false -> keeps BridgeVC + LAN, drops Voice cleanly
 		stageCapacitorApp({
 			platform: "ios",
 			distDir,
@@ -672,9 +776,19 @@ describe("stage-capacitor-app native voice plugin staging", () => {
 		const capCfgNoVoice = JSON.parse(
 			readFileSync(join(iosStageDir, "capacitor.config.json"), "utf8"),
 		);
-		expect(capCfgNoVoice.packageClassList).toEqual(["NaiaLanBridgePlugin"]);
+		expect(capCfgNoVoice.packageClassList).toBeUndefined();
+
+		const bridgeVcNoVoice = readFileSync(bridgeVcPath, "utf8");
+		expect(bridgeVcNoVoice).toContain(
+			"bridge?.registerPluginInstance(NaiaLanBridgePlugin())",
+		);
+		expect(bridgeVcNoVoice).not.toContain("NaiaVoiceAudioPlugin");
 
 		const pbxNoVoice = readFileSync(pbxprojPath, "utf8");
+		expect(pbxNoVoice).toContain("path = NaiaBridgeViewController.swift;");
+		expect(pbxNoVoice).toContain(
+			"/* NaiaBridgeViewController.swift in Sources */",
+		);
 		expect(pbxNoVoice).toContain("path = Plugins/NaiaLanBridgePlugin.swift;");
 		expect(pbxNoVoice).toContain("/* NaiaLanBridgePlugin.swift in Sources */");
 		expect(pbxNoVoice).not.toContain("NaiaVoiceAudioPlugin.swift");

@@ -42,22 +42,31 @@ export const ALLOW_NAVIGATION_HOSTS = Object.freeze([
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 
 export const ANDROID_VOICE_PLUGIN_SRC_REL =
-	"packages/capacitor-native-bridge/native/android/NaiaVoiceAudioPlugin.kt";
+	"packages/capacitor-native-bridge/native/android/NaiaVoiceAudioPlugin.java";
 export const ANDROID_VOICE_PLUGIN_DEST_REL =
-	"android/app/src/main/java/land/naia/capacitor/voice/NaiaVoiceAudioPlugin.kt";
+	"android/app/src/main/java/land/naia/capacitor/voice/NaiaVoiceAudioPlugin.java";
 export const IOS_VOICE_PLUGIN_SRC_REL =
 	"packages/capacitor-native-bridge/native/ios/NaiaVoiceAudioPlugin.swift";
 export const IOS_VOICE_PLUGIN_DEST_REL =
 	"ios/App/App/Plugins/NaiaVoiceAudioPlugin.swift";
 
 export const ANDROID_LAN_PLUGIN_SRC_REL =
-	"packages/capacitor-native-bridge/native/android/NaiaLanBridgePlugin.kt";
+	"packages/capacitor-native-bridge/native/android/NaiaLanBridgePlugin.java";
 export const ANDROID_LAN_PLUGIN_DEST_REL =
-	"android/app/src/main/java/land/naia/capacitor/lan/NaiaLanBridgePlugin.kt";
+	"android/app/src/main/java/land/naia/capacitor/lan/NaiaLanBridgePlugin.java";
 export const IOS_LAN_PLUGIN_SRC_REL =
 	"packages/capacitor-native-bridge/native/ios/NaiaLanBridgePlugin.swift";
 export const IOS_LAN_PLUGIN_DEST_REL =
 	"ios/App/App/Plugins/NaiaLanBridgePlugin.swift";
+
+export const IOS_BRIDGE_VIEW_CONTROLLER_DEST_REL =
+	"ios/App/App/NaiaBridgeViewController.swift";
+
+const IOS_MAIN_STORYBOARD_REL = "ios/App/App/Base.lproj/Main.storyboard";
+const ANDROID_STALE_KT_PLUGIN_DEST_RELS = Object.freeze([
+	"android/app/src/main/java/land/naia/capacitor/lan/NaiaLanBridgePlugin.kt",
+	"android/app/src/main/java/land/naia/capacitor/voice/NaiaVoiceAudioPlugin.kt",
+]);
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const REVERSE_DNS_APP_ID_RE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
@@ -289,10 +298,6 @@ export function buildCapacitorConfigForPlatform(platform, options = {}) {
 	}
 	return {
 		...base,
-		packageClassList: [
-			"NaiaLanBridgePlugin",
-			...(resolved.voiceEnabled ? ["NaiaVoiceAudioPlugin"] : []),
-		],
 		server: {
 			...base.server,
 			iosScheme: "capacitor",
@@ -477,7 +482,56 @@ function findAndroidMainActivityPath(stageDir, appId) {
 	return null;
 }
 
+export function renderIosBridgeViewControllerSwift({
+	includeLanPlugin = true,
+	includeVoicePlugin = false,
+} = {}) {
+	const registrations = [];
+	if (includeLanPlugin) {
+		registrations.push(
+			"        bridge?.registerPluginInstance(NaiaLanBridgePlugin())",
+		);
+	}
+	if (includeVoicePlugin) {
+		registrations.push(
+			"        bridge?.registerPluginInstance(NaiaVoiceAudioPlugin())",
+		);
+	}
+	return [
+		"import UIKit",
+		"import Capacitor",
+		"",
+		"class NaiaBridgeViewController: CAPBridgeViewController {",
+		"    override open func capacitorDidLoad() {",
+		...registrations,
+		"    }",
+		"}",
+		"",
+	].join("\n");
+}
+
+export function patchIosMainStoryboard(storyboardXml) {
+	return storyboardXml.replace(
+		/<viewController\b[^>]*\bcustomClass="(?:CAPBridgeViewController|NaiaBridgeViewController)"[^>]*>/g,
+		(tag) => {
+			const cleaned = tag
+				.replace(/\s+\bcustomModule="[^"]*"/g, "")
+				.replace(/\s+\bcustomModuleProvider="[^"]*"/g, "");
+			return cleaned.replace(
+				/\bcustomClass="(?:CAPBridgeViewController|NaiaBridgeViewController)"/,
+				'customClass="NaiaBridgeViewController" customModule="App" customModuleProvider="target"',
+			);
+		},
+	);
+}
+
 const IOS_PBXPROJ_PLUGIN_SPECS = Object.freeze({
+	bridgeViewController: {
+		name: "NaiaBridgeViewController.swift",
+		path: "NaiaBridgeViewController.swift",
+		fileRefId: "A1A100030000000000000001",
+		buildFileId: "A1A100030000000000000002",
+	},
 	lan: {
 		name: "NaiaLanBridgePlugin.swift",
 		path: "Plugins/NaiaLanBridgePlugin.swift",
@@ -579,7 +633,10 @@ export function patchIosXcodePbxproj(
 	pbxprojContent,
 	{ includeLanPlugin = true, includeVoicePlugin = false } = {},
 ) {
-	let out = pbxprojContent;
+	let out = ensurePbxprojPluginEntries(
+		pbxprojContent,
+		IOS_PBXPROJ_PLUGIN_SPECS.bridgeViewController,
+	);
 
 	if (includeLanPlugin) {
 		out = ensurePbxprojPluginEntries(out, IOS_PBXPROJ_PLUGIN_SPECS.lan);
@@ -975,6 +1032,9 @@ export function stageCapacitorApp(options) {
 	}
 
 	if (plan.platform === "android") {
+		for (const staleKtRel of ANDROID_STALE_KT_PLUGIN_DEST_RELS) {
+			rmSync(join(plan.stageDir, staleKtRel), { force: true });
+		}
 		const androidManifestPath = join(
 			plan.stageDir,
 			plan.deepLink.manifestRelativePath,
@@ -1002,6 +1062,26 @@ export function stageCapacitorApp(options) {
 			writeFileSync(mainActivityPath, updatedMainActivity, "utf8");
 		}
 	} else {
+		const iosBridgeVcPath = join(
+			plan.stageDir,
+			IOS_BRIDGE_VIEW_CONTROLLER_DEST_REL,
+		);
+		mkdirSync(dirname(iosBridgeVcPath), { recursive: true });
+		writeFileSync(
+			iosBridgeVcPath,
+			renderIosBridgeViewControllerSwift({
+				includeLanPlugin: true,
+				includeVoicePlugin: plan.bridgeConfig.voiceEnabled,
+			}),
+			"utf8",
+		);
+		const iosStoryboardPath = join(plan.stageDir, IOS_MAIN_STORYBOARD_REL);
+		if (existsSync(iosStoryboardPath)) {
+			const updatedStoryboard = patchIosMainStoryboard(
+				readFileSync(iosStoryboardPath, "utf8"),
+			);
+			writeFileSync(iosStoryboardPath, updatedStoryboard, "utf8");
+		}
 		const iosPlistPath = join(
 			plan.stageDir,
 			plan.deepLink.infoPlistRelativePath,

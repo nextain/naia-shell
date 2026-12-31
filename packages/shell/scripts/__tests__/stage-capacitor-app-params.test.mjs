@@ -15,8 +15,11 @@ import {
 	ALLOW_NAVIGATION_HOSTS,
 	ANDROID_LAN_PLUGIN_DEST_REL,
 	ANDROID_LAN_PLUGIN_SRC_REL,
+	ANDROID_VOICE_PLUGIN_DEST_REL,
+	ANDROID_VOICE_PLUGIN_SRC_REL,
 	APP_ID,
 	APP_NAME,
+	IOS_BRIDGE_VIEW_CONTROLLER_DEST_REL,
 	IOS_LAN_PLUGIN_DEST_REL,
 	IOS_LAN_PLUGIN_SRC_REL,
 	OAUTH_DEEP_LINK_URL,
@@ -26,7 +29,9 @@ import {
 	patchAndroidMainActivityPlugins,
 	patchAndroidManifestOAuth,
 	patchIosInfoPlistOAuth,
+	patchIosMainStoryboard,
 	patchIosXcodePbxproj,
+	renderIosBridgeViewControllerSwift,
 	stageCapacitorApp,
 } from "../stage-capacitor-app.mjs";
 
@@ -109,17 +114,21 @@ describe("stage-capacitor-app.mjs parameterization", () => {
 		const iosCfg = buildCapacitorConfigForPlatform("ios");
 		expect(iosCfg.appId).toBe("land.naia.app");
 		expect(iosCfg.server.iosScheme).toBe("capacitor");
-		expect(iosCfg.packageClassList).toEqual([
-			"NaiaLanBridgePlugin",
-			"NaiaVoiceAudioPlugin",
-		]);
+		expect(iosCfg.packageClassList).toBeUndefined();
 		expect(OAUTH_DEEP_LINK_URL).toBe("land.naia.app://auth/callback");
 
 		const iosTeamCfg = buildCapacitorConfigForPlatform("ios", {
 			appId: "io.naia.team",
 			voiceEnabled: false,
 		});
-		expect(iosTeamCfg.packageClassList).toEqual(["NaiaLanBridgePlugin"]);
+		expect(iosTeamCfg.packageClassList).toBeUndefined();
+		expect(ANDROID_LAN_PLUGIN_SRC_REL.endsWith(".java")).toBe(true);
+		expect(ANDROID_LAN_PLUGIN_DEST_REL.endsWith(".java")).toBe(true);
+		expect(ANDROID_VOICE_PLUGIN_SRC_REL.endsWith(".java")).toBe(true);
+		expect(ANDROID_VOICE_PLUGIN_DEST_REL.endsWith(".java")).toBe(true);
+		expect(IOS_BRIDGE_VIEW_CONTROLLER_DEST_REL).toBe(
+			"ios/App/App/NaiaBridgeViewController.swift",
+		);
 	});
 
 	it("parameterizes land.naia.word for Android & iOS including OAuth manifest/plist patching", () => {
@@ -279,7 +288,7 @@ describe("stage-capacitor-app.mjs parameterization", () => {
 		expect(() => parseCliArgs(["--flag-secure-android", "1"])).toThrow();
 	});
 
-	it("exports patchAndroidMainActivityPlugins and patchIosXcodePbxproj with idempotent behavior", () => {
+	it("exports patchAndroidMainActivityPlugins, renderIosBridgeViewControllerSwift, patchIosMainStoryboard, and patchIosXcodePbxproj with idempotent behavior", () => {
 		const javaSrc = [
 			"package land.naia.app;",
 			"import com.getcapacitor.BridgeActivity;",
@@ -302,6 +311,34 @@ describe("stage-capacitor-app.mjs parameterization", () => {
 				includeVoicePlugin: true,
 			}),
 		).toBe(patchedJava);
+
+		const bridgeVcLanOnly = renderIosBridgeViewControllerSwift({
+			includeLanPlugin: true,
+			includeVoicePlugin: false,
+		});
+		expect(bridgeVcLanOnly).toContain(
+			"bridge?.registerPluginInstance(NaiaLanBridgePlugin())",
+		);
+		expect(bridgeVcLanOnly).not.toContain("NaiaVoiceAudioPlugin");
+
+		const bridgeVcBoth = renderIosBridgeViewControllerSwift({
+			includeLanPlugin: true,
+			includeVoicePlugin: true,
+		});
+		expect(bridgeVcBoth).toContain(
+			"bridge?.registerPluginInstance(NaiaLanBridgePlugin())",
+		);
+		expect(bridgeVcBoth).toContain(
+			"bridge?.registerPluginInstance(NaiaVoiceAudioPlugin())",
+		);
+
+		const sampleStoryboard =
+			'<viewController id="BYZ-38-t0r" customClass="CAPBridgeViewController" sceneMemberID="viewController"/>';
+		const patchedStoryboard = patchIosMainStoryboard(sampleStoryboard);
+		expect(patchedStoryboard).toBe(
+			'<viewController id="BYZ-38-t0r" customClass="NaiaBridgeViewController" customModule="App" customModuleProvider="target" sceneMemberID="viewController"/>',
+		);
+		expect(patchIosMainStoryboard(patchedStoryboard)).toBe(patchedStoryboard);
 
 		const minimalPbx = [
 			"/* Begin PBXBuildFile section */",
@@ -327,6 +364,7 @@ describe("stage-capacitor-app.mjs parameterization", () => {
 			includeLanPlugin: true,
 			includeVoicePlugin: false,
 		});
+		expect(patchedPbx).toContain("NaiaBridgeViewController.swift");
 		expect(patchedPbx).toContain("Plugins/NaiaLanBridgePlugin.swift");
 		expect(patchedPbx).not.toContain("NaiaVoiceAudioPlugin.swift");
 		expect(

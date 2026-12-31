@@ -146,11 +146,38 @@ describe("capacitor-native-bridge voice-audio-bridge", () => {
 		expect(kt).toContain("startBluetoothSco");
 		expect(kt).toContain("releaseAudioSession");
 
+		expect(swift).toContain("CAPBridgedPlugin");
+		expect(swift).toContain('public let identifier = "NaiaVoiceAudioPlugin"');
+		expect(swift).toContain('public let jsName = "NaiaVoiceAudio"');
 		expect(swift).toContain("AVAudioSession");
 		expect(swift).toContain(".playAndRecord");
 		expect(swift).toContain(".voiceChat");
 		expect(swift).toContain(".allowBluetooth");
 		expect(swift).toContain(".defaultToSpeaker");
 		expect(swift).toContain("releaseAudioSession");
+	});
+
+	it("ships pure-Java Android NaiaVoiceAudioPlugin.java with full hardware-AEC parity", () => {
+		const pkgRoot = resolve(import.meta.dirname, "..");
+		const javaSrc = readFileSync(
+			resolve(pkgRoot, "native/android/NaiaVoiceAudioPlugin.java"),
+			"utf8",
+		);
+
+		expect(javaSrc).toContain("package land.naia.capacitor.voice;");
+		expect(javaSrc).toContain('@CapacitorPlugin(name = "NaiaVoiceAudio")');
+		expect(javaSrc).toContain("public class NaiaVoiceAudioPlugin extends Plugin");
+		expect(javaSrc).toContain("public void isAvailable(PluginCall call)");
+		expect(javaSrc).toContain("public void acquireAudioSession(PluginCall call)");
+		expect(javaSrc).toContain("public void releaseAudioSession(PluginCall call)");
+		expect(javaSrc).toContain("handleOnDestroy()");
+		expect(javaSrc).toContain("synchronized (lock)");
+		expect(javaSrc).toContain("activeSessionToken");
+		expect(javaSrc).toContain("AudioManager.MODE_IN_COMMUNICATION");
+		expect(javaSrc).toContain("AudioFocusRequest");
+		expect(javaSrc).toContain("startBluetoothSco");
+		expect(javaSrc).toContain("AcousticEchoCanceler.isAvailable()");
+		expect(javaSrc).toContain("NoiseSuppressor.isAvailable()");
+		expect(javaSrc).toContain("AutomaticGainControl.isAvailable()");
 	});
 });
