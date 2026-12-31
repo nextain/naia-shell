@@ -1,4 +1,5 @@
 import { bindHostedDisplay } from "../../lib/hosted-display";
+import { installExtBridgeHost } from "./ext-bridge-host";
 import { installInstalledAppContextBridge } from "./installed-app-context-bridge";
 import { installInstalledAppHostBridge } from "./installed-app-host-bridge";
 import { installRhwpHostBridge } from "./rhwp-host-bridge";
@@ -257,6 +258,15 @@ export function createGenericInstalledApp(
 					? { accountId: paidState.accountId }
 					: undefined,
 			);
+			const disposeExtBridge = installExtBridgeHost(
+				frame,
+				frameSrc,
+				appId,
+				effectivePermissions,
+				paidArtifactOnly && paidState.status === "ready"
+					? { accountId: paidState.accountId }
+					: undefined,
+			);
 			const disposeFilesBridge = htmlEntry ? installSlidesFilesBridge(frame, htmlEntry) : undefined;
 			const disposeHostBridge = htmlEntry
 				? installSlidesHostBridge(frame, htmlEntry, {
@@ -270,6 +280,7 @@ export function createGenericInstalledApp(
 				disposeDisplay?.();
 				disposeContextBridge();
 				disposeAppBridge();
+				disposeExtBridge();
 				disposeHostBridge?.();
 				disposeFilesBridge?.();
 				disposeRhwpBridge();

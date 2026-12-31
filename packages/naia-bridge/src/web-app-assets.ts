@@ -11,6 +11,9 @@ export interface WebAppAssetsHandlerOptions {
 const WEB_APP_CSP =
 	"default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:* http://localhost:* ws://localhost:* https: wss:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'";
 
+const EMBEDDED_MINI_APP_CSP =
+	"default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:* http://localhost:* ws://localhost:* https: wss:; object-src 'none'; frame-ancestors 'self'; base-uri 'self'";
+
 const MIME_BY_EXT: Readonly<Record<string, string>> = {
 	".html": "text/html; charset=utf-8",
 	".js": "text/javascript; charset=utf-8",
@@ -108,6 +111,20 @@ function applyWebAppSecurityHeaders(res: ServerResponse): void {
 	res.setHeader("X-Frame-Options", "DENY");
 	res.setHeader("Referrer-Policy", "no-referrer");
 	res.setHeader("Content-Security-Policy", WEB_APP_CSP);
+}
+
+function isSameOriginFramableAsset(
+	targetRealPath: string,
+	webDistRoot: string,
+): boolean {
+	const relPosixPath = path
+		.relative(webDistRoot, targetRealPath)
+		.split(path.sep)
+		.join("/");
+	return (
+		relPosixPath.startsWith("hosted-apps/") ||
+		relPosixPath === "paid-app-frame.html"
+	);
 }
 
 /**
@@ -253,6 +270,10 @@ export function createWebAppAssetsHandler(opts: WebAppAssetsHandlerOptions) {
 			} catch {
 				fail(404, "not_found");
 				return;
+			}
+			if (isSameOriginFramableAsset(targetRealPath, webDistRoot)) {
+				res.setHeader("X-Frame-Options", "SAMEORIGIN");
+				res.setHeader("Content-Security-Policy", EMBEDDED_MINI_APP_CSP);
 			}
 			res.setHeader("Cache-Control", getCacheControl(relForHeaders));
 			res.writeHead(200, {
