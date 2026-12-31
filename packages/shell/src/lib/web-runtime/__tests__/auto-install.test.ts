@@ -100,7 +100,7 @@ describe("auto-install — Option 1 unauthenticated boot never auto-loads WebGPU
 		});
 	});
 
-	it("fires zero network requests on airplane-mode/offline boot even with a pending bridge hash", async () => {
+	it("fires zero network requests on airplane-mode/offline boot even with a pending bridge hash, then auto-pairs on online", async () => {
 		setWebAssetsModeForTests(true);
 		const fs = createMemoryWebFs();
 		setWebFsForTests(fs);
@@ -109,14 +109,17 @@ describe("auto-install — Option 1 unauthenticated boot never auto-loads WebGPU
 			JSON.stringify(INITIAL_WEB_WORKSPACE_CONFIG),
 		);
 		await fs.writeBytes(
-			"naia-adk/naia-settings/.web-adk-source.json",
-			JSON.stringify({ source: "bundle", commit: "outdated-offline-commit" }),
-		);
-		await fs.writeBytes(
 			"naia-adk/.naia-adk-bundle.json",
 			JSON.stringify({ source: "bundle", commit: "outdated-offline-commit" }),
 		);
-		const fetchSpy = vi.spyOn(globalThis, "fetch");
+		const fetchSpy = vi
+			.spyOn(globalThis, "fetch")
+			.mockResolvedValue(
+				new Response(
+					JSON.stringify({ token: "tok_test_123456", bridgeId: "brg_test" }),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				),
+			);
 		const onLineDescriptor = Object.getOwnPropertyDescriptor(
 			navigator,
 			"onLine",
@@ -130,6 +133,9 @@ describe("auto-install — Option 1 unauthenticated boot never auto-loads WebGPU
 			hasPendingLocalBridgeHashDiscovery,
 			resetPendingLocalBridgeHashDiscoveryForTests,
 		} = await import("../local-bridge-hash");
+		const { resetDeferredOnlineBridgeListenerForTests } = await import(
+			"../auto-install"
+		);
 		window.location.hash = "#url=http://127.0.0.1:4177&code=123456";
 		bootstrapLocalBridgeHashDiscovery();
 		expect(hasPendingLocalBridgeHashDiscovery()).toBe(true);
@@ -138,7 +144,8 @@ describe("auto-install — Option 1 unauthenticated boot never auto-loads WebGPU
 
 			// NOTE: checkAdkStartup, consumeAuthCallback and syncPortalSession
 			// are intentionally NOT mocked here so the real offline guards
-			// (real checkWebAdkStartup, bridge discovery guard, auth paths)
+			// (real checkWebAdkStartup, bridge discovery guard, auth paths —
+			// including the real zero-fetch consumeWebAuthCallbackFromLocation)
 			// must hold zero-network on their own.
 			const res = await bootWebRuntimeAndModel({
 				isLoginRequired: () => false,
@@ -154,11 +161,32 @@ describe("auto-install — Option 1 unauthenticated boot never auto-loads WebGPU
 				);
 			});
 			expect(fetchSpy).not.toHaveBeenCalled();
+			expect(hasPendingLocalBridgeHashDiscovery()).toBe(true);
 			expect(startModelSpy).not.toHaveBeenCalled();
+
+			// Simulate connectivity returning: the deferred one-shot
+			// "online" listener must auto-pair the preserved discovery.
+			Object.defineProperty(navigator, "onLine", {
+				configurable: true,
+				value: true,
+			});
+			window.dispatchEvent(new Event("online"));
+			await vi.waitFor(() => {
+				expect(fetchSpy).toHaveBeenCalled();
+			});
+			expect(
+				fetchSpy.mock.calls.some(([input]) =>
+					String(input).startsWith("http://127.0.0.1:4177"),
+				),
+			).toBe(true);
+			await vi.waitFor(() => {
+				expect(hasPendingLocalBridgeHashDiscovery()).toBe(false);
+			});
 		} finally {
 			if (onLineDescriptor)
 				Object.defineProperty(navigator, "onLine", onLineDescriptor);
 			else Reflect.deleteProperty(navigator, "onLine");
+			resetDeferredOnlineBridgeListenerForTests();
 			resetPendingLocalBridgeHashDiscoveryForTests();
 			window.location.hash = "";
 			window.history.replaceState({}, "", "/");

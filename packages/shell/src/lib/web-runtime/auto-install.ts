@@ -33,6 +33,61 @@ export interface BootWebRuntimeDeps {
 	allowOnDeviceLlm?: () => boolean;
 }
 
+/** Cleanup for the deferred offline-boot bridge `"online"` listener (re-entry safe). */
+let clearDeferredOnlineBridgeListener: (() => void) | null = null;
+
+function clearDeferredOnlineBridgeListenerForBoot(): void {
+	try {
+		clearDeferredOnlineBridgeListener?.();
+	} catch {
+		// Never block boot on listener cleanup.
+	}
+	clearDeferredOnlineBridgeListener = null;
+}
+
+/** Unit tests use this to drop a deferred `"online"` listener without booting. */
+export function resetDeferredOnlineBridgeListenerForTests(): void {
+	clearDeferredOnlineBridgeListenerForBoot();
+}
+
+/**
+ * Bridge-first boot pairing / reconnect logic shared by the online-immediate
+ * path and the offline-deferred `"online"` path.
+ */
+async function runBridgeBootPairing(): Promise<void> {
+	try {
+		const { hasPendingLocalBridgeHashDiscovery } = await import(
+			"./local-bridge-hash"
+		);
+		if (hasPendingLocalBridgeHashDiscovery()) {
+			const { runPendingLocalBridgeAutoPair } = await import(
+				"./local-bridge-autopair"
+			);
+			const paired = await runPendingLocalBridgeAutoPair();
+			if (paired) {
+				try {
+					const { useAppStore } = await import("../../stores/app");
+					useAppStore.getState().openSettingsTab("brain");
+				} catch {
+					// Never block boot if store unavailable in isolated unit tests
+				}
+			} else {
+				const { reconnectPersistedLocalBridgeOnBoot } = await import(
+					"./local-bridge-reconnect"
+				);
+				await reconnectPersistedLocalBridgeOnBoot();
+			}
+		} else {
+			const { reconnectPersistedLocalBridgeOnBoot } = await import(
+				"./local-bridge-reconnect"
+			);
+			await reconnectPersistedLocalBridgeOnBoot();
+		}
+	} catch {
+		// Boot must never fail because the optional bridge path failed.
+	}
+}
+
 /** Workspace config is authoritative after cache loss or an interrupted hydration. */
 export async function readWebBootSelection(fs: Pick<WebFs, "readText">): Promise<{ provider?: string; model?: string } | null> {
 		const raw = await fs.readText(webAdkOpfsPath("naia-settings/config.json"));
@@ -56,38 +111,29 @@ export async function bootWebRuntimeAndModel(
 ): Promise<{ startedImmediately: boolean }> {
 	const checkOnline = deps?.isOnline ?? (() => isBrowserOnline());
 	const onlineAtBoot = checkOnline();
+	clearDeferredOnlineBridgeListenerForBoot();
 	// Bridge-first boot: a loopback deep-link auto-pairs before any stale
 	// bridge probe, otherwise a persisted token reconnects offline-safely.
-	// Runs before checkAdk()/readWebBootSelection(). Skipped entirely while
-	// offline so airplane-mode boot fires zero bridge network requests.
+	// Runs before checkAdk()/readWebBootSelection(). While offline the pending
+	// discovery is preserved (zero bridge network requests) and deferred to a
+	// one-shot `window` "online" listener so returning online auto-pairs.
 	if (onlineAtBoot) {
+		await runBridgeBootPairing();
+	} else if (typeof window !== "undefined") {
 		try {
 			const { hasPendingLocalBridgeHashDiscovery } = await import(
 				"./local-bridge-hash"
 			);
 			if (hasPendingLocalBridgeHashDiscovery()) {
-				const { runPendingLocalBridgeAutoPair } = await import(
-					"./local-bridge-autopair"
-				);
-				const paired = await runPendingLocalBridgeAutoPair();
-				if (paired) {
-					try {
-						const { useAppStore } = await import("../../stores/app");
-						useAppStore.getState().openSettingsTab("brain");
-					} catch {
-						// Never block boot if store unavailable in isolated unit tests
-					}
-				} else {
-					const { reconnectPersistedLocalBridgeOnBoot } = await import(
-						"./local-bridge-reconnect"
-					);
-					await reconnectPersistedLocalBridgeOnBoot();
-				}
-			} else {
-				const { reconnectPersistedLocalBridgeOnBoot } = await import(
-					"./local-bridge-reconnect"
-				);
-				await reconnectPersistedLocalBridgeOnBoot();
+				const onOnline = (): void => {
+					window.removeEventListener("online", onOnline);
+					clearDeferredOnlineBridgeListener = null;
+					void runBridgeBootPairing().catch(() => {});
+				};
+				window.addEventListener("online", onOnline);
+				clearDeferredOnlineBridgeListener = () => {
+					window.removeEventListener("online", onOnline);
+				};
 			}
 		} catch {
 			// Boot must never fail because the optional bridge path failed.
@@ -150,9 +196,7 @@ export async function bootWebRuntimeAndModel(
 	if (!isDesktopWebCore()) {
 		install();
 	}
-	if (onlineAtBoot) {
-		await consumeCallback();
-	}
+	await consumeCallback();
 	if (!authenticated() && isWebMode() && !isKioskDemo() && checkOnline()) {
 		const syncPortal =
 			deps?.syncPortalSession ?? (() => syncWebAuthFromPortalSession());
