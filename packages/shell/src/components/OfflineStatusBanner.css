@@ -5,7 +5,7 @@
 	box-sizing: border-box;
 	width: 100%;
 	max-width: 100%;
-	padding: 10px 44px 10px 16px;
+	padding: 10px 60px 10px 16px;
 	background: #fff4e5;
 	color: #4a2500;
 	border-bottom: 1px solid #f0c38e;
@@ -20,7 +20,7 @@
 }
 
 .offline-status-banner--reserve-menu {
-	padding: 10px 100px 10px 16px;
+	padding: 10px 116px 10px 16px;
 }
 
 .offline-status-banner__content {
@@ -65,7 +65,7 @@
 @media (max-width: 640px) {
 	.offline-status-banner,
 	.offline-status-banner--reserve-menu {
-		padding: 64px 44px 10px 76px;
+		padding: 64px 60px 10px 76px;
 		justify-content: flex-start;
 		text-align: left;
 	}
