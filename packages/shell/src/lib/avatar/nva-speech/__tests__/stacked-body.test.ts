@@ -24,7 +24,7 @@ function frame(width: number, height: number): HTMLVideoElement {
 	return video;
 }
 
-function setup(decoder?: StackedBodyDecoder) {
+function setup(decoder?: StackedBodyDecoder, config = manifest()) {
 	const ctx = {
 		drawImage: vi.fn(),
 		clearRect: vi.fn(),
@@ -37,7 +37,7 @@ function setup(decoder?: StackedBodyDecoder) {
 	document.createElement("div").appendChild(host);
 	let options: { canvas: HTMLCanvasElement } | null = null;
 	const stage = new CanonicalSpeechStage({
-		manifest: manifest(),
+		manifest: config,
 		host,
 		loadAsset: async (path) => new Blob([path]),
 		createStackedAlpha: decoder ? () => decoder : undefined,
@@ -124,5 +124,59 @@ describe("speech stage body drawing", () => {
 		expect(decoder.dispose).toHaveBeenCalled();
 		expect(ctx.drawImage).toHaveBeenCalledWith(body, 0, 0, 720, 1280, 0, 0, 720, 1280);
 		expect(ctx.drawImage).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe("whole-head clear in the Shell canvas adapter", () => {
+	it.each([
+		[48, 404, 356],
+		[0, 404, 404],
+		[48, 560, 512],
+		[48, 48, 0],
+		[48, 31, 0],
+	])("clips the body clear at y=%i, bottom=%i", (top, bottom, height) => {
+		const config = Object.assign(manifest(), {
+			speech_motion: { representation: "whole-head-layer", region: [32, top, 512, 512],
+				ditto_region: { fit: { shoulder_row_px: bottom + 16 } } },
+		});
+		const { ctx, playerCtx } = setup(undefined, config);
+		playerCtx.clearRect(0, 0, 720, 1280);
+		playerCtx.drawImage(frame(720, 1280), 0, 0, 720, 1280);
+		playerCtx.clearRect(32, 0, 512, bottom);
+		expect(ctx.clearRect.mock.calls).toEqual([
+			[0, 0, 720, 1280],
+			...(height ? [[32, top, 512, height]] : []),
+		]);
+	});
+	it("passes through unrelated clears", () => {
+		const config = Object.assign(manifest(), {
+			speech_motion: { representation: "whole-head-layer", region: [32, 48, 512, 512],
+				ditto_region: { fit: { shoulder_row_px: 420 } } },
+		});
+		const { ctx, playerCtx } = setup(undefined, config);
+		playerCtx.drawImage(frame(720, 1280), 0, 0, 720, 1280);
+		playerCtx.clearRect(32, 0, 512, 99);
+		expect(ctx.clearRect.mock.calls).toEqual([[32, 0, 512, 99]]);
+	});
+	it("keeps a full-width canvas reset separate from an identical stacked body clear", () => {
+		const config = Object.assign(manifest(), {
+			speech_motion: { representation: "whole-head-layer", region: [0, 48, 512, 512],
+				ditto_region: { fit: { shoulder_row_px: 900 } } },
+		});
+		const decoder = { canvas: document.createElement("canvas"), draw: vi.fn(() => true), dispose: vi.fn() };
+		const { ctx, playerCanvas, playerCtx } = setup(decoder, config);
+		playerCanvas.width = 512;
+		playerCanvas.height = 560;
+		for (let i = 0; i < 2; i++) {
+			playerCtx.clearRect(0, 0, 512, 560);
+			playerCtx.drawImage(frame(512, 1120), 0, 0, 512, 560);
+			playerCtx.clearRect(0, 0, 512, 560);
+			playerCtx.drawImage(frame(512, 512), 0, 48, 512, 512);
+		}
+		expect(ctx.clearRect.mock.calls).toEqual([
+			[0, 0, 512, 560], [0, 48, 512, 512],
+			[0, 0, 512, 560], [0, 48, 512, 512],
+		]);
+		expect(decoder.draw).toHaveBeenCalledTimes(2);
 	});
 });

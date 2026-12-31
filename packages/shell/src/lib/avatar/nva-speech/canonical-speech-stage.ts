@@ -311,13 +311,41 @@ export class CanonicalSpeechStage {
 	 * body clip to its `.stacked.mp4` (VideoAvatarCanvas resolveAssetUrl), and the
 	 * player draws the body frame whole, which shows the alpha half and the color
 	 * half's edge padding. Its 2D context unpacks such a frame before drawing;
-	 * every other call goes straight to `canvas`.
+	 * the legacy whole-head band is restricted to its replacement region.
 	 */
 	private playerCanvas(): HTMLCanvasElement {
 		const canvas = this.canvas;
 		const context = canvas.getContext("2d", { alpha: true });
 		if (!context) return canvas;
+		// The pinned player clears from y=0 after drawing the body, but the
+		// replacement head only covers its own rectangle. Keep the initial
+		// canvas reset intact even if both clears have identical geometry.
+		const motion = (this.config.manifest as ManifestWithSpeech).speech_motion as
+			| (SpeechMotionManifest & { ditto_region?: { fit?: { shoulder_row_px?: number } } })
+			| undefined;
+		const region = motion?.representation === "whole-head-layer" ? motion.region : undefined;
+		const shoulder = motion?.ditto_region?.fit?.shoulder_row_px;
+		const bottom = region && typeof shoulder === "number" && Number.isFinite(shoulder)
+			? Math.min(region[1] + region[3], Math.floor(shoulder - 16))
+			: 0;
+		let afterBody = false;
+		const clearRect = (x: number, y: number, width: number, height: number) => {
+			const bodyWasDrawn = afterBody;
+			afterBody = false;
+			if (
+				bodyWasDrawn && region && region[1] > 0 &&
+				x === region[0] && y === 0 && width === region[2] &&
+				height > 0 && height === bottom
+			) {
+				const top = region[1];
+				if (height > top) context.clearRect(x, top, width, height - top);
+				return;
+			}
+			context.clearRect(x, y, width, height);
+		};
 		const drawImage = (image: CanvasImageSource, ...args: number[]) => {
+			afterBody = args.length === 4 && args[0] === 0 && args[1] === 0 &&
+				args[2] === canvas.width && args[3] === canvas.height;
 			if (args.length === 4 && isStackedBodyFrame(image, args[2], args[3])) {
 				this.drawStackedBody(
 					context,
@@ -331,6 +359,7 @@ export class CanonicalSpeechStage {
 		const proxied = new Proxy(context, {
 			get(target, prop) {
 				if (prop === "drawImage") return drawImage;
+				if (prop === "clearRect") return clearRect;
 				const value = Reflect.get(target, prop, target);
 				return typeof value === "function" ? value.bind(target) : value;
 			},
