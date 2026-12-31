@@ -1,3 +1,17 @@
+import { ActionArt } from "./ActionArt";
+import {
+	MULTIMODAL_ACCEPT_ATTR,
+	MultimodalAttachmentBar,
+	type PendingMultimodalAttachment,
+	formatAttachmentSize,
+} from "./MultimodalAttachmentBar";
+import {
+	extractClipboardImageFiles,
+	preparePendingAttachmentsForTurn,
+	safeRevokeObjectUrl,
+	validateAndBuildPendingAttachments,
+} from "../lib/multimodal-attachment-prep";
+import { getMobileBridgeTransportPolicy } from "../lib/mobile/capacitor-runtime";
 import { isKioskDemo } from "../lib/kiosk-demo/flag";
 import { getAdkPath } from "../lib/adk-store";
 import {
@@ -25,7 +39,11 @@ import {
 } from "../lib/config-seed";
 import { KIOSK_DEMO_GREETING, KIOSK_DEMO_GREETING_EN } from "../lib/persona";
 import { isWebAuthenticated, verifyKioskDemoWebAuth } from "../lib/web-runtime/web-auth";
-import { getStartableAgentBridge } from "../lib/web-runtime/agent-bridge";
+import {
+	clearTurnAttachments,
+	getStartableAgentBridge,
+	stageTurnAttachments,
+} from "../lib/web-runtime/agent-bridge";
 import { VIVARI_WORKSPACE_WRITE_TOOL } from "../lib/web-runtime/vivari-workspace-rpc";
 import {
 	APPROVAL_CODE_REGEX,
@@ -36,6 +54,7 @@ import {
 import { getWebChatEngine } from "../lib/web-runtime/web-engine-select";
 import { shouldAutoApproveWebAxWrite } from "../apps/ax-dashboard/ax-store";
 import { ChatApprovalCard } from "./ChatApprovalCard";
+import { ShellIcon, type ShellIconName } from "./ShellIcon";
 import { startWebModel } from "../lib/web-runtime/model-start";
 import { WEB_LLM_MODEL_ID, WEB_LLM_MODEL_PREF_KEY, getSafeLocalStorage, type WebLlmModelId } from "../lib/web-runtime/webllm-model";
 import {
@@ -98,6 +117,10 @@ import {
 	validateAppToolParameters,
 	waitForActiveAppBridge,
 } from "../lib/app-registry";
+import {
+	SKILL_OPEN_APP,
+	executeOpenAppSkill,
+} from "../lib/app-launcher-skill";
 import { writeAppSandboxFile } from "../lib/app-sandbox";
 import { type AudioPlayer, createAudioPlayer } from "../lib/audio-player";
 import { getDefaultVoiceForAvatar } from "../lib/avatar-presets";
@@ -109,12 +132,12 @@ import {
 import { NvaGestureRateLimiter } from "../lib/avatar/nva-gesture-rate-limiter";
 import { GestureTriggerStream } from "../lib/avatar/nva-gesture-trigger";
 import { ensureBgmSidecar } from "../lib/bgm-sidecar-url";
-import { bgmPlayback } from "../lib/bgm-playback";
 import {
 	BGM_APP_ID,
 	SKILL_YOUTUBE_BGM,
 	classifyWebBgmIntent,
 	executeBgmSkill,
+	resolveBgmToolResultTrackTitle,
 	shouldActivateRadioDj,
 } from "../lib/bgm-skill";
 import {
@@ -268,7 +291,7 @@ import {
 	isWebSpeechAvailable,
 } from "../lib/stt";
 import {
-	isMasWebCore,
+	isDesktopWebCore,
 	isNarrowPortraitScreen,
 	isWebMode,
 	usesWebAgentCore,
@@ -405,6 +428,16 @@ export interface WebSpeakingSttHooks {
 }
 
 /**
+ * Default false (half-duplex echo-safe mode): pause STT while TTS is speaking
+ * unless the user explicitly opted into full-duplex barge-in.
+ */
+export function resolveVoiceBargeInEnabled(
+	config?: Partial<AppConfig> | null,
+): boolean {
+	return config?.voiceBargeInEnabled === true;
+}
+
+/**
  * 웹판·MAS 브라우저 TTS 발화 시작·종료 시에만 마이크(Web Speech STT)를 일시 정지·재개한다.
  * 일반 데스크톱(`!usesWebAgentCore()`)에서는 기준 동작(`4f06f040`)과 같게 아무 동작도 하지 않는다.
  */
@@ -508,7 +541,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
 				<details className="thinking-inline">
 					<summary className="thinking-inline-summary">
 						<span className="thinking-inline-label">
-							💭 {t("chat.thinking") || "Thinking..."}
+							<ShellIcon name="spark" size={14} /> {t("chat.thinking") || "Thinking..."}
 						</span>
 						<span className="thinking-inline-preview">
 							{msg.thinking.trim()}
@@ -536,7 +569,37 @@ const ChatMessageItem = memo(function ChatMessageItem({
 						// #571 — 음성 상태와 무관하게 본문을 그대로 그린다.
 						<DeferredChatMarkdown>{renderedAssistantText}</DeferredChatMarkdown>
 					) : (
-						msg.content
+						<>
+							{msg.content}
+							{msg.attachments && msg.attachments.length > 0 && (
+								<div
+									className="chat-message-attachments"
+									data-testid="chat-message-attachments"
+								>
+									{msg.attachments.map((att) => (
+										<span
+											key={att.id}
+											className="chat-message-attachment-badge"
+											data-attachment-kind={att.kind}
+											title={`${att.name} (${formatAttachmentSize(att.size)})`}
+										>
+											<span className="chat-message-attachment-badge__kind">
+												{att.kind === "image"
+													? t("multimodalAttachment.kindImage")
+													: att.kind === "video"
+														? t("multimodalAttachment.kindVideo")
+														: att.kind === "audio"
+															? t("multimodalAttachment.kindAudio")
+															: t("multimodalAttachment.kindFile")}
+											</span>
+											<span className="chat-message-attachment-badge__name">
+												{att.name}
+											</span>
+										</span>
+									))}
+								</div>
+							)}
+						</>
 					)}
 				</div>
 			)}
@@ -650,7 +713,7 @@ export const StreamingAssistantMessage = memo(function StreamingAssistantMessage
 				<details className="thinking-inline">
 					<summary className="thinking-inline-summary">
 						<span className="thinking-inline-label">
-							💭 {t("chat.thinking") || "Thinking..."}
+							<ShellIcon name="spark" size={14} /> {t("chat.thinking") || "Thinking..."}
 						</span>
 						<span className="thinking-inline-preview thinking-inline-preview-live">
 							<span>{streamingThinking.trim()}</span>
@@ -828,14 +891,9 @@ type TabId =
 	| "settings"
 	| "history";
 
-const TAB_ICONS: Record<TabId, string> = {
-	chat: "💬",
-	history: "🕘",
-	progress: "📊",
-	skills: "🧩",
-	agents: "🤖",
-	diagnostics: "🩺",
-	settings: "⚙️",
+const TAB_ICONS: Record<"chat" | "history", ShellIconName> = {
+	chat: "chat",
+	history: "history",
 };
 
 // #428: the chunker's minimum-length split decision must measure what will be
@@ -1058,7 +1116,7 @@ function getWebChatProvider() {
 }
 
 function getWebChatAuthenticated() {
-	if (!isWebMode()) return false;
+	if (!usesWebAgentCore()) return false;
 	return isWebAuthenticated();
 }
 
@@ -1073,7 +1131,7 @@ function isWebChatSendBlocked() {
 	if (!usesWebAgentCore()) return false;
 	if (!isKioskDemo() && getWebChatEngine() === "local-bridge") return false;
 	const provider = getWebChatProvider();
-	if (isMasWebCore()) {
+	if (isDesktopWebCore()) {
 		return provider === "webllm" && getWebModelStatus().phase !== "ready";
 	}
 	return needsWebCloudRecovery(provider) ||
@@ -1115,7 +1173,7 @@ export function ChatArea({
 		!isLocalBridgeEngine &&
 		usesWebAgentCore() &&
 		(webChatBlocked ||
-			(isMasWebCore()
+			(isDesktopWebCore()
 				? webProvider === "webllm" && webModelStatus.phase !== "ready"
 				: isWebSendBlocked(webModelStatus, webAdkStatus, webProvider)));
 	const [input, setInput] = useState("");
@@ -1396,6 +1454,82 @@ export function ChatArea({
 	const [atMentionOpen, setAtMentionOpen] = useState(false);
 	const [atMentionQuery, setAtMentionQuery] = useState("");
 	const [chatDropActive, setChatDropActive] = useState(false);
+	const [pendingAttachments, setPendingAttachments] = useState<
+		PendingMultimodalAttachment[]
+	>([]);
+	const [attachmentError, setAttachmentError] = useState<string | null>(null);
+	const pendingAttachmentsRef = useRef<PendingMultimodalAttachment[]>([]);
+	pendingAttachmentsRef.current = pendingAttachments;
+	const queuedAttachmentsRef = useRef<PendingMultimodalAttachment[][]>([]);
+	const chatAttachInputRef = useRef<HTMLInputElement | null>(null);
+
+	const revokeAttachments = useCallback(
+		(items: readonly PendingMultimodalAttachment[]) => {
+			for (const item of items) {
+				safeRevokeObjectUrl(item.previewUrl);
+			}
+		},
+		[],
+	);
+
+	const enqueueWithAttachments = useCallback(
+		(text: string, attachments: readonly PendingMultimodalAttachment[]): boolean => {
+			const store = useChatStore.getState();
+			const prevLen = store.messageQueue.length;
+			store.enqueueMessage(text, attachments.length > 0);
+			if (useChatStore.getState().messageQueue.length > prevLen) {
+				queuedAttachmentsRef.current.push([...attachments]);
+				return true;
+			}
+			return false;
+		},
+		[],
+	);
+
+	useEffect(() => {
+		return () => {
+			revokeAttachments(pendingAttachmentsRef.current);
+			for (const batch of queuedAttachmentsRef.current) {
+				revokeAttachments(batch);
+			}
+			queuedAttachmentsRef.current = [];
+		};
+	}, [revokeAttachments]);
+
+	const addComposerFiles = useCallback(
+		async (files: readonly File[] | FileList) => {
+			if (isKioskDemo() || voiceMode === "connecting" || webChatBlocked) return;
+			const transportMode = getMobileBridgeTransportPolicy().requireRemoteRelay
+				? "relay"
+				: "http";
+			const { accepted, errors } = await validateAndBuildPendingAttachments(
+				files,
+				{
+					transportMode,
+				},
+			);
+			if (errors.length > 0) {
+				setAttachmentError(errors[0]);
+			} else {
+				setAttachmentError(null);
+			}
+			if (accepted.length > 0) {
+				setPendingAttachments((prev) => [...prev, ...accepted]);
+			}
+		},
+		[voiceMode, webChatBlocked],
+	);
+
+	const handleComposerPaste = useCallback(
+		(e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+			if (isKioskDemo() || voiceMode === "connecting" || webChatBlocked) return;
+			const imageFiles = extractClipboardImageFiles(e.clipboardData);
+			if (imageFiles.length === 0) return;
+			e.preventDefault();
+			void addComposerFiles(imageFiles);
+		},
+		[addComposerFiles, voiceMode, webChatBlocked],
+	);
 	/** Character index where @ was typed (to replace @query on selection) */
 	const atMentionStartRef = useRef(-1);
 	const atMentionRef = useRef<AtMentionHandle>(null);
@@ -1506,6 +1640,9 @@ export function ChatArea({
 			getVoiceConfig: () => pipelineVoiceConfigRef.current,
 			getScheduler: () => localVoiceSchedulerRef.current,
 			getBrowserTurnGeneration: () => ttsTextSyncRef.current.generation,
+			getCurrentEmotion: () => useAvatarStore.getState().currentEmotion,
+			setCurrentEmotion: (emotion) =>
+				useAvatarStore.getState().setEmotion(emotion),
 			setSpeaking: (on) => {
 				ttsPlayingRef.current = on;
 				setTtsPlaying(on);
@@ -1528,6 +1665,7 @@ export function ChatArea({
 					isSpeaking: on,
 					pipelineActive: pipelineActiveRef.current,
 					hasActiveSpeechActivity: activeSpeechActivityRef.current !== null,
+					bargeInEnabled: resolveVoiceBargeInEnabled(loadConfig()),
 					clearCooldownTimer: () => {
 						if (sttCooldownTimerRef.current) {
 							clearTimeout(sttCooldownTimerRef.current);
@@ -1618,7 +1756,7 @@ export function ChatArea({
 	const [bgmSidecarError, setBgmSidecarError] = useState<string | null>(null);
 
 	useEffect(() => {
-		if (import.meta.env.MODE === "web") return;
+		if (usesWebAgentCore()) return;
 		let cancelled = false;
 		void ensureBgmSidecar()
 			.then(() => {
@@ -1858,11 +1996,13 @@ export function ChatArea({
 			return;
 
 		const next = useChatStore.getState().dequeueMessage();
-		if (!next) return;
+		if (next === undefined) return;
+		const nextAttachments = queuedAttachmentsRef.current.shift() ?? [];
+		if (!next && nextAttachments.length === 0) return;
 
 		queuedSendTimerRef.current = setTimeout(() => {
 			queuedSendTimerRef.current = null;
-			handleSend(next, false, false, true);
+			handleSend(next, false, false, true, nextAttachments);
 		}, 0);
 	}
 
@@ -1930,6 +2070,7 @@ export function ChatArea({
 		const reqId = currentRequestId.current;
 		let cancellation: Promise<void> | undefined;
 		if (reqId) {
+			clearTurnAttachments(reqId);
 			cancellation = cancelChat(reqId).catch((err) => {
 				Logger.warn("ChatArea", "Failed to cancel stream", {
 					error: String(err),
@@ -2071,16 +2212,33 @@ export function ChatArea({
 					voice: pipeline.voice,
 					host: pipeline.vllmTtsHost,
 				});
+			} else if (pipeline?.ttsProvider === "naia-local-bridge") {
+				pipeline.voice = url ? naiaLocalVoiceId(url) : "default";
+				Logger.info("ChatArea", "Local bridge voice preset updated", {
+					voice: pipeline.voice,
+				});
 			}
 		};
 		const onB64 = (e: Event) => {
 			const b64 = (e as CustomEvent<string | null>).detail ?? null;
 			voiceSessionRef.current?.setRefAudio?.(b64);
 			const pipeline = pipelineVoiceConfigRef.current;
-			if (b64 && pipeline?.ttsProvider === "naia-local-voice") {
-				pipeline.voice = "naia-current";
-				Logger.info("ChatArea", "Local uploaded voice updated", {
+			if (pipeline?.ttsProvider === "naia-local-voice") {
+				if (b64) {
+					pipeline.voice = "naia-current";
+					Logger.info("ChatArea", "Local uploaded voice updated", {
+						voice: pipeline.voice,
+					});
+				}
+			} else if (pipeline?.ttsProvider === "naia-local-bridge") {
+				pipeline.voice = b64
+					? "naia-current"
+					: loadConfig()?.voiceRefUrl
+						? naiaLocalVoiceId(loadConfig()?.voiceRefUrl)
+						: "default";
+				Logger.info("ChatArea", "Local bridge uploaded voice updated", {
 					voice: pipeline.voice,
+					hasRefAudio: Boolean(b64),
 				});
 			}
 		};
@@ -2112,10 +2270,16 @@ export function ChatArea({
 
 	// Auto-send queued messages when streaming ends
 	useEffect(() => {
+		if (messageQueue.length === 0 && queuedAttachmentsRef.current.length > 0) {
+			for (const batch of queuedAttachmentsRef.current) {
+				revokeAttachments(batch);
+			}
+			queuedAttachmentsRef.current = [];
+		}
 		if (!isChatRequestActive() && messageQueue.length > 0) {
 			scheduleNextQueuedMessage();
 		}
-	}, [isStreaming, messageQueue.length]);
+	}, [isStreaming, messageQueue.length, revokeAttachments]);
 
 	/**
 	 * Stop any in-flight TTS so a new turn does not keep reading the previous
@@ -2599,6 +2763,24 @@ export function ChatArea({
 					ttsPlayingRef.current = true;
 					setTtsPlaying(true);
 					useCascadeAvatarStore.getState().renderer?.setSpeakingVisual(true);
+					if (sttCooldownTimerRef.current) {
+						clearTimeout(sttCooldownTimerRef.current);
+						sttCooldownTimerRef.current = null;
+					}
+					if (pipelineActiveRef.current) {
+						try {
+							if (
+								shouldPauseSttForTts(
+									activeSpeechActivityRef.current !== null,
+									resolveVoiceBargeInEnabled(loadConfig()),
+								)
+							) {
+								sttPauseRef.current?.();
+							}
+						} catch {
+							// 마이크 정지 실패 = 비치명 (2차 텍스트 필터가 방어)
+						}
+					}
 				},
 				onPlaybackEnd: () => {
 					useAvatarStore.getState().setSpeaking(false);
@@ -2608,6 +2790,27 @@ export function ChatArea({
 					resetSttBargeInCandidate();
 					useCascadeAvatarStore.getState().renderer?.setSpeakingVisual(false);
 					settleAvatarEmotionIfIdle();
+					if (pipelineActiveRef.current) {
+						ttsCooldownUntilRef.current = Date.now() + 1000;
+						setSttState("initializing");
+						if (sttCooldownTimerRef.current)
+							clearTimeout(sttCooldownTimerRef.current);
+						sttCooldownTimerRef.current = setTimeout(() => {
+							sttCooldownTimerRef.current = null;
+							if (
+								!pipelineActiveRef.current ||
+								ttsPlayingRef.current ||
+								audioQueueRef.current?.isActive
+							)
+								return;
+							setSttState("listening");
+							try {
+								sttResumeRef.current?.();
+							} catch {
+								// 재개 실패 = 다음 발화 토글로 복구 가능
+							}
+						}, 1000);
+					}
 				},
 			});
 		}
@@ -2622,10 +2825,17 @@ export function ChatArea({
 			resolvedNaiaKey,
 		);
 		pipelineVoiceConfigRef.current = {
-			voice: resolveTtsVoiceId({
-				...config,
-				ttsProvider: effectiveTtsProvider,
-			}),
+			voice:
+				effectiveTtsProvider === "naia-local-bridge"
+					? getLocalRefAudioB64()
+						? "naia-current"
+						: config.voiceRefUrl
+							? naiaLocalVoiceId(config.voiceRefUrl)
+							: (config.ttsVoice || "default")
+					: resolveTtsVoiceId({
+							...config,
+							ttsProvider: effectiveTtsProvider,
+						}),
 			ttsProvider: effectiveTtsProvider,
 			// #512 관측
 			localVoiceEnabled: config.localVoiceEnabled === true,
@@ -3471,8 +3681,9 @@ export function ChatArea({
 		}
 		useChatStore.getState().updateStreamingToolResult(toolCallId, ok, output);
 		const action = String(bgmArgs.action ?? "play");
+		// 결과가 가리키는 곡 제목을 쓴다 — 지금 재생 중인 곡 제목은 낡았을 수 있다.
 		const trackTitle =
-			bgmPlayback.current()?.selected.title || "YouTube BGM";
+			resolveBgmToolResultTrackTitle(output) || t("bgm.defaultYouTubeTrack");
 		const replyText = !ok
 			? t("hardkoG1a.chat.youtubeFailed")
 			: action === "stop" || action === "pause"
@@ -3504,11 +3715,18 @@ export function ChatArea({
 		installedAppTurn = false,
 		isKioskAutoRetry = false,
 		fromQueue = false,
+		queuedAttachments?: readonly PendingMultimodalAttachment[],
 	) {
 		const fromInput = overrideText === undefined;
 		const rawInput = fromInput ? (inputRef.current?.value ?? input) : overrideText;
 		const text = rawInput.trim();
-		if (!text) return;
+		const attachedSnapshot =
+			fromQueue && queuedAttachments
+				? [...queuedAttachments]
+				: fromInput && !installedAppTurn && !isKioskAutoRetry && !fromQueue
+					? [...pendingAttachmentsRef.current]
+					: [];
+		if (!text && attachedSnapshot.length === 0) return;
 		if (
 			isWebMode() &&
 			!isKioskDemo() &&
@@ -3578,8 +3796,12 @@ export function ChatArea({
 				// not an approval attempt: keep it in the queue (stepC R41)
 				// instead of dropping it. It is sent after the turn settles.
 				if (!res.handled) {
-					useChatStore.getState().enqueueMessage(text);
+					enqueueWithAttachments(text, attachedSnapshot);
 					clearInput();
+					if (attachedSnapshot.length > 0) {
+						setPendingAttachments([]);
+						setAttachmentError(null);
+					}
 					return;
 				}
 				clearInput();
@@ -3618,7 +3840,7 @@ export function ChatArea({
 			}
 			return;
 		}
-		if (!fromQueue && isDuplicateSend(text)) {
+		if (!fromQueue && attachedSnapshot.length === 0 && isDuplicateSend(text)) {
 			Logger.debug("ChatArea", "drop duplicate send", { len: text.length });
 			if (installedAppTurn) {
 				installedAppTurnRef.current = true;
@@ -3634,8 +3856,12 @@ export function ChatArea({
 				settleInstalledAppReply("", t("apps.requestBusy"));
 				return;
 			}
-			useChatStore.getState().enqueueMessage(text);
+			enqueueWithAttachments(text, attachedSnapshot);
 			clearInput();
+			if (attachedSnapshot.length > 0) {
+				setPendingAttachments([]);
+				setAttachmentError(null);
+			}
 			return;
 		}
 		if (useChatStore.getState().characterTransitionPending) {
@@ -3662,13 +3888,33 @@ export function ChatArea({
 		}
 		sendingRef.current = true;
 		sendingTextRef.current = text;
-		// 첫 await 전에 입력칸을 비워, 기다리는 동안 같은 글이 다시 보내지지 않게 한다.
+		// 첫 await 전에 입력칸과 첨부 목록을 비워, 기다리는 동안 중복 전송되지 않게 한다.
+		// previewUrl 해제는 전송 성공 후로 미뤄, 대기열/실패 복구 시 썸네일이 유지되도록 한다.
 		clearInput();
+		if (fromInput && attachedSnapshot.length > 0) {
+			setPendingAttachments([]);
+			setAttachmentError(null);
+		}
 		const restoreInput = () => {
 			if (fromInput) setInput((cur) => (cur.trim() ? cur : text));
+			if (attachedSnapshot.length > 0) {
+				setPendingAttachments((cur) => {
+					const existingIds = new Set(cur.map((a) => a.id));
+					const toRestore = attachedSnapshot.filter(
+						(a) => !existingIds.has(a.id),
+					);
+					return toRestore.length > 0 ? [...toRestore, ...cur] : cur;
+				});
+			}
 		};
 		try {
-			await runSendTurn(text, installedAppTurn, false, restoreInput);
+			await runSendTurn(
+				text,
+				installedAppTurn,
+				false,
+				restoreInput,
+				attachedSnapshot,
+			);
 		} catch (err) {
 			restoreInput();
 			const errMessage = err instanceof Error ? err.message : String(err);
@@ -3693,7 +3939,11 @@ export function ChatArea({
 		installedAppTurn: boolean,
 		isKioskAutoRetry: boolean,
 		restoreInput: () => void = () => {},
+		attachedItems: readonly PendingMultimodalAttachment[] = [],
 	) {
+		let attachmentsOwnershipTransferred = false;
+		let escapedWithError = false;
+		try {
 		if (useChatStore.getState().characterTransitionPending) {
 			Logger.debug("ChatArea", "retain input while card commit is pending");
 			if (installedAppTurn) {
@@ -3744,6 +3994,7 @@ export function ChatArea({
 				installedAppTurnRef.current = true;
 				settleInstalledAppReply("", t("apps.requestBusy"));
 			}
+			attachmentsOwnershipTransferred = true;
 			restoreInput();
 			return;
 		}
@@ -3775,7 +4026,9 @@ export function ChatArea({
 				settleInstalledAppReply("", "Naia is busy with another reply. Please retry.");
 				return;
 			}
-			useChatStore.getState().enqueueMessage(text);
+			if (enqueueWithAttachments(text, attachedItems)) {
+				attachmentsOwnershipTransferred = true;
+			}
 			return;
 		}
 		if (installedAppTurn) installedAppTurnRef.current = true;
@@ -3785,15 +4038,32 @@ export function ChatArea({
 				? appRegistry.get(installedAppRequestRef.current.appId)?.name ||
 					installedAppRequestRef.current.appId
 				: undefined;
+		const preparedAttachments =
+			attachedItems.length > 0
+				? await preparePendingAttachmentsForTurn(attachedItems)
+				: null;
+		const displayAttachments =
+			preparedAttachments && preparedAttachments.badges.length > 0
+				? [...preparedAttachments.badges]
+				: undefined;
+		const llmTurnMessage =
+			preparedAttachments && preparedAttachments.contextText
+				? text
+					? `${text}\n\n${preparedAttachments.contextText}`
+					: preparedAttachments.contextText
+				: text || (preparedAttachments && preparedAttachments.inlineImages.length > 0 ? "[첨부 이미지]" : "");
 		let userMessageAdded = false;
 		if (!isKioskAutoRetry) {
 			kioskAutoRetriedRef.current = false;
 			setKioskLocalNotice(null);
 			setInput("");
 			setActiveTab("chat");
-			useChatStore
-				.getState()
-				.addMessage({ role: "user", content: text, appName });
+			useChatStore.getState().addMessage({
+				role: "user",
+				content: text,
+				appName,
+				...(displayAttachments ? { attachments: displayAttachments } : {}),
+			});
 			userMessageAdded = true;
 		}
 
@@ -3901,7 +4171,7 @@ export function ChatArea({
 		) {
 			if (isWebMode()) {
 				openWebLoginPrompt("cloud-llm");
-			} else if (isMasWebCore()) {
+			} else if (isDesktopWebCore()) {
 				setShowNoAuthModal(true);
 			}
 			settleInstalledAppReply("", t("apps.loginRequired"));
@@ -4171,9 +4441,23 @@ export function ChatArea({
 				markWebCloudCreditNoticeDismissed();
 				setCloudCreditNoticeDismissed(true);
 			}
+			if (preparedAttachments && preparedAttachments.inlineImages.length > 0) {
+				stageTurnAttachments(
+					requestId,
+					preparedAttachments.inlineImages.map((img) => ({
+						localRef: img.localRef,
+						mimeType: img.mimeType,
+						dataBase64: img.dataBase64,
+						name: img.name,
+					})),
+				);
+			}
 			await sendChatMessage({
 				...(appName !== undefined ? { appName } : {}),
-				message: text,
+				message: llmTurnMessage,
+				...(preparedAttachments && preparedAttachments.attachmentRefs.length > 0
+					? { attachments: [...preparedAttachments.attachmentRefs] }
+					: {}),
 				provider: {
 					provider: activeProvider,
 					model: resolvedModel,
@@ -4255,6 +4539,11 @@ export function ChatArea({
 				// app startup / settings save (#260). Not transmitted per-chat.
 			});
 		} catch (err) {
+			clearTurnAttachments(requestId);
+			if (attachedItems.length > 0) {
+				attachmentsOwnershipTransferred = true;
+				restoreInput();
+			}
 			const errStr = String(err);
 			settleInstalledAppReply("", errStr);
 			const isWebNaiaAuthErr =
@@ -4310,6 +4599,18 @@ export function ChatArea({
 				finishStreamingWithVoiceTail();
 				finishLocalVoicePrebuffer();
 				completeCurrentRequest(requestId);
+			}
+		}
+		} catch (err) {
+			escapedWithError = true;
+			throw err;
+		} finally {
+			if (
+				!escapedWithError &&
+				!attachmentsOwnershipTransferred &&
+				attachedItems.length > 0
+			) {
+				revokeAttachments(attachedItems);
 			}
 		}
 	}
@@ -4712,6 +5013,55 @@ export function ChatArea({
 				})
 				.catch((err) => {
 					Logger.warn("ChatArea", "submit_bug_report error", {
+						error: String(err),
+					});
+					if (!req.activityId) {
+						useChatStore
+							.getState()
+							.updateStreamingToolResult(req.toolCallId, false, String(err));
+					}
+					return sendAppToolResult(
+						req.requestId,
+						req.toolCallId,
+						String(err),
+						false,
+						req.activityId,
+					);
+				});
+			return;
+		}
+		if (req.toolName === SKILL_OPEN_APP.name) {
+			if (!req.activityId) {
+				useChatStore
+					.getState()
+					.addStreamingToolUse(req.toolCallId, req.toolName, req.args ?? {});
+			}
+			executeOpenAppSkill(req.args ?? {})
+				.then((result) => {
+					Logger.info("ChatArea", "app launcher skill result", { result });
+					let ok = true;
+					try {
+						if ((JSON.parse(result) as { ok?: unknown }).ok === false) {
+							ok = false;
+						}
+					} catch {
+						// Plain-text results stay ok=true.
+					}
+					if (!req.activityId) {
+						useChatStore
+							.getState()
+							.updateStreamingToolResult(req.toolCallId, ok, result);
+					}
+					return sendAppToolResult(
+						req.requestId,
+						req.toolCallId,
+						result,
+						ok,
+						req.activityId,
+					);
+				})
+				.catch((err) => {
+					Logger.warn("ChatArea", "app launcher skill error", {
 						error: String(err),
 					});
 					if (!req.activityId) {
@@ -5523,13 +5873,13 @@ export function ChatArea({
 								if (localRetryRevision.current !== authEpoch) return;
 								if (secureKey) {
 									markNaiaKeyUnauthorized();
-								} else if (isMasWebCore()) {
+								} else if (isDesktopWebCore()) {
 									setShowNoAuthModal(true);
 								}
 							})
 							.catch(() => {
 								if (localRetryRevision.current !== authEpoch) return;
-								if (isMasWebCore()) {
+								if (isDesktopWebCore()) {
 									setShowNoAuthModal(true);
 								}
 							});
@@ -5934,7 +6284,10 @@ export function ChatArea({
 						// decideSttBargeIn + isLikelySelfEcho에서 거른다.
 						try {
 							if (
-								shouldPauseSttForTts(activeSpeechActivityRef.current !== null)
+								shouldPauseSttForTts(
+									activeSpeechActivityRef.current !== null,
+									resolveVoiceBargeInEnabled(loadConfig()),
+								)
 							)
 								sttPauseRef.current?.();
 						} catch {
@@ -5948,9 +6301,9 @@ export function ChatArea({
 						useCascadeAvatarStore.getState().renderer?.setSpeakingVisual(false);
 						// Phase2: TTS 턴 종료 — 꼬리 쿨다운은 새 후보로 판단한다.
 						resetSttBargeInCandidate();
-						// Cooldown: suppress STT for 1.5s after TTS ends
+						// Cooldown: suppress STT for 1.0s after TTS ends
 						// to prevent mic echo from final TTS audio
-						ttsCooldownUntilRef.current = Date.now() + 800;
+						ttsCooldownUntilRef.current = Date.now() + 1000;
 						// Brief "waiting" state during cooldown, then back to listening
 						setSttState("initializing");
 						if (sttCooldownTimerRef.current)
@@ -5958,14 +6311,19 @@ export function ChatArea({
 						sttCooldownTimerRef.current = setTimeout(() => {
 							sttCooldownTimerRef.current = null;
 							// 쿨다운 종료 후 마이크 재개 (세션이 살아있고 새 발화가 시작되지 않았을 때만).
-							if (!pipelineActiveRef.current || ttsPlayingRef.current) return;
+							if (
+								!pipelineActiveRef.current ||
+								ttsPlayingRef.current ||
+								audioQueueRef.current?.isActive
+							)
+								return;
 							setSttState("listening");
 							try {
 								sttResumeRef.current?.();
 							} catch {
 								/* 재개 실패 = 다음 발화 토글로 복구 가능 */
 							}
-						}, 800);
+						}, 1000);
 					},
 				});
 				audioQueueRef.current = queue;
@@ -5984,10 +6342,16 @@ export function ChatArea({
 				);
 				pipelineVoiceConfigRef.current = {
 					voice:
-						resolveTtsVoiceId({
-							...config,
-							ttsProvider: effectiveSessionTtsProvider,
-						}) ?? config.voice,
+						effectiveSessionTtsProvider === "naia-local-bridge"
+							? getLocalRefAudioB64()
+								? "naia-current"
+								: config.voiceRefUrl
+									? naiaLocalVoiceId(config.voiceRefUrl)
+									: (config.ttsVoice || "default")
+							: (resolveTtsVoiceId({
+									...config,
+									ttsProvider: effectiveSessionTtsProvider,
+								}) ?? config.voice),
 					ttsProvider: effectiveSessionTtsProvider,
 					ttsApiKey: undefined,
 					// nextain (gateway credit) + vllm (local) creds — #363.
@@ -6062,6 +6426,7 @@ export function ChatArea({
 							ttsActive,
 							selfEcho,
 							transcript: cleanResult.transcript,
+							bargeInEnabled: resolveVoiceBargeInEnabled(loadConfig()),
 							partialStableMs,
 							partialRepeatCount,
 							stopPhrase: isStopPhraseText(cleanResult.transcript),
@@ -7109,7 +7474,7 @@ export function ChatArea({
 		[messages],
 	);
 	const canShowStarters =
-		isWebMode() && !isKioskDemo() && activeTab === "chat" &&
+		usesWebAgentCore() && !isKioskDemo() && activeTab === "chat" &&
 		!webWorkspacePending && !isStreaming && visibleMessages.length <= 1;
 	const savedCard = canShowStarters
 		? activeCharacterCard(installedAppConfig)
@@ -7146,7 +7511,7 @@ export function ChatArea({
 							data-tooltip={t("progress.tabChat")}
 						>
 							<span className="chat-tab-icon" aria-hidden="true">
-								{TAB_ICONS.chat}
+								<ShellIcon name={TAB_ICONS.chat} />
 							</span>
 						</button>
 						{/* Item 4: Show persistent OPFS conversation history in web mode. */}
@@ -7161,11 +7526,11 @@ export function ChatArea({
 							data-tooltip={t("history.tabHistory")}
 						>
 							<span className="chat-tab-icon" aria-hidden="true">
-								{TAB_ICONS.history}
+								<ShellIcon name={TAB_ICONS.history} />
 							</span>
 						</button>
 					</div>
-					{headerControls}
+					{(!usesWebAgentCore() || isKioskDemo()) && headerControls}
 					<div className="chat-header-right">
 						{totalSessionCost > 0 &&
 							!isKioskDemo() &&
@@ -7174,7 +7539,7 @@ export function ChatArea({
 								<button
 									type="button"
 									className={
-										isWebMode() && totalSessionCostNaia === totalSessionCost
+										usesWebAgentCore() && totalSessionCostNaia === totalSessionCost
 											? "cost-badge session-cost cost-badge-clickable credit-amount"
 											: "cost-badge session-cost cost-badge-clickable"
 									}
@@ -7195,7 +7560,7 @@ export function ChatArea({
 							title={t("chat.newConversation")}
 							disabled={isStreaming}
 						>
-							+
+							<ActionArt name="new-chat" size={32}><ShellIcon name="plus" size={18} /></ActionArt>
 						</button>
 					</div>
 				</div>
@@ -7368,7 +7733,7 @@ export function ChatArea({
 						data-testid="compaction-notice"
 					>
 						<span>
-							🗜 {t("chat.summarized")}
+							<ShellIcon name="compress" size={14} /> {t("chat.summarized")}
 							{compactionNotice > 0 ? ` (${compactionNotice})` : ""}
 						</span>
 						<button
@@ -7377,7 +7742,7 @@ export function ChatArea({
 							data-usage-event="chat-area.set-compaction-notice-6.click"
 							onClick={() => setCompactionNotice(null)}
 						>
-							×
+							<ShellIcon name="close" size={14} />
 						</button>
 					</div>
 				)}
@@ -7577,32 +7942,28 @@ export function ChatArea({
 				)}
 
 				{(() => {
-					const showOption1SignupCta =
+					const isCloudGuest =
 						isWebMode() &&
 						!isKioskDemo() &&
 						activeTab === "chat" &&
 						!webAuthenticated &&
 						webProvider === "nextain";
 					const suppressCompactWorkspaceSetup =
-						showOption1SignupCta && webAdkStatus.phase === "needs-setup";
+						isCloudGuest && (webAdkStatus.phase === "needs-setup" ||
+							(typeof window !== "undefined" && window.isSecureContext === false));
 					return (
 						<>
 							{activeTab === "chat" &&
-								(webWorkspacePending ? (
-									!suppressCompactWorkspaceSetup && (
-										<WebWorkspaceSetup compact status={webAdkStatus} />
-									)
-								) : (
-									<NvaGestureActions
-										onManualAction={recordManualNvaGestureAction}
-									/>
-								))}
+								webWorkspacePending &&
+								!suppressCompactWorkspaceSetup && (
+									<WebWorkspaceSetup compact status={webAdkStatus} />
+								)}
 
 							{(usesWebAgentCore() || isKioskDemo()) &&
 								activeTab === "chat" &&
 								(kioskLocalAnswer ||
 									webProvider === "webllm" ||
-									webCloudRecovery) && (
+									(webCloudRecovery && !isCloudGuest)) && (
 									<WebModelStatusBar
 										scrollDuringSetup={webWorkspacePending}
 										offerCloudRecovery={isWebMode() && !isKioskDemo()}
@@ -7614,39 +7975,16 @@ export function ChatArea({
 									/>
 								)}
 
-							{showOption1SignupCta && (
-								<div
-									className="web-option1-signup-cta"
-									data-testid="web-option1-signup-cta"
-									data-clarity-unmask="true"
-									role="status"
-								>
-									<div className="web-option1-signup-cta__copy">
-										<strong>{t("loginPrompt.title")}</strong>
-										<span>{t("webCredit.signupHint")}</span>
-									</div>
-									<button
-										type="button"
-										className="web-option1-signup-cta__btn"
-										data-testid="web-option1-signup-btn"
-										data-track-id="web_app.onboarding.signup_cta"
-										onClick={() => openWebLoginPrompt("cloud-llm")}
-									>
-										{t("webLogin.signInAndStart")}
-									</button>
-								</div>
-							)}
-
 							{(characterTransitionPending || greetingPreparing) && (
 								<output role="status">{t("chat.cardPreparing")}</output>
 							)}
-							{isWebMode() &&
+							{usesWebAgentCore() &&
 								!isKioskDemo() &&
 								activeTab === "chat" &&
 								(() => {
 									const activeWebProvider = installedAppProvider || "webllm";
 									if (activeWebProvider === "nextain") {
-										if (showOption1SignupCta && webCreditBalance === null) {
+										if (isCloudGuest && webCreditBalance === null) {
 											return null;
 										}
 										const hasCloudTurn = messages.some(
@@ -7743,6 +8081,37 @@ export function ChatArea({
 						</div>
 					</div>
 				)}
+				{/* Multimodal attachment preview dock (only when attachments or error exist) */}
+				{activeTab === "chat" &&
+					!isKioskDemo() &&
+					(pendingAttachments.length > 0 || attachmentError !== null) && (
+						<div className="chat-multimodal-dock">
+							<MultimodalAttachmentBar
+								attachments={pendingAttachments}
+								hideAttachButton
+								errorMessage={attachmentError}
+								onDismissError={() => setAttachmentError(null)}
+								transportMode={
+									getMobileBridgeTransportPolicy().requireRemoteRelay
+										? "relay"
+										: "http"
+								}
+								disabled={voiceMode === "connecting" || webChatBlocked}
+								onAddAttachments={(added) =>
+									setPendingAttachments((prev) => [...prev, ...added])
+								}
+								onRemoveAttachment={(id) =>
+									setPendingAttachments((prev) => {
+										const removed = prev.find((item) => item.id === id);
+										if (removed?.previewUrl) {
+											safeRevokeObjectUrl(removed.previewUrl);
+										}
+										return prev.filter((item) => item.id !== id);
+									})
+								}
+							/>
+						</div>
+					)}
 				{/* Input (chat tab only) */}
 				<div
 					className={`chat-input-bar${chatDropActive ? " chat-input-bar--drop-active" : ""}`}
@@ -7752,7 +8121,8 @@ export function ChatArea({
 						const types = Array.from(e.dataTransfer?.types ?? []);
 						if (
 							types.includes("application/x-naia-path") ||
-							types.includes("text/plain")
+							types.includes("text/plain") ||
+							(!isKioskDemo() && types.includes("Files"))
 						) {
 							e.preventDefault();
 							if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
@@ -7769,11 +8139,54 @@ export function ChatArea({
 							naiaPath?.trim() ||
 							(plain?.trim().startsWith("@") ? plain.trim() : "");
 						setChatDropActive(false);
-						if (!dropped) return;
-						e.preventDefault();
-						insertChatPath(dropped);
+						if (dropped) {
+							e.preventDefault();
+							insertChatPath(dropped);
+							return;
+						}
+						if (
+							!isKioskDemo() &&
+							e.dataTransfer?.files &&
+							e.dataTransfer.files.length > 0
+						) {
+							e.preventDefault();
+							void addComposerFiles(e.dataTransfer.files);
+						}
 					}}
 				>
+					{!isKioskDemo() && (
+						<>
+							<input
+								ref={chatAttachInputRef}
+								type="file"
+								multiple
+								accept={MULTIMODAL_ACCEPT_ATTR}
+								disabled={voiceMode === "connecting" || webChatBlocked}
+								aria-label={t("multimodalAttachment.attachButton")}
+								data-testid="chat-attach-input"
+								style={{ display: "none" }}
+								onChange={(e) => {
+									const selected = Array.from(e.target.files ?? []);
+									e.target.value = "";
+									if (selected.length > 0) {
+										void addComposerFiles(selected);
+									}
+								}}
+							/>
+							<button
+								type="button"
+								className="chat-attach-btn"
+								data-testid="chat-attach-btn"
+								data-track-id="web.chat.attach-file"
+								disabled={voiceMode === "connecting" || webChatBlocked}
+								aria-label={t("multimodalAttachment.attachButton")}
+								title={t("multimodalAttachment.attachButton")}
+								onClick={() => chatAttachInputRef.current?.click()}
+							>
+								<ShellIcon name="plus" size={18} />
+							</button>
+						</>
+					)}
 					<button
 						type="button"
 						className={`chat-voice-btn${voiceMode === "connecting" ? " connecting" : voiceMode === "active" ? " active" : ""}${sttPartial ? " hearing" : ""}${ttsPlaying ? " speaking" : ""}${sttState === "initializing" && !ttsPlaying ? " preparing" : ""}`}
@@ -7801,10 +8214,16 @@ export function ChatArea({
 											: t("chat.voiceEnd")
 						}
 					>
-						<span className="voice-bar" />
-						<span className="voice-bar" />
-						<span className="voice-bar" />
-						<span className="voice-bar" />
+						{voiceMode === "off" && !sttPartial && !ttsPlaying && sttState !== "initializing" && usesWebAgentCore() ? (
+							<ActionArt name="voice-mic"><ShellIcon name="mic" size={20} /></ActionArt>
+						) : (
+							<>
+								<span className="voice-bar" />
+								<span className="voice-bar" />
+								<span className="voice-bar" />
+								<span className="voice-bar" />
+							</>
+						)}
 					</button>
 					{pipelineActiveRef.current && sttPartial && (
 						<div className="stt-partial">{sttPartial}</div>
@@ -7824,6 +8243,7 @@ export function ChatArea({
 						value={input}
 						onChange={handleInputChange}
 						onKeyDown={handleKeyDown}
+						onPaste={handleComposerPaste}
 						placeholder={
 							webLocalModelError
 								? t("webModel.inputPaused")
@@ -7851,6 +8271,11 @@ export function ChatArea({
 							{messageQueue.length} {t("chat.queued")}
 						</span>
 					)}
+					{!webWorkspacePending && (
+						<NvaGestureActions
+							onManualAction={recordManualNvaGestureAction}
+						/>
+					)}
 					{(isStreaming || outputStage !== null || ttsPlaying) &&
 					!(
 						(usesWebAgentCore() ||
@@ -7865,10 +8290,11 @@ export function ChatArea({
 							onPointerDown={(e) => e.preventDefault()}
 							onMouseDown={(e) => e.preventDefault()}
 							onClick={handleCancelStreaming}
+							aria-label={t("shellUi.stop")}
 							className="chat-send-btn chat-cancel-btn"
 							title="ESC"
 						>
-							■
+							<ShellIcon name="stop" size={16} />
 						</button>
 					)}
 				{/* Mid-turn follow-ups queue via handleSend (messageQueue) instead of
@@ -7882,12 +8308,15 @@ export function ChatArea({
 					onMouseDown={(e) => e.preventDefault()}
 					onClick={() => handleSend()}
 					disabled={
-						!input.trim() || webSendBlocked || characterTransitionPending
+						(!input.trim() && pendingAttachments.length === 0) ||
+						webSendBlocked ||
+						characterTransitionPending
 					}
 					aria-describedby={webSendBlocked ? "web-model-status" : undefined}
+					aria-label={t("chat.sendMessage")}
 					className="chat-send-btn"
 				>
-					↑
+					<ActionArt name="send" size={32}><ShellIcon name="send" size={18} /></ActionArt>
 				</button>
 				</div>
 			</div>

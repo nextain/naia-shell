@@ -1,3 +1,4 @@
+import { ShellIcon } from "../../components/ShellIcon";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -292,7 +293,7 @@ export function FileTree({
 				data-usage-event="file-tree.on-file-select-2.click"
 				onClick={() => onFileSelect(openFilePath)}
 			>
-				<span className="workspace-tree__external-icon">📄</span>
+				<span className="workspace-tree__external-icon"><ShellIcon name="document" size={18} /></span>
 				<span className="workspace-tree__external-name">
 					{externalFileName}
 				</span>

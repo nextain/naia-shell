@@ -8,6 +8,7 @@ import {
 } from "../lib/web-runtime/web-adk-status";
 import { isWebMode } from "../lib/web-runtime/web-assets";
 import { getWebFs } from "../lib/web-runtime/web-fs";
+import { scaledFontRem } from "../lib/ui-font-scale";
 
 const DESKTOP_ADK_STATUS: WebAdkStatus = { phase: "ready" };
 
@@ -87,14 +88,14 @@ export function WebWorkspaceSetup(props: WebWorkspaceSetupProps) {
 							style={{ listStyle: "none", padding: 0, margin: 0, display: "flex", flexDirection: "column", gap: "0.5rem" }}
 						>
 							<li>
-								<button
+								<button data-track-id="web.web-workspace-setup.web-workspace-start-default"
 									type="button"
 									className="web-workspace-btn"
 									data-testid="web-workspace-start-default"
 									onClick={handleStartDefault}
 									style={{
 										padding: "0.5rem 1.25rem",
-										fontSize: "0.9rem",
+										fontSize: scaledFontRem(0.9),
 										fontWeight: 500,
 										borderRadius: "6px",
 										cursor: "pointer",
@@ -118,7 +119,7 @@ export function WebWorkspaceSetup(props: WebWorkspaceSetupProps) {
 						gap: "0.75rem",
 					}}
 				>
-					<p className="web-workspace-installing" role="status" aria-live="polite" style={{ fontSize: "0.95rem", margin: 0 }}>
+					<p className="web-workspace-installing" role="status" aria-live="polite" style={{ fontSize: scaledFontRem(0.95), margin: 0 }}>
 						{t("webWorkspace.installing", {
 							done: status.done ?? 0,
 							total: status.total ?? 0,
@@ -140,9 +141,11 @@ export function WebWorkspaceSetup(props: WebWorkspaceSetupProps) {
 					<p
 						className="web-workspace-error-reason"
 						role="alert"
-						style={{ fontSize: "0.9rem", color: "var(--color-error, #e53e3e)", margin: 0, overflowWrap: "anywhere", maxHeight: props.compact ? "3em" : undefined, overflowY: props.compact ? "auto" : undefined }}
+						style={{ fontSize: scaledFontRem(0.9), color: "var(--color-error, #e53e3e)", margin: 0, overflowWrap: "anywhere", maxHeight: props.compact ? "3em" : undefined, overflowY: props.compact ? "auto" : undefined }}
 					>
-						{status.reason}
+						{status.reason === "workspace_config_unavailable"
+							? t(window.isSecureContext ? "webWorkspace.configReadFailed" : "webWorkspace.secureStorageNeeded")
+							: status.reason}
 					</p>
 					<div className="web-workspace-actions">
 						<ul
@@ -150,14 +153,14 @@ export function WebWorkspaceSetup(props: WebWorkspaceSetupProps) {
 							style={{ listStyle: "none", padding: 0, margin: 0 }}
 						>
 							<li>
-								<button
+								<button data-track-id="web.web-workspace-setup.web-workspace-retry"
 									type="button"
 									className="web-workspace-btn"
 									data-testid="web-workspace-retry"
 									onClick={handleRetry}
 									style={{
 										padding: "0.5rem 1.25rem",
-										fontSize: "0.9rem",
+										fontSize: scaledFontRem(0.9),
 										fontWeight: 500,
 										borderRadius: "6px",
 										cursor: "pointer",

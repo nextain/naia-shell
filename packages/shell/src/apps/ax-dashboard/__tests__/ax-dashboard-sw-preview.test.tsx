@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
+import { setLocale } from "../../../lib/i18n";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -13,6 +14,8 @@ import { createMemoryWebFs, setWebFsForTests } from "../../../lib/web-runtime/we
 import AxDashboardApp from "../AxDashboardApp";
 import { AxVibePreviewPanel } from "../AxVibePreviewPanel";
 import { AX_DOCS_DIR, writeAxDoc } from "../ax-store";
+
+beforeEach(() => setLocale("ko"));
 
 type PreviewHandoffStatus = { ok: boolean; reason?: string };
 

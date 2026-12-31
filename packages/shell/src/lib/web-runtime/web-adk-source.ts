@@ -1,5 +1,5 @@
 export const WEB_ADK_REPO = "nextain/naia-adk";
-export const WEB_ADK_COMMIT = "c65260eb996eb6ff603690d9a0336d1af5e28336";
+export const WEB_ADK_COMMIT = "bbdf430a2e1ca660b46b7ebb5bde35cc030e5084";
 export const WEB_ADK_DIRS = [
 	"projects/naia-template-project",
 	"work",

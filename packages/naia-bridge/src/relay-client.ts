@@ -1,17 +1,25 @@
 import crypto from "node:crypto";
+import path from "node:path";
 import { type ExecutionManager, validateSessionId } from "./adapters.js";
 import { type BridgeApprovalCoordinator, computeApprovalDigest } from "./approval.js";
 import type { TurnMemoryHooks } from "./hooks.js";
 import type { PairingStore } from "./pairing.js";
+import { MasterLeaseClientTracker, MasterLeaseExpiredError, MASTER_LEASE_RENEW_INTERVAL_MS } from "./master-lease.js";
+import { collectDirectUpgradeCandidates } from "./direct-upgrade-probe.js";
 import {
 	type BridgeIdentity,
+	type DirectCandidate,
 	generateBridgeIdentity,
 	hashPairingCode,
 	isSafeRpcPath,
+	MAX_P2P_SIGNALING_BYTES,
 	MAX_RELAY_FRAME_BYTES,
 	MAX_RPC_CHUNK_BYTES,
 	MAX_RPC_PAYLOAD_BYTES,
+	type P2pCandidatesFrame,
+	type P2pSignalingFrame,
 	type PairingCodeHashAlg,
+	parseP2pSignalingFrame,
 	parseRelayFrame,
 	type RelayFrame,
 	RELAY_PROTOCOL_VERSION,
@@ -21,8 +29,23 @@ import {
 	signBridgeChallenge,
 	splitIntoRpcChunks,
 	validateBridgeId,
+	validateP2pSessionId,
+	validateStunUrl,
 } from "./relay-protocol.js";
 import { rejectDisallowedRequestFields, validateWorkspaceCwd } from "./security.js";
+
+export function validateRelayLocalRpcPath(rawPath: string, localBaseUrl: string): boolean {
+	try {
+		const pathname = rawPath.split(/[?#]/, 1)[0];
+		if (/%25/i.test(pathname)) return false;
+		const decoded = decodeURIComponent(pathname);
+		const target = new URL(rawPath, localBaseUrl);
+		if (target.origin !== new URL(localBaseUrl).origin) return false;
+		const blocked = (p: string) => /^\/(?:v1\/(?:control|internal)|ui)(?:\/|$)/i.test(p);
+		const normalize = (p: string) => path.posix.normalize(p.replace(/\/+/g, "/"));
+		return !blocked(decoded) && !blocked(normalize(decoded)) && !blocked(normalize(decodeURIComponent(target.pathname)));
+	} catch { return false; }
+}
 
 export async function executeLocalHttpRpc(
 	req: RelayRpcInvocation,
@@ -39,6 +62,9 @@ export async function executeLocalHttpRpc(
 		};
 	}
 
+	const relayPathAllowed = validateRelayLocalRpcPath(req.path, localBaseUrl);
+	// Preserve malformed-path errors while treating protocol-relative protected routes as forbidden.
+	if (!relayPathAllowed && (isSafeRpcPath(req.path) || /^\/{2,}(?:ui|v1\/{1,}(?:control|internal))(?:[/?#]|$)/i.test(req.path))) return { status: 403, body: { error: "control_api_relay_forbidden" } };
 	if (!isSafeRpcPath(req.path)) {
 		return {
 			status: 400,
@@ -77,7 +103,7 @@ export async function executeLocalHttpRpc(
 	const headers: Record<string, string> = {};
 	for (const [k, v] of Object.entries(req.headers)) {
 		const lower = k.toLowerCase();
-		if (lower === "host" || lower === "origin" || lower === "connection") continue;
+		if (["host", "origin", "connection", "authorization", "cookie", "x-naia-control-token", "x-naia-csrf-token", "x-naia-turn-token", "sec-fetch-site"].includes(lower)) continue;
 		headers[k] = v;
 	}
 	if (req.token) {
@@ -108,7 +134,7 @@ export async function executeLocalHttpRpc(
 		const reader = res.body.getReader();
 		const decoder = new TextDecoder();
 		let sseBuf = "";
-		let currentEvent: RpcStreamEventType = "delta";
+		let currentEvent: RpcStreamEventType | null = "delta";
 		let emittedTerminal = false;
 		try {
 			while (true) {
@@ -125,12 +151,17 @@ export async function executeLocalHttpRpc(
 							ev === "stderr" ||
 							ev === "delta" ||
 							ev === "tool" ||
+							ev === "tool_call" ||
+							ev === "tool_cancel" ||
+							ev === "approval_request" ||
 							ev === "done" ||
 							ev === "error"
 						) {
 							currentEvent = ev;
+						} else {
+							currentEvent = null;
 						}
-					} else if (line.startsWith("data:")) {
+					} else if (line.startsWith("data:") && currentEvent !== null) {
 						const rawData = line.slice(5).trim();
 						let parsedData: unknown = rawData;
 						try {
@@ -191,6 +222,7 @@ export type RelayClientState =
 	| "connecting"
 	| "connected"
 	| "reconnecting"
+	| "draining"
 	| "closed";
 
 export type EndpointValidatorFn = (
@@ -222,6 +254,20 @@ export type RelayRpcHandler = (
 ) => Promise<RelayRpcResult>;
 
 export interface RelayBridgeClientOptions {
+	accountId?: string;
+	accountToken?: string;
+	lastEpoch?: number;
+	role?: "master" | "standby" | "auto";
+	deviceName?: string;
+	platform?: string;
+	localUrls?: string[];
+	autoStandbyOnConflict?: boolean;
+	takeover?: boolean;
+	takeoverProof?: string;
+	heartbeatIntervalMs?: number;
+	onFenced?: (reason: string) => void;
+	nowMonoMs?: () => number;
+	nowWallMs?: () => number;
 	relayUrl: string;
 	bridgeId?: string;
 	identity?: BridgeIdentity;
@@ -234,6 +280,9 @@ export interface RelayBridgeClientOptions {
 	pairingCode?: string;
 	pairingCodeHash?: string;
 	localBaseUrl?: string;
+	localPort?: number;
+	directCandidatesProvider?: () => DirectCandidate[];
+	onP2pSignal?: (frame: P2pSignalingFrame) => void | Promise<void>;
 	rpcHandler?: RelayRpcHandler;
 	maxRpcPayloadBytes?: number;
 	validateEndpoint?: EndpointValidatorFn;
@@ -244,12 +293,27 @@ export interface RelayBridgeClientOptions {
 }
 
 export interface RelayBridgeClientHandle {
+ assertActiveMasterLease: () => void;
+	getMasterLeaseStatus: () => ReturnType<MasterLeaseClientTracker["getStatusSnapshot"]> | null;
 	readonly bridgeId: string;
 	readonly identity: BridgeIdentity;
 	readonly ready: Promise<{ bridgeId: string; sessionId: string }>;
 	isConnected: () => boolean;
 	updatePairingCode: (pairingCode: string) => void;
-	close: () => Promise<void>;
+	sendP2pSignal: (frame: P2pSignalingFrame) => boolean;
+	publishDirectCandidates: (sessionId: string, stunUrls?: string[]) => boolean;
+	getState: () => RelayClientState;
+	setLocalBaseUrl: (url: string) => void;
+	bindAccount: (binding: { accountToken: string; deviceName?: string; platform?: string }) => void;
+	unbindAccount: () => void;
+	isAccountBound: () => boolean;
+	getVerifiedAccountId: () => string | null;
+	reconnectNow: () => void;
+	stopAccepting: () => void;
+	beginDrain: () => void;
+	inFlightCount: () => number;
+	abortInFlight: () => void;
+	close: (options?: { abortActive?: boolean }) => Promise<void>;
 }
 
 const DEFAULT_RECONNECT_DELAY_MS = 1_000;
@@ -341,6 +405,7 @@ function encodeInlineRpcBody(frame: RpcRequestFrame): Buffer | undefined {
 export function createRelayBridgeClient(
 	options: RelayBridgeClientOptions,
 ): RelayBridgeClientHandle {
+	let localBaseUrl = options.localBaseUrl;
 	const urlCheck = validateRelayUrl(options.relayUrl);
 	if (!urlCheck.ok) {
 		throw new Error(urlCheck.reason);
@@ -373,10 +438,46 @@ export function createRelayBridgeClient(
 
 	let ws: WebSocket | null = null;
 	let closed = false;
+	let draining = false;
+	let forceAborted = false;
+	let pendingBeforeTurnCount = 0;
+	let state: RelayClientState = "connecting";
 	let connected = false;
 	let reconnectAttempt = 0;
 	let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 	let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+	let leaseTimer: ReturnType<typeof setInterval> | null = null;
+	let lastKnownEpoch = options.lastEpoch ?? 0;
+	let fencedFromMaster = false;
+	let currentAccountToken: string | undefined = options.accountToken;
+	let currentDeviceName: string | undefined = options.deviceName;
+	let currentPlatform: string | undefined = options.platform;
+	let currentRequestedRole: "master" | "standby" | "auto" | undefined =
+		options.role ?? (options.accountToken ? "auto" : undefined);
+	let verifiedAccountId: string | null = options.accountId ?? null;
+	let currentRole: "master" | "standby" = options.role === "standby" ? "standby" : "master";
+	let leaseSequence = 0;
+	let registrationTime: { mono: number; wall: number; seq: number } | undefined;
+	let trackerClockOverride: { mono: number; wall: number } | undefined;
+	const mono = options.nowMonoMs ?? (() => performance.now());
+	const wall = options.nowWallMs ?? Date.now;
+	function createTracker(accountId: string, role: "master" | "standby"): MasterLeaseClientTracker {
+		return new MasterLeaseClientTracker({
+			role,
+			accountId,
+			onFenced: (reason) => {
+				stopLeaseTimer();
+				for (const ctrl of activeRpcAborts.values()) ctrl.abort();
+				options.executionManager.abortAll();
+				options.onFenced?.(reason);
+			},
+			nowMonoMs: () => trackerClockOverride?.mono ?? mono(),
+			nowWallMs: () => trackerClockOverride?.wall ?? wall(),
+		});
+	}
+	let tracker: MasterLeaseClientTracker | null =
+		options.accountId === undefined ? null : createTracker(options.accountId, currentRole);
+	function stopLeaseTimer(): void { if (leaseTimer !== null) clearInterval(leaseTimer); leaseTimer = null; }
 
 	const pendingChunkedRpc = new Map<string, RpcRequestFrame>();
 	const rpcReassembler = new RpcChunkReassembler({
@@ -404,13 +505,108 @@ export function createRelayBridgeClient(
 		},
 	);
 
-	function emitState(state: RelayClientState): void {
-		options.onStateChange?.(state);
+	function emitState(next: RelayClientState): void {
+		state = next;
+		options.onStateChange?.(next);
 	}
 
 	function sendFrame(frame: RelayFrame): void {
 		if (!ws || ws.readyState !== WebSocket.OPEN) return;
 		ws.send(JSON.stringify(frame));
+	}
+
+	function resolveDirectCandidates(): DirectCandidate[] {
+		if (options.directCandidatesProvider) {
+			return options.directCandidatesProvider();
+		}
+		if (options.localPort !== undefined) {
+			return collectDirectUpgradeCandidates({ port: options.localPort });
+		}
+		if (localBaseUrl) {
+			try {
+				const parsed = new URL(localBaseUrl);
+				const scheme = parsed.protocol === "https:" ? "https" : "http";
+				const port = parsed.port
+					? Number(parsed.port)
+					: scheme === "https"
+						? 443
+						: 80;
+				if (Number.isInteger(port) && port >= 1 && port <= 65535) {
+					return collectDirectUpgradeCandidates({ port, scheme });
+				}
+			} catch {
+				// ignore invalid localBaseUrl
+			}
+		}
+		return [];
+	}
+
+	function sendP2pSignal(frame: P2pSignalingFrame): boolean {
+		if (closed || !connected || !ws || ws.readyState !== WebSocket.OPEN) {
+			return false;
+		}
+		if (!frame || typeof frame !== "object" || Array.isArray(frame)) {
+			return false;
+		}
+		let serialized: string;
+		try {
+			serialized = JSON.stringify(frame);
+		} catch {
+			return false;
+		}
+		if (Buffer.byteLength(serialized, "utf8") > MAX_P2P_SIGNALING_BYTES) {
+			return false;
+		}
+		const parsed = parseP2pSignalingFrame(serialized, MAX_P2P_SIGNALING_BYTES);
+		if (!parsed.ok) {
+			return false;
+		}
+		const normalizedJson = JSON.stringify(parsed.frame);
+		if (Buffer.byteLength(normalizedJson, "utf8") > MAX_P2P_SIGNALING_BYTES) {
+			return false;
+		}
+		try {
+			ws.send(normalizedJson);
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	function publishDirectCandidates(
+		sessionId: string,
+		stunUrls?: string[],
+	): boolean {
+		if (closed || !connected || !ws || ws.readyState !== WebSocket.OPEN) {
+			return false;
+		}
+		if (!validateP2pSessionId(sessionId)) {
+			return false;
+		}
+		if (
+			stunUrls !== undefined &&
+			(!Array.isArray(stunUrls) || !stunUrls.every((u) => validateStunUrl(u)))
+		) {
+			return false;
+		}
+		let candidates: DirectCandidate[];
+		try {
+			candidates = resolveDirectCandidates();
+		} catch {
+			return false;
+		}
+		const masterEpoch = Math.max(0, tracker?.masterEpoch ?? lastKnownEpoch);
+		const frame: P2pCandidatesFrame = {
+			type: "p2p_candidates",
+			sessionId,
+			bridgeId,
+			publicKey: identity.publicKey,
+			alg: identity.alg,
+			masterEpoch,
+			candidates,
+			...(stunUrls !== undefined ? { stunUrls } : {}),
+		};
+		return sendP2pSignal(frame);
 	}
 
 	function stopHeartbeat(): void {
@@ -432,7 +628,8 @@ export function createRelayBridgeClient(
 	}
 
 	function scheduleReconnect(): void {
-		if (closed) return;
+		if (fencedFromMaster) { emitState("closed"); return; }
+		if (closed || draining) return;
 		emitState("reconnecting");
 		const delay = Math.min(
 			baseReconnectDelayMs * 2 ** reconnectAttempt,
@@ -441,7 +638,7 @@ export function createRelayBridgeClient(
 		reconnectAttempt += 1;
 		reconnectTimer = setTimeout(() => {
 			reconnectTimer = null;
-			if (!closed) {
+			if (!closed && !draining) {
 				connect();
 			}
 		}, delay);
@@ -527,13 +724,17 @@ export function createRelayBridgeClient(
 	}
 
 	async function executeLocalHttpRpcForClient(req: RelayRpcInvocation): Promise<RelayRpcResult> {
-		return executeLocalHttpRpc(req, options.localBaseUrl);
+		return executeLocalHttpRpc(req, localBaseUrl);
 	}
 
 	async function dispatchRpcRequest(
 		frame: RpcRequestFrame,
 		bodyBuf?: Buffer,
 	): Promise<void> {
+		if (tracker && !isPublicRpcPath(frame.path)) {
+			if (currentRole === "standby") { sendRpcResponsePayload(frame.requestId, 409, undefined, { error: "standby_bridge_read_only", message: "Standby bridge cannot execute mutating RPC" }, "json"); return; }
+			try { tracker.assertActiveMasterLease(); } catch { sendRpcResponsePayload(frame.requestId, 503, undefined, { error: "master_lease_expired", retryable: true, message: "Master lease expired or fenced" }, "json"); return; }
+		}
 		const controller = new AbortController();
 		activeRpcAborts.set(frame.requestId, controller);
 		try {
@@ -559,6 +760,7 @@ export function createRelayBridgeClient(
 			const result = options.rpcHandler
 				? await options.rpcHandler(invocation)
 				: await executeLocalHttpRpcForClient(invocation);
+			if (tracker && !isPublicRpcPath(frame.path)) tracker.assertActiveMasterLease();
 
 			if (!result.streamed) {
 				sendRpcResponsePayload(
@@ -570,6 +772,10 @@ export function createRelayBridgeClient(
 				);
 			}
 		} catch (err) {
+			if (tracker && !isPublicRpcPath(frame.path) && tracker.state !== "active_master") {
+				sendRpcResponsePayload(frame.requestId, 503, undefined, { error: "master_lease_expired", retryable: true, message: "Master lease expired or fenced" }, "json");
+				return;
+			}
 			const aborted = controller.signal.aborted;
 			sendRpcResponsePayload(
 				frame.requestId,
@@ -607,6 +813,10 @@ export function createRelayBridgeClient(
 					frame.nonce,
 					frame.ts,
 				);
+				if (tracker || currentAccountToken) {
+					registrationTime = { mono: mono(), wall: wall(), seq: leaseSequence++ };
+				}
+				const hasAccountBinding = Boolean(currentAccountToken || tracker);
 				sendFrame({
 					type: "bridge_register",
 					bridgeId,
@@ -618,17 +828,133 @@ export function createRelayBridgeClient(
 					pairingCodeHash,
 					...(pairingCodeHashAlg !== undefined ? { pairingCodeHashAlg } : {}),
 					protocolVersion: RELAY_PROTOCOL_VERSION,
+					...(hasAccountBinding
+						? {
+								...(currentAccountToken
+									? { accountToken: currentAccountToken }
+									: { accountId: options.accountId }),
+								role: currentRequestedRole ?? (currentAccountToken ? "auto" : "master"),
+								takeover: options.takeover,
+								takeoverProof: options.takeoverProof,
+								heartbeatSeq: registrationTime?.seq,
+								...(lastKnownEpoch > 0 ? { lastEpoch: lastKnownEpoch } : {}),
+								...(currentDeviceName !== undefined ? { deviceName: currentDeviceName } : {}),
+								...(currentPlatform !== undefined ? { platform: currentPlatform } : {}),
+								...(options.localUrls !== undefined ? { localUrls: options.localUrls } : {}),
+								...(options.autoStandbyOnConflict !== undefined
+									? { autoStandbyOnConflict: options.autoStandbyOnConflict }
+									: {}),
+							}
+						: {}),
 				});
 				break;
 			}
 
 			case "bridge_registered": {
+				if (frame.accountId !== undefined) {
+					verifiedAccountId = frame.accountId;
+					if (!tracker) {
+						const initialRole = frame.role === "standby" ? "standby" : "master";
+						currentRole = initialRole;
+						tracker = createTracker(frame.accountId, initialRole);
+					}
+				}
+				if (frame.masterEpoch !== undefined && !tracker) {
+					lastKnownEpoch = frame.masterEpoch;
+				}
+				if (tracker) {
+					const previousEpoch = lastKnownEpoch;
+					if (frame.masterEpoch !== undefined) lastKnownEpoch = frame.masterEpoch;
+					stopLeaseTimer();
+					if (frame.role === "standby") {
+						currentRole = "standby";
+						tracker.setRole("standby");
+						tracker.masterEpoch = frame.masterEpoch ?? 0;
+						tracker.state = "standby";
+					} else if (
+						frame.role === "master" &&
+						frame.masterEpoch !== undefined &&
+						frame.leaseTtlMs !== undefined &&
+						frame.serverRemainingMs !== undefined
+					) {
+						const matchesInitialReg =
+							!connected &&
+							Boolean(registrationTime && frame.heartbeatSeq === registrationTime.seq);
+						const isMidSessionPromotion =
+							connected &&
+							(currentRole === "standby" || frame.masterEpoch > previousEpoch);
+						if (matchesInitialReg || isMidSessionPromotion) {
+							const initialRegTime = matchesInitialReg ? registrationTime : undefined;
+							currentRole = "master";
+							fencedFromMaster = false;
+							tracker.setRole("master");
+							const ackSeq = matchesInitialReg
+								? initialRegTime!.seq
+								: leaseSequence++;
+							if (matchesInitialReg) {
+								trackerClockOverride = initialRegTime;
+							}
+							try {
+								tracker.beginHeartbeat(frame.masterEpoch, ackSeq);
+							} finally {
+								trackerClockOverride = undefined;
+							}
+							tracker.handleAck({
+								heartbeatSeq: ackSeq,
+								masterEpoch: frame.masterEpoch,
+								leaseTtlMs: frame.leaseTtlMs,
+								serverRemainingMs: frame.serverRemainingMs,
+							});
+							const activeAccountId = verifiedAccountId ?? options.accountId;
+							const interval = options.heartbeatIntervalMs ?? MASTER_LEASE_RENEW_INTERVAL_MS;
+							if (interval > 0 && tracker.state === "active_master" && activeAccountId) {
+								leaseTimer = setInterval(() => {
+									if (!tracker) {
+										stopLeaseTimer();
+										return;
+									}
+									try {
+										tracker.assertActiveMasterLease();
+									} catch {
+										stopLeaseTimer();
+										return;
+									}
+									const heartbeatSeq = tracker.beginHeartbeat(
+										tracker.masterEpoch,
+										leaseSequence++,
+									);
+									sendFrame({
+										type: "master_heartbeat",
+										accountId: activeAccountId,
+										bridgeId,
+										heartbeatSeq,
+										masterEpoch: tracker.masterEpoch,
+									});
+								}, interval);
+								leaseTimer.unref?.();
+							}
+						}
+					}
+					registrationTime = undefined;
+				}
 				connected = true;
 				reconnectAttempt = 0;
-				emitState("connected");
+				if (!draining) emitState("connected");
 				resolveReady({ bridgeId: frame.bridgeId, sessionId: frame.sessionId });
 				break;
 			}
+			case "heartbeat_ack": if (tracker?.state === "active_master") { try { tracker.assertActiveMasterLease(); tracker.handleAck(frame); } catch { stopLeaseTimer(); } } break;
+			case "master_fenced":
+				if (tracker && currentRole === "master") fencedFromMaster = true;
+				stopLeaseTimer();
+				lastKnownEpoch = Math.max(lastKnownEpoch, frame.currentEpoch);
+				tracker?.handleServerFenced(frame.currentEpoch, frame.reason);
+				for (const ctrl of activeRpcAborts.values()) ctrl.abort();
+				break;
+			case "master_changed":
+				if (tracker && currentRole === "standby" && frame.accountId === (verifiedAccountId ?? options.accountId) && frame.masterEpoch > tracker.masterEpoch) { tracker.masterEpoch = frame.masterEpoch; lastKnownEpoch = Math.max(lastKnownEpoch, frame.masterEpoch); }
+				break;
+			case "master_release_ack": break;
 
 			case "ping": {
 				sendFrame({ type: "pong", ts: frame.ts });
@@ -640,12 +966,42 @@ export function createRelayBridgeClient(
 			}
 
 			case "client_pair": {
+				if (frame.authMode === "account_verified") {
+					if (!verifiedAccountId || frame.verifiedAccountId !== verifiedAccountId) {
+						sendFrame({
+							type: "client_pair_result",
+							ok: false,
+							errorCode: "cross_account_forbidden",
+							status: 403,
+							...(frame.clientId !== undefined ? { clientId: frame.clientId } : {}),
+						});
+						break;
+					}
+					const issued = await options.pairingStore.issueAccountDeviceToken({
+						deviceName: frame.deviceName,
+						platform: frame.platform,
+						accountId: verifiedAccountId,
+					});
+					sendFrame({
+						type: "client_pair_result",
+						ok: true,
+						token: issued.token,
+						expiresAt: issued.expiresAt,
+						...(frame.clientId !== undefined ? { clientId: frame.clientId } : {}),
+					});
+					break;
+				}
+
 				const clientIpKey = frame.clientIp
 					? `relay-ip:${frame.clientIp}`
 					: `relay:${frame.clientId ?? "client"}`;
 				const result = await options.pairingStore.exchangeCode(
 					frame.code,
 					clientIpKey,
+					undefined,
+					frame.deviceName || frame.platform
+						? { deviceName: frame.deviceName, platform: frame.platform }
+						: undefined,
 				);
 				if (result.ok) {
 					sendFrame({
@@ -668,6 +1024,17 @@ export function createRelayBridgeClient(
 			}
 
 			case "rpc_request": {
+				if (tracker && !isPublicRpcPath(frame.path)) {
+					if (currentRole === "standby") { sendRpcResponsePayload(frame.requestId, 409, undefined, { error: "standby_bridge_read_only", message: "Standby bridge cannot execute mutating RPC" }, "json"); return; }
+					try { tracker.assertActiveMasterLease(); } catch (err) {
+						if (!(err instanceof MasterLeaseExpiredError)) throw err;
+						sendRpcResponsePayload(frame.requestId, 503, undefined, { error: "master_lease_expired", retryable: true, message: "Master lease expired or fenced" }, "json"); return;
+					}
+				}
+				if (draining) {
+					sendRpcResponsePayload(frame.requestId, 503, undefined, { error: "bridge_draining", retryable: true, message: "Bridge is shutting down" }, "json");
+					return;
+				}
 				if (!isPublicRpcPath(frame.path)) {
 					const auth = options.pairingStore.verifyToken(frame.token);
 					if (!auth.valid) {
@@ -703,6 +1070,12 @@ export function createRelayBridgeClient(
 			}
 
 			case "rpc_request_chunk": {
+				if (draining) {
+					pendingChunkedRpc.delete(frame.requestId);
+					rpcReassembler.abort(frame.requestId);
+					sendRpcResponsePayload(frame.requestId, 503, undefined, { error: "bridge_draining", retryable: true, message: "Bridge is shutting down" }, "json");
+					return;
+				}
 				const pending = pendingChunkedRpc.get(frame.requestId);
 				if (!pending) {
 					rpcReassembler.abort(frame.requestId);
@@ -754,266 +1127,290 @@ export function createRelayBridgeClient(
 			}
 
 			case "chat_stream_request": {
-				const auth = options.pairingStore.verifyToken(frame.bearerToken);
-				if (!auth.valid) {
-					sendFrame({
-						type: "chat_error",
-						requestId: frame.requestId,
-						code: "invalid_token",
-						message: "Invalid or expired bearer token",
-					});
+				if (tracker) {
+					if (currentRole === "standby") { sendFrame({ type: "chat_error", requestId: frame.requestId, code: "standby_bridge_read_only", message: "Standby bridge cannot execute chat turns" }); return; }
+					try { tracker.assertActiveMasterLease(); } catch (err) { if (!(err instanceof MasterLeaseExpiredError)) throw err; sendFrame({ type: "chat_error", requestId: frame.requestId, code: "master_lease_expired", message: "Master lease expired or fenced" }); return; }
+				}
+				if (draining) {
+					sendFrame({ type: "chat_error", requestId: frame.requestId, code: "bridge_draining", message: "Bridge is shutting down", retryable: true });
 					return;
 				}
-
-				const rawObj = (() => {
-					try {
-						const parsedRaw = JSON.parse(raw);
-						return parsedRaw && typeof parsedRaw === "object" && !Array.isArray(parsedRaw)
-							? (parsedRaw as Record<string, unknown>)
-							: null;
-					} catch {
-						return null;
-					}
-				})();
-				const frameRecord = frame as unknown as Record<string, unknown>;
-				const disallowed = rejectDisallowedRequestFields(rawObj ?? frameRecord);
-				if (disallowed) {
-					sendFrame({
-						type: "chat_error",
-						requestId: frame.requestId,
-						code: "disallowed_field",
-						message: disallowed,
-					});
-					return;
-				}
-
-				if (frame.endpoint && options.validateEndpoint) {
-					const endpointCheck = await options.validateEndpoint(frame.endpoint);
-					if (!endpointCheck.ok) {
+				pendingBeforeTurnCount++;
+				try {
+					const auth = options.pairingStore.verifyToken(frame.bearerToken);
+					if (!auth.valid) {
 						sendFrame({
 							type: "chat_error",
 							requestId: frame.requestId,
-							code: "ssrf_blocked",
-							message: endpointCheck.reason,
+							code: "invalid_token",
+							message: "Invalid or expired bearer token",
 						});
 						return;
 					}
-				}
 
-				const rawSessionId =
-					typeof frame.sessionId === "string" ? frame.sessionId.trim() : undefined;
-				const sessionId = rawSessionId && rawSessionId.length > 0 ? rawSessionId : undefined;
-				if (sessionId !== undefined && !validateSessionId(sessionId)) {
-					sendFrame({
-						type: "chat_error",
-						requestId: frame.requestId,
-						code: "invalid_session_id",
-						message: "Invalid sessionId format",
-					});
-					return;
-				}
-				const autoApprove = frame.autoApprove === true;
-				const memoryNamespace =
-					typeof frame.memoryNamespace === "string" ? frame.memoryNamespace : undefined;
-
-				const isCliAdapter = frame.adapter !== "local-openai" && frame.adapter !== "ssh";
-				const workspaceAllow = options.workspaceAllow ?? [];
-				if (isCliAdapter && workspaceAllow.length === 0) {
-					sendFrame({
-						type: "chat_error",
-						requestId: frame.requestId,
-						code: "workspace_not_configured",
-						message: "No workspace directories are configured (--workspace-allow is required)",
-					});
-					return;
-				}
-				if (
-					isCliAdapter &&
-					!(await options.executionManager.isCliAdapterAvailable(String(frame.adapter)))
-				) {
-					sendFrame({
-						type: "chat_error",
-						requestId: frame.requestId,
-						code: "adapter_unavailable",
-						message: `CLI adapter '${String(frame.adapter)}' is not installed on this device`,
-					});
-					return;
-				}
-				const rawCwd =
-					frame.cwd !== undefined
-						? frame.cwd
-						: isCliAdapter
-							? workspaceAllow[0]
-							: undefined;
-				let resolvedCwd: string | undefined;
-				if (rawCwd !== undefined) {
-					const validatedCwd = validateWorkspaceCwd(rawCwd, workspaceAllow);
-					if (!validatedCwd) {
-						sendFrame({
-							type: "chat_error",
-							requestId: frame.requestId,
-							code: "invalid_cwd",
-							message: "Workspace cwd is not in --workspace-allow",
-						});
-						return;
-					}
-					resolvedCwd = validatedCwd;
-				}
-
-				if (options.requireApproval === true && autoApprove) {
-					const tokenId = auth.tokenId ?? "relay";
-					const normalizedMessages = Array.isArray(frame.messages)
-						? frame.messages.map((m) => ({
-								role: typeof m?.role === "string" ? m.role : "",
-								content: typeof m?.content === "string" ? m.content : "",
-							}))
-						: [];
-					const digest = computeApprovalDigest({
-						tokenId,
-						method: "POST",
-						path: "/v1/chat/stream",
-						body: {
-							adapter: frame.adapter,
-							prompt: frame.prompt ?? "",
-							messages: normalizedMessages,
-							model: frame.model ?? "",
-							target: frame.target ?? "",
-							endpoint: frame.endpoint ?? "",
-							cwd: resolvedCwd ?? "",
-							autoApprove: true,
-						},
-					});
-					const approvalToken =
-						typeof frame.approvalToken === "string" ? frame.approvalToken.trim() : "";
-					const hasGrant = Boolean(
-						options.approvalCoordinator &&
-							approvalToken &&
-							options.approvalCoordinator.consumeApprovalToken(approvalToken, digest),
-					);
-					if (!hasGrant) {
-						sendFrame({
-							type: "chat_error",
-							requestId: frame.requestId,
-							code: "approval_required",
-							message:
-								"autoApprove requires an approved token when --require-approval is enabled",
-						});
-						return;
-					}
-				}
-
-				let prompt = frame.prompt;
-				let messages = frame.messages;
-				const originalUserText = (() => {
-					if (Array.isArray(messages)) {
-						for (let i = messages.length - 1; i >= 0; i--) {
-							if (messages[i]?.role === "user" && typeof messages[i]?.content === "string") {
-								return messages[i].content;
-							}
+					const rawObj = (() => {
+						try {
+							const parsedRaw = JSON.parse(raw);
+							return parsedRaw && typeof parsedRaw === "object" && !Array.isArray(parsedRaw)
+								? (parsedRaw as Record<string, unknown>)
+								: null;
+						} catch {
+							return null;
 						}
-					}
-					return prompt ?? "";
-				})();
-
-				if (options.turnHooks) {
-					try {
-						const before = await options.turnHooks.beforeTurn({
-							messages,
-							prompt,
-							namespace: memoryNamespace,
+					})();
+					const frameRecord = frame as unknown as Record<string, unknown>;
+					const disallowed = rejectDisallowedRequestFields(rawObj ?? frameRecord);
+					if (disallowed) {
+						sendFrame({
+							type: "chat_error",
+							requestId: frame.requestId,
+							code: "disallowed_field",
+							message: disallowed,
 						});
-						if (messages !== undefined) {
-							messages = before.messages;
-						} else if (before.prompt !== undefined) {
-							prompt = before.prompt;
-						}
-					} catch (err) {
-						console.error("[naia-bridge] relay turnHook failed:", err);
+						return;
 					}
-				}
 
-				let extractedSessionId = sessionId;
-				let assistantBuffer = "";
-
-				// Run turn concurrently so multiple requests can multiplex over the relay
-				void options.executionManager.runChatTurn(
-					{
-						requestId: frame.requestId,
-						adapter: frame.adapter,
-						model: frame.model,
-						target: frame.target,
-						endpoint: frame.endpoint,
-						messages,
-						prompt,
-						cwd: resolvedCwd,
-						sessionId,
-						autoApprove,
-					},
-					{
-						onStatus: (stage, summary, detail) => {
-							sendFrame({
-								type: "rpc_chunk",
-								requestId: frame.requestId,
-								event: "status",
-								data: {
-									requestId: frame.requestId,
-									stage,
-									summary,
-									...(detail !== undefined ? { detail } : {}),
-								},
-							});
-						},
-						onStderr: (text) => {
-							sendFrame({
-								type: "rpc_chunk",
-								requestId: frame.requestId,
-								event: "stderr",
-								data: {
-									requestId: frame.requestId,
-									text,
-								},
-							});
-						},
-						onSessionId: (sid) => {
-							extractedSessionId = sid;
-						},
-						onDelta: (text) => {
-							assistantBuffer += text;
-							sendFrame({
-								type: "chat_delta",
-								requestId: frame.requestId,
-								text,
-							});
-						},
-						onDone: () => {
-							sendFrame({
-								type: "chat_done",
-								requestId: frame.requestId,
-								...(extractedSessionId ? { sessionId: extractedSessionId } : {}),
-							});
-							if (options.turnHooks) {
-								void options.turnHooks
-									.afterTurn({
-										userText: originalUserText,
-										assistantText: assistantBuffer,
-										namespace: memoryNamespace,
-										sourcePath: resolvedCwd,
-									})
-									.catch((err) => {
-										console.error("[naia-bridge] relay turnHook failed:", err);
-									});
-							}
-						},
-						onError: (code, message) => {
+					if (frame.endpoint && options.validateEndpoint) {
+						const endpointCheck = await options.validateEndpoint(frame.endpoint);
+						if (!endpointCheck.ok) {
 							sendFrame({
 								type: "chat_error",
 								requestId: frame.requestId,
-								code,
-								message,
+								code: "ssrf_blocked",
+								message: endpointCheck.reason,
 							});
+							return;
+						}
+					}
+
+					const rawSessionId =
+						typeof frame.sessionId === "string" ? frame.sessionId.trim() : undefined;
+					const sessionId = rawSessionId && rawSessionId.length > 0 ? rawSessionId : undefined;
+					if (sessionId !== undefined && !validateSessionId(sessionId)) {
+						sendFrame({
+							type: "chat_error",
+							requestId: frame.requestId,
+							code: "invalid_session_id",
+							message: "Invalid sessionId format",
+						});
+						return;
+					}
+					const autoApprove = frame.autoApprove === true;
+					const memoryNamespace =
+						typeof frame.memoryNamespace === "string" ? frame.memoryNamespace : undefined;
+
+					const isCliAdapter = frame.adapter !== "local-openai" && frame.adapter !== "ssh";
+					const workspaceAllow = options.workspaceAllow ?? [];
+					if (isCliAdapter && workspaceAllow.length === 0) {
+						sendFrame({
+							type: "chat_error",
+							requestId: frame.requestId,
+							code: "workspace_not_configured",
+							message: "No workspace directories are configured (--workspace-allow is required)",
+						});
+						return;
+					}
+					if (
+						isCliAdapter &&
+						!(await options.executionManager.isCliAdapterAvailable(String(frame.adapter)))
+					) {
+						sendFrame({
+							type: "chat_error",
+							requestId: frame.requestId,
+							code: "adapter_unavailable",
+							message: `CLI adapter '${String(frame.adapter)}' is not installed on this device`,
+						});
+						return;
+					}
+					const rawCwd =
+						frame.cwd !== undefined
+							? frame.cwd
+							: isCliAdapter
+								? workspaceAllow[0]
+								: undefined;
+					let resolvedCwd: string | undefined;
+					if (rawCwd !== undefined) {
+						const validatedCwd = validateWorkspaceCwd(rawCwd, workspaceAllow);
+						if (!validatedCwd) {
+							sendFrame({
+								type: "chat_error",
+								requestId: frame.requestId,
+								code: "invalid_cwd",
+								message: "Workspace cwd is not in --workspace-allow",
+							});
+							return;
+						}
+						resolvedCwd = validatedCwd;
+					}
+
+					if (options.requireApproval === true && autoApprove) {
+						const tokenId = auth.tokenId ?? "relay";
+						const normalizedMessages = Array.isArray(frame.messages)
+							? frame.messages.map((m) => ({
+									role: typeof m?.role === "string" ? m.role : "",
+									content: typeof m?.content === "string" ? m.content : "",
+								}))
+							: [];
+						const digest = computeApprovalDigest({
+							tokenId,
+							method: "POST",
+							path: "/v1/chat/stream",
+							body: {
+								adapter: frame.adapter,
+								prompt: frame.prompt ?? "",
+								messages: normalizedMessages,
+								model: frame.model ?? "",
+								target: frame.target ?? "",
+								endpoint: frame.endpoint ?? "",
+								cwd: resolvedCwd ?? "",
+								autoApprove: true,
+							},
+						});
+						const approvalToken =
+							typeof frame.approvalToken === "string" ? frame.approvalToken.trim() : "";
+						const hasGrant = Boolean(
+							options.approvalCoordinator &&
+								approvalToken &&
+								options.approvalCoordinator.consumeApprovalToken(approvalToken, digest),
+						);
+						if (!hasGrant) {
+							sendFrame({
+								type: "chat_error",
+								requestId: frame.requestId,
+								code: "approval_required",
+								message:
+									"autoApprove requires an approved token when --require-approval is enabled",
+							});
+							return;
+						}
+					}
+
+					let prompt = frame.prompt;
+					let messages = frame.messages;
+					const originalUserText = (() => {
+						if (Array.isArray(messages)) {
+							for (let i = messages.length - 1; i >= 0; i--) {
+								if (messages[i]?.role === "user" && typeof messages[i]?.content === "string") {
+									return messages[i].content;
+								}
+							}
+						}
+						return prompt ?? "";
+					})();
+
+					if (options.turnHooks) {
+						try {
+							const before = await options.turnHooks.beforeTurn({
+								messages,
+								prompt,
+								namespace: memoryNamespace,
+							});
+							if (messages !== undefined) {
+								messages = before.messages;
+							} else if (before.prompt !== undefined) {
+								prompt = before.prompt;
+							}
+						} catch (err) {
+							console.error("[naia-bridge] relay turnHook failed:", err);
+						}
+					}
+
+					let extractedSessionId = sessionId;
+					let assistantBuffer = "";
+
+					if (forceAborted) {
+						sendFrame({ type: "chat_error", requestId: frame.requestId, code: "bridge_draining", message: "Bridge is shutting down", retryable: true });
+						return;
+					}
+					if (tracker) {
+						try { tracker.assertActiveMasterLease(); } catch (err) {
+							if (!(err instanceof MasterLeaseExpiredError)) throw err;
+							sendFrame({ type: "chat_error", requestId: frame.requestId, code: "master_lease_expired", message: "Master lease expired or fenced" });
+							return;
+						}
+					}
+					// Message handlers run concurrently; await the turn to track its lifetime.
+					await options.executionManager.runChatTurn(
+						{
+							requestId: frame.requestId,
+							adapter: frame.adapter,
+							model: frame.model,
+							target: frame.target,
+							endpoint: frame.endpoint,
+							messages,
+							prompt,
+							cwd: resolvedCwd,
+							sessionId,
+							autoApprove,
 						},
-					},
-				);
+						{
+							onStatus: (stage, summary, detail) => {
+								sendFrame({
+									type: "rpc_chunk",
+									requestId: frame.requestId,
+									event: "status",
+									data: {
+										requestId: frame.requestId,
+										stage,
+										summary,
+										...(detail !== undefined ? { detail } : {}),
+									},
+								});
+							},
+							onStderr: (text) => {
+								sendFrame({
+									type: "rpc_chunk",
+									requestId: frame.requestId,
+									event: "stderr",
+									data: {
+										requestId: frame.requestId,
+										text,
+									},
+								});
+							},
+							onSessionId: (sid) => {
+								extractedSessionId = sid;
+							},
+							onDelta: (text) => {
+								assistantBuffer += text;
+								sendFrame({
+									type: "chat_delta",
+									requestId: frame.requestId,
+									text,
+								});
+							},
+							onDone: () => {
+								sendFrame({
+									type: "chat_done",
+									requestId: frame.requestId,
+									...(extractedSessionId ? { sessionId: extractedSessionId } : {}),
+								});
+								if (options.turnHooks) {
+									void options.turnHooks
+										.afterTurn({
+											userText: originalUserText,
+											assistantText: assistantBuffer,
+											namespace: memoryNamespace,
+											sourcePath: resolvedCwd,
+										})
+										.catch((err) => {
+											console.error("[naia-bridge] relay turnHook failed:", err);
+										});
+								}
+							},
+							onError: (code, message) => {
+								sendFrame({
+									type: "chat_error",
+									requestId: frame.requestId,
+									code,
+									message,
+								});
+							},
+						},
+					);
+				} finally {
+					pendingBeforeTurnCount--;
+				}
 				break;
 			}
 
@@ -1033,19 +1430,38 @@ export function createRelayBridgeClient(
 				break;
 			}
 
+			case "p2p_candidates":
+			case "p2p_offer":
+			case "p2p_answer":
+			case "p2p_ice_candidate":
+			case "p2p_close": {
+				const sigParsed = parseP2pSignalingFrame(raw, MAX_P2P_SIGNALING_BYTES);
+				if (!sigParsed.ok) {
+					return;
+				}
+				if (options.onP2pSignal) {
+					try {
+						await options.onP2pSignal(sigParsed.frame);
+					} catch {
+						// Catch sync/async errors from signaling callback so WS loop never crashes
+					}
+				}
+				break;
+			}
+
 			default:
 				break;
 		}
 	}
 
 	function connect(): void {
-		if (closed) return;
+		if (closed || draining) return;
 		emitState("connecting");
 		const socket = wsFactory(wsUrl);
 		ws = socket;
 
 		socket.addEventListener("open", () => {
-			if (closed) {
+			if (closed || ws !== socket) {
 				socket.close();
 				return;
 			}
@@ -1054,13 +1470,18 @@ export function createRelayBridgeClient(
 		});
 
 		socket.addEventListener("message", (event) => {
+			if (ws !== socket) return;
 			const raw = typeof event.data === "string" ? event.data : String(event.data);
 			void handleIncomingMessage(raw);
 		});
 
 		socket.addEventListener("close", () => {
+			if (ws !== socket) return;
 			stopHeartbeat();
+			stopLeaseTimer();
+			if (tracker?.state === "active_master") tracker.handleServerFenced(tracker.masterEpoch, "relay_disconnected");
 			connected = false;
+			registrationTime = undefined;
 			pendingChunkedRpc.clear();
 			rpcReassembler.clear();
 			for (const ctrl of activeRpcAborts.values()) {
@@ -1070,7 +1491,7 @@ export function createRelayBridgeClient(
 			if (ws === socket) {
 				ws = null;
 			}
-			if (!closed) {
+			if (!closed && !draining) {
 				scheduleReconnect();
 			}
 		});
@@ -1082,11 +1503,75 @@ export function createRelayBridgeClient(
 
 	connect();
 
+	const stopAccepting = () => {
+		if (closed || draining) return;
+		draining = true;
+		if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+		reconnectTimer = null;
+		emitState("draining");
+	};
+	const reconnectNow = () => {
+		if (closed || draining) return;
+		if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+		reconnectTimer = null;
+		reconnectAttempt = 0;
+		const previous = ws;
+		if (previous) {
+			ws = null;
+			connected = false;
+			registrationTime = undefined;
+			stopHeartbeat();
+			stopLeaseTimer();
+			if (tracker?.state === "active_master") tracker.handleServerFenced(tracker.masterEpoch, "relay_disconnected");
+			for (const ctrl of activeRpcAborts.values()) ctrl.abort();
+			activeRpcAborts.clear();
+			pendingChunkedRpc.clear();
+			rpcReassembler.clear();
+			previous.close();
+		}
+		connect();
+	};
 	return {
+		assertActiveMasterLease: () => { if (!tracker) throw new MasterLeaseExpiredError(); tracker.assertActiveMasterLease(); },
+		getMasterLeaseStatus: () => tracker?.getStatusSnapshot() ?? null,
 		bridgeId,
 		identity,
 		ready,
 		isConnected: () => connected,
+		getState: () => state,
+		setLocalBaseUrl: (url) => { localBaseUrl = url; },
+		bindAccount: (binding) => {
+			currentAccountToken = binding.accountToken;
+			if (binding.deviceName !== undefined) currentDeviceName = binding.deviceName;
+			if (binding.platform !== undefined) currentPlatform = binding.platform;
+			verifiedAccountId = null;
+			stopLeaseTimer();
+			tracker = null;
+			currentRole = "standby";
+			currentRequestedRole = "auto";
+			fencedFromMaster = false;
+			reconnectNow();
+		},
+		unbindAccount: () => {
+			currentAccountToken = undefined;
+			verifiedAccountId = null;
+			currentRequestedRole = undefined;
+			stopLeaseTimer();
+			tracker = null;
+			currentRole = "master";
+			fencedFromMaster = false;
+			reconnectNow();
+		},
+		isAccountBound: () => Boolean(currentAccountToken || verifiedAccountId),
+		getVerifiedAccountId: () => verifiedAccountId,
+		stopAccepting,
+		beginDrain: () => stopAccepting(),
+		inFlightCount: () => activeRpcAborts.size + pendingBeforeTurnCount,
+		abortInFlight: () => {
+			forceAborted = true;
+			for (const ctrl of activeRpcAborts.values()) ctrl.abort();
+		},
+		reconnectNow,
 		updatePairingCode: (nextCode: string) => {
 			pairingCodeHash = hashPairingCode(nextCode);
 			pairingCodeHashAlg = "sha512";
@@ -1098,8 +1583,15 @@ export function createRelayBridgeClient(
 				});
 			}
 		},
-		close: async () => {
+		sendP2pSignal,
+		publishDirectCandidates,
+		close: async (closeOptions) => {
 			if (closed) return;
+			stopLeaseTimer();
+			const activeAccountId = verifiedAccountId ?? options.accountId;
+			if (tracker?.state === "active_master" && activeAccountId) {
+				try { tracker.assertActiveMasterLease(); sendFrame({ type: "master_release", accountId: activeAccountId, bridgeId, masterEpoch: tracker.masterEpoch }); } catch { /* An expired lease must not be released. */ }
+			}
 			closed = true;
 			connected = false;
 			emitState("closed");
@@ -1109,9 +1601,10 @@ export function createRelayBridgeClient(
 				reconnectTimer = null;
 			}
 			stopHeartbeat();
-			options.executionManager.abortAll();
-			for (const ctrl of activeRpcAborts.values()) {
-				ctrl.abort();
+			if (closeOptions?.abortActive !== false) {
+				forceAborted = true;
+				options.executionManager.abortAll();
+				for (const ctrl of activeRpcAborts.values()) ctrl.abort();
 			}
 			activeRpcAborts.clear();
 			pendingChunkedRpc.clear();

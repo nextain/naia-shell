@@ -12,7 +12,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,10 +21,40 @@ use tauri::Manager;
 
 use crate::distribution::{self, Channel};
 
-pub const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(8);
+#[cfg(windows)]
+pub const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(45);
+#[cfg(not(windows))]
+pub const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(20);
 const STOP_GRACE_TIMEOUT: Duration = Duration::from_secs(2);
 const STOP_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const MAX_READY_LINE_BYTES: u64 = 8192;
+const MAX_STARTUP_STDERR_BYTES: usize = 4096;
+const STDERR_DRAIN_WAIT: Duration = Duration::from_millis(150);
+
+fn strip_win_verbatim_prefix(raw: String) -> String {
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        stripped.to_string()
+    } else {
+        raw
+    }
+}
+
+fn normalize_host_path(path: PathBuf) -> String {
+    let resolved = dunce::canonicalize(&path)
+        .unwrap_or_else(|_| dunce::simplified(&path).to_path_buf());
+    strip_win_verbatim_prefix(resolved.to_string_lossy().to_string())
+}
+
+/// Returns `true` when compiled for the DEV instance (`Naia-dev` / DEV gateway).
+pub fn is_dev_instance() -> bool {
+    matches!(option_env!("NAIA_INSTALLER_INSTANCE"), Some("dev"))
+        || matches!(
+            option_env!("VITE_NAIA_USE_DEV_GATEWAY"),
+            Some("1") | Some("true")
+        )
+}
 
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct SidecarReadyPayload {
@@ -49,7 +79,7 @@ pub struct SidecarStateSnapshot {
     pub error: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct SidecarLaunchConfig {
     pub channel: Channel,
     pub node_bin: String,
@@ -60,6 +90,31 @@ pub struct SidecarLaunchConfig {
     pub allow_exec: Option<bool>,
     pub allow_browser: Option<bool>,
     pub relay_url: Option<String>,
+    pub dev_mode: bool,
+    pub local_voice_url: Option<String>,
+    pub local_voice_token: Option<String>,
+}
+
+impl std::fmt::Debug for SidecarLaunchConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SidecarLaunchConfig")
+            .field("channel", &self.channel)
+            .field("node_bin", &self.node_bin)
+            .field("entry_script", &self.entry_script)
+            .field("state_dir", &self.state_dir)
+            .field("ready_timeout", &self.ready_timeout)
+            .field("workspace_allow", &self.workspace_allow)
+            .field("allow_exec", &self.allow_exec)
+            .field("allow_browser", &self.allow_browser)
+            .field("relay_url", &self.relay_url)
+            .field("dev_mode", &self.dev_mode)
+            .field("local_voice_url", &self.local_voice_url)
+            .field(
+                "local_voice_token",
+                &self.local_voice_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 fn is_loopback_host(host: &str) -> bool {
@@ -112,12 +167,71 @@ pub fn parse_ready_json(line: &str) -> Result<SidecarReadyPayload, String> {
     Ok(payload)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+fn resolve_loopback_voice_env(
+    url: Option<&str>,
+    token: Option<&str>,
+) -> Vec<(&'static str, String)> {
+    let Some(raw_url) = url.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    let Ok(parsed) = url::Url::parse(raw_url) else {
+        return Vec::new();
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Vec::new();
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Vec::new();
+    }
+    let Some(host) = parsed.host_str() else {
+        return Vec::new();
+    };
+    if !is_loopback_host(host) {
+        return Vec::new();
+    }
+    let origin = parsed.origin().ascii_serialization();
+    if origin.is_empty() || origin == "null" {
+        return Vec::new();
+    }
+    let mut env_vars = vec![("NAIA_LOCAL_VOICE_URL", origin)];
+    if let Some(tok) = token.map(str::trim).filter(|s| !s.is_empty()) {
+        env_vars.push(("NAIA_LOCAL_VOICE_TOKEN", tok.to_string()));
+    }
+    env_vars
+}
+
+#[derive(Clone, PartialEq, Eq)]
 struct EffectiveSidecarFlags {
     workspace_allow: Vec<String>,
     allow_exec: bool,
     allow_browser: bool,
     relay_url: Option<String>,
+    dev_mode: bool,
+    local_voice_env: Vec<(&'static str, String)>,
+}
+
+impl std::fmt::Debug for EffectiveSidecarFlags {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted_env: Vec<(&'static str, &str)> = self
+            .local_voice_env
+            .iter()
+            .map(|(k, v)| {
+                if *k == "NAIA_LOCAL_VOICE_TOKEN" {
+                    (*k, "[REDACTED]")
+                } else {
+                    (*k, v.as_str())
+                }
+            })
+            .collect();
+        f.debug_struct("EffectiveSidecarFlags")
+            .field("workspace_allow", &self.workspace_allow)
+            .field("allow_exec", &self.allow_exec)
+            .field("allow_browser", &self.allow_browser)
+            .field("relay_url", &self.relay_url)
+            .field("dev_mode", &self.dev_mode)
+            .field("local_voice_env", &redacted_env)
+            .finish()
+    }
 }
 
 impl EffectiveSidecarFlags {
@@ -139,11 +253,17 @@ impl EffectiveSidecarFlags {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
+        let local_voice_env = resolve_loopback_voice_env(
+            cfg.local_voice_url.as_deref(),
+            cfg.local_voice_token.as_deref(),
+        );
         Self {
             workspace_allow,
             allow_exec,
             allow_browser,
             relay_url,
+            dev_mode: cfg.dev_mode,
+            local_voice_env,
         }
     }
 }
@@ -153,6 +273,7 @@ struct RunningSidecar {
     stdin: Option<ChildStdin>,
     host: String,
     port: u16,
+    pairing_code: String,
     bridge_id: Option<String>,
     flags: EffectiveSidecarFlags,
 }
@@ -165,7 +286,21 @@ pub struct NaiaBridgeSidecarManager {
     start_generation: u64,
 }
 
+fn env_no_relay_enabled() -> bool {
+    matches!(
+        std::env::var("NAIA_BRIDGE_NO_RELAY").as_deref(),
+        Ok("1") | Ok("true")
+    )
+}
+
 fn build_sidecar_argv(cfg: &SidecarLaunchConfig) -> Result<Vec<String>, String> {
+    build_sidecar_argv_with_no_relay(cfg, env_no_relay_enabled())
+}
+
+fn build_sidecar_argv_with_no_relay(
+    cfg: &SidecarLaunchConfig,
+    no_relay: bool,
+) -> Result<Vec<String>, String> {
     let mut argv = vec![
         cfg.entry_script.clone(),
         "--host".to_string(),
@@ -195,7 +330,11 @@ fn build_sidecar_argv(cfg: &SidecarLaunchConfig) -> Result<Vec<String>, String> 
                 "failed to create default naia-bridge workspace directory: {err}"
             )
         })?;
-        workspaces.push(default_workspace.to_string_lossy().to_string());
+        workspaces.push(strip_win_verbatim_prefix(
+            dunce::simplified(&default_workspace)
+                .to_string_lossy()
+                .to_string(),
+        ));
     }
 
     for dir in workspaces {
@@ -211,7 +350,13 @@ fn build_sidecar_argv(cfg: &SidecarLaunchConfig) -> Result<Vec<String>, String> 
         argv.push("--allow-browser".to_string());
     }
 
-    if let Some(relay) = cfg
+    if cfg.dev_mode {
+        argv.push("--dev".to_string());
+    }
+
+    if no_relay {
+        argv.push("--no-relay".to_string());
+    } else if let Some(relay) = cfg
         .relay_url
         .as_deref()
         .map(str::trim)
@@ -224,6 +369,124 @@ fn build_sidecar_argv(cfg: &SidecarLaunchConfig) -> Result<Vec<String>, String> 
     Ok(argv)
 }
 
+fn redact_after_marker(text: &str, marker: &str, case_insensitive: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let marker_lower = marker.to_ascii_lowercase();
+    while !rest.is_empty() {
+        let found = if case_insensitive {
+            rest.to_ascii_lowercase().find(&marker_lower)
+        } else {
+            rest.find(marker)
+        };
+        let Some(idx) = found else {
+            out.push_str(rest);
+            break;
+        };
+        let after_idx = idx + marker.len();
+        out.push_str(&rest[..after_idx]);
+        let tail = &rest[after_idx..];
+        let sep_len = tail
+            .bytes()
+            .take_while(|b| matches!(b, b' ' | b'\t' | b':' | b'=' | b'"' | b'\''))
+            .count();
+        out.push_str(&tail[..sep_len]);
+        let val_tail = &tail[sep_len..];
+        let val_len = val_tail
+            .bytes()
+            .take_while(|b| {
+                !b.is_ascii_whitespace() && !matches!(b, b'"' | b'\'' | b',' | b'}' | b')' | b';')
+            })
+            .count();
+        if val_len > 0 {
+            out.push_str("[REDACTED]");
+            rest = &val_tail[val_len..];
+        } else {
+            rest = val_tail;
+        }
+    }
+    out
+}
+
+fn sanitize_stderr_excerpt(raw: &[u8]) -> Option<String> {
+    let lossy = String::from_utf8_lossy(raw);
+    let trimmed = lossy.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let redacted = redact_after_marker(trimmed, "Bearer ", true);
+    let redacted = redact_after_marker(&redacted, "pairingCode", true);
+    let redacted = redact_after_marker(&redacted, "pairing_code", true);
+    let redacted = redact_after_marker(&redacted, "local_access_token", true);
+    let redacted = redact_after_marker(&redacted, "NAIA_LOCAL_VOICE_TOKEN", false);
+    Some(redacted)
+}
+
+struct StderrCollector {
+    state: Arc<(Mutex<(Vec<u8>, bool)>, Condvar)>,
+}
+
+impl StderrCollector {
+    fn spawn(stderr: std::process::ChildStderr) -> Self {
+        let state = Arc::new((Mutex::new((Vec::new(), false)), Condvar::new()));
+        let state_bg = Arc::clone(&state);
+        thread::spawn(move || {
+            let mut reader = stderr;
+            let mut chunk = [0u8; 1024];
+            loop {
+                match reader.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let (lock, _) = &*state_bg;
+                        let mut guard = match lock.lock() {
+                            Ok(g) => g,
+                            Err(poisoned) => poisoned.into_inner(),
+                        };
+                        if guard.0.len() < MAX_STARTUP_STDERR_BYTES {
+                            let remaining = MAX_STARTUP_STDERR_BYTES - guard.0.len();
+                            let to_copy = n.min(remaining);
+                            guard.0.extend_from_slice(&chunk[..to_copy]);
+                        }
+                        // Continue draining and discarding excess so child never blocks on stderr.
+                    }
+                }
+            }
+            let (lock, cvar) = &*state_bg;
+            let mut guard = match lock.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.1 = true;
+            cvar.notify_all();
+        });
+        Self { state }
+    }
+
+    fn take_excerpt(&self) -> Option<String> {
+        let (lock, cvar) = &*self.state;
+        let guard = match lock.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let guard = if guard.1 {
+            guard
+        } else {
+            match cvar.wait_timeout_while(guard, STDERR_DRAIN_WAIT, |s| !s.1) {
+                Ok((g, _)) => g,
+                Err(poisoned) => poisoned.into_inner().0,
+            }
+        };
+        sanitize_stderr_excerpt(&guard.0)
+    }
+}
+
+fn append_stderr_excerpt(base_err: String, stderr: Option<&StderrCollector>) -> String {
+    match stderr.and_then(StderrCollector::take_excerpt) {
+        Some(excerpt) if !excerpt.is_empty() => format!("{base_err}; stderr: {excerpt}"),
+        _ => base_err,
+    }
+}
+
 fn spawn_and_wait_for_ready(
     cfg: &SidecarLaunchConfig,
 ) -> Result<(RunningSidecar, SidecarReadyPayload), String> {
@@ -234,7 +497,15 @@ fn spawn_and_wait_for_ready(
         .args(&argv)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped())
+        .env_remove("NAIA_LOCAL_VOICE_URL")
+        .env_remove("NAIA_LOCAL_VOICE_TOKEN");
+    for (key, value) in resolve_loopback_voice_env(
+        cfg.local_voice_url.as_deref(),
+        cfg.local_voice_token.as_deref(),
+    ) {
+        command.env(key, value);
+    }
 
     #[cfg(windows)]
     {
@@ -247,6 +518,7 @@ fn spawn_and_wait_for_ready(
         .spawn()
         .map_err(|err| format!("failed to spawn naia-bridge sidecar: {err}"))?;
 
+    let stderr_collector = child.stderr.take().map(StderrCollector::spawn);
     let stdin = child.stdin.take();
     let stdout = match child.stdout.take() {
         Some(out) => out,
@@ -254,7 +526,10 @@ fn spawn_and_wait_for_ready(
             drop(stdin);
             let _ = child.kill();
             let _ = child.wait();
-            return Err("failed to capture naia-bridge sidecar stdout".to_string());
+            return Err(append_stderr_excerpt(
+                "failed to capture naia-bridge sidecar stdout".to_string(),
+                stderr_collector.as_ref(),
+            ));
         }
     };
 
@@ -282,15 +557,18 @@ fn spawn_and_wait_for_ready(
             drop(stdin);
             let _ = child.kill();
             let _ = child.wait();
-            return Err(err);
+            return Err(append_stderr_excerpt(err, stderr_collector.as_ref()));
         }
         Err(_) => {
             drop(stdin);
             let _ = child.kill();
             let _ = child.wait();
-            return Err(format!(
-                "timed out waiting for naia-bridge ready JSON after {}ms",
-                timeout.as_millis()
+            return Err(append_stderr_excerpt(
+                format!(
+                    "timed out waiting for naia-bridge ready JSON after {}ms",
+                    timeout.as_millis()
+                ),
+                stderr_collector.as_ref(),
             ));
         }
     };
@@ -301,7 +579,7 @@ fn spawn_and_wait_for_ready(
             drop(stdin);
             let _ = child.kill();
             let _ = child.wait();
-            return Err(err);
+            return Err(append_stderr_excerpt(err, stderr_collector.as_ref()));
         }
     };
 
@@ -310,6 +588,7 @@ fn spawn_and_wait_for_ready(
         stdin,
         host: payload.host.clone(),
         port: payload.port,
+        pairing_code: payload.pairing_code.clone(),
         bridge_id: payload.bridge_id.clone(),
         flags: EffectiveSidecarFlags::from_config(cfg),
     };
@@ -343,7 +622,11 @@ impl NaiaBridgeSidecarManager {
         }
     }
 
-    fn prepare_start(&mut self, cfg: &SidecarLaunchConfig) -> Result<Option<SidecarStateSnapshot>, String> {
+    fn prepare_start(
+        &mut self,
+        cfg: &SidecarLaunchConfig,
+        force_restart: bool,
+    ) -> Result<Option<SidecarStateSnapshot>, String> {
         if !cfg.channel.supports_embedded_naia_bridge() {
             let msg = match cfg.channel {
                 Channel::MacAppStore => {
@@ -360,13 +643,13 @@ impl NaiaBridgeSidecarManager {
         self.refresh_running();
         let requested_flags = EffectiveSidecarFlags::from_config(cfg);
         let needs_restart = if let Some(active) = &self.running {
-            if active.flags == requested_flags {
+            if !force_restart && active.flags == requested_flags {
                 return Ok(Some(SidecarStateSnapshot {
                     running: true,
                     mode: "embedded".to_string(),
                     host: Some(active.host.clone()),
                     port: Some(active.port),
-                    pairing_code: None,
+                    pairing_code: Some(active.pairing_code.clone()),
                     bridge_id: active.bridge_id.clone(),
                     error: None,
                 }));
@@ -376,7 +659,7 @@ impl NaiaBridgeSidecarManager {
             false
         };
         if needs_restart {
-            // Requested launch flags changed; stop the running sidecar so a fresh one spawns [R15-M2].
+            // Requested launch flags changed or force_restart requested; stop the running sidecar so a fresh one spawns [R15-M2, R13-B7].
             self.stop()?;
         }
 
@@ -397,15 +680,23 @@ impl NaiaBridgeSidecarManager {
     }
 
     /// Starts the sidecar while releasing `mutex` across process spawn and the
-    /// up-to-8s ready-JSON wait so concurrent `status()`/`stop()` IPC calls are
-    /// never blocked.
+    /// ready-JSON wait (`DEFAULT_READY_TIMEOUT`: 45s on Windows, 20s elsewhere)
+    /// so concurrent `status()`/`stop()` IPC calls are never blocked.
     pub fn start_locked(
         mutex: &Mutex<NaiaBridgeSidecarManager>,
         cfg: SidecarLaunchConfig,
     ) -> Result<SidecarStateSnapshot, String> {
+        Self::start_locked_with_force_restart(mutex, cfg, false)
+    }
+
+    pub fn start_locked_with_force_restart(
+        mutex: &Mutex<NaiaBridgeSidecarManager>,
+        cfg: SidecarLaunchConfig,
+        force_restart: bool,
+    ) -> Result<SidecarStateSnapshot, String> {
         let generation = {
             let mut mgr = lock_mutex(mutex);
-            if let Some(existing) = mgr.prepare_start(&cfg)? {
+            if let Some(existing) = mgr.prepare_start(&cfg, force_restart)? {
                 return Ok(existing);
             }
             mgr.starting = true;
@@ -433,6 +724,11 @@ impl NaiaBridgeSidecarManager {
 
         match outcome {
             Ok((running, payload)) => {
+                crate::log_both(&format!("[Naia] node = {}", cfg.node_bin));
+                crate::log_both(&format!(
+                    "[Naia] naia-bridge sidecar ready @http://{}:{}",
+                    payload.host, payload.port
+                ));
                 mgr.last_error = None;
                 mgr.running = Some(running);
                 Ok(SidecarStateSnapshot {
@@ -454,7 +750,16 @@ impl NaiaBridgeSidecarManager {
 
     #[cfg(test)]
     pub fn start(&mut self, cfg: SidecarLaunchConfig) -> Result<SidecarStateSnapshot, String> {
-        if let Some(existing) = self.prepare_start(&cfg)? {
+        self.start_with_force_restart(cfg, false)
+    }
+
+    #[cfg(test)]
+    pub fn start_with_force_restart(
+        &mut self,
+        cfg: SidecarLaunchConfig,
+        force_restart: bool,
+    ) -> Result<SidecarStateSnapshot, String> {
+        if let Some(existing) = self.prepare_start(&cfg, force_restart)? {
             return Ok(existing);
         }
 
@@ -593,26 +898,25 @@ pub fn stop_global_sidecar() {
     let _ = mgr.stop();
 }
 
-fn default_state_dir() -> String {
+fn default_state_dir_for_instance(is_dev: bool) -> String {
+    let dir_name = if is_dev {
+        "naia-bridge-dev"
+    } else {
+        "naia-bridge"
+    };
     if let Ok(xdg) = std::env::var("XDG_STATE_HOME") {
         if !xdg.trim().is_empty() {
-            return PathBuf::from(xdg)
-                .join("naia-bridge")
-                .to_string_lossy()
-                .to_string();
+            return normalize_host_path(PathBuf::from(xdg).join(dir_name));
         }
     }
     if let Some(local) = dirs::data_local_dir() {
-        return local
-            .join("naia-shell")
-            .join("naia-bridge")
-            .to_string_lossy()
-            .to_string();
+        return normalize_host_path(local.join("naia-shell").join(dir_name));
     }
-    std::env::temp_dir()
-        .join("naia-bridge")
-        .to_string_lossy()
-        .to_string()
+    normalize_host_path(std::env::temp_dir().join(dir_name))
+}
+
+fn default_state_dir() -> String {
+    default_state_dir_for_instance(is_dev_instance())
 }
 
 const BUNDLED_NODE_FILENAME: &str = if cfg!(windows) { "node.exe" } else { "node" };
@@ -620,17 +924,17 @@ const BUNDLED_NODE_FILENAME: &str = if cfg!(windows) { "node.exe" } else { "node
 fn resolve_default_node_bin_in_dir(dir: &std::path::Path) -> Option<String> {
     let direct = dir.join(BUNDLED_NODE_FILENAME);
     if direct.is_file() {
-        return Some(direct.to_string_lossy().to_string());
+        return Some(normalize_host_path(direct));
     }
     let nested = dir.join("resources").join(BUNDLED_NODE_FILENAME);
     if nested.is_file() {
-        return Some(nested.to_string_lossy().to_string());
+        return Some(normalize_host_path(nested));
     }
     #[cfg(target_os = "macos")]
     {
         let resources = dir.join("../Resources").join(BUNDLED_NODE_FILENAME);
         if resources.is_file() {
-            return Some(resources.to_string_lossy().to_string());
+            return Some(normalize_host_path(resources));
         }
     }
     None
@@ -655,7 +959,7 @@ fn default_node_bin(resource_dir: Option<&std::path::Path>) -> String {
 fn resolve_default_entry_script_in_dir(dir: &std::path::Path) -> Option<String> {
     let direct = dir.join("naia-bridge").join("bin").join("naia-bridge.mjs");
     if direct.is_file() {
-        return Some(direct.to_string_lossy().to_string());
+        return Some(normalize_host_path(direct));
     }
     let nested = dir
         .join("resources")
@@ -663,7 +967,7 @@ fn resolve_default_entry_script_in_dir(dir: &std::path::Path) -> Option<String> 
         .join("bin")
         .join("naia-bridge.mjs");
     if nested.is_file() {
-        return Some(nested.to_string_lossy().to_string());
+        return Some(normalize_host_path(nested));
     }
     #[cfg(target_os = "macos")]
     {
@@ -673,7 +977,7 @@ fn resolve_default_entry_script_in_dir(dir: &std::path::Path) -> Option<String> 
             .join("bin")
             .join("naia-bridge.mjs");
         if resources.is_file() {
-            return Some(resources.to_string_lossy().to_string());
+            return Some(normalize_host_path(resources));
         }
     }
     None
@@ -716,9 +1020,15 @@ pub fn naia_bridge_sidecar_start(
     allow_exec: Option<bool>,
     allow_browser: Option<bool>,
     relay_url: Option<String>,
+    force_restart: Option<bool>,
 ) -> Result<SidecarStateSnapshot, String> {
     let channel = distribution::detect_current_channel();
     let resource_dir = app.path().resource_dir().ok();
+    let (local_voice_url, local_voice_token) =
+        match crate::active_voxcpm2_loopback_voice(&app) {
+            Some((url, token)) => (Some(url), Some(token)),
+            None => (None, None),
+        };
     let cfg = SidecarLaunchConfig {
         channel,
         node_bin: node_bin
@@ -735,8 +1045,50 @@ pub fn naia_bridge_sidecar_start(
         allow_exec,
         allow_browser,
         relay_url,
+        dev_mode: is_dev_instance(),
+        local_voice_url,
+        local_voice_token,
     };
-    NaiaBridgeSidecarManager::start_locked(global_sidecar(), cfg)
+    NaiaBridgeSidecarManager::start_locked_with_force_restart(
+        global_sidecar(),
+        cfg,
+        force_restart.unwrap_or(false),
+    )
+}
+
+/// Auto-starts the embedded `naia-bridge` sidecar during Desktop WebCore boot
+/// so bundled `node` + `naia-bridge` are ready immediately for zero-latency
+/// auto-pairing and installed-binary smoke verification.
+pub fn auto_start_sidecar_on_boot(app: &tauri::AppHandle) {
+    let channel = distribution::detect_current_channel();
+    if !channel.supports_embedded_naia_bridge() {
+        return;
+    }
+    let resource_dir = app.path().resource_dir().ok();
+    let (local_voice_url, local_voice_token) =
+        match crate::active_voxcpm2_loopback_voice(app) {
+            Some((url, token)) => (Some(url), Some(token)),
+            None => (None, None),
+        };
+    let cfg = SidecarLaunchConfig {
+        channel,
+        node_bin: default_node_bin(resource_dir.as_deref()),
+        entry_script: default_entry_script(resource_dir.as_deref()),
+        state_dir: default_state_dir(),
+        ready_timeout: DEFAULT_READY_TIMEOUT,
+        workspace_allow: None,
+        allow_exec: None,
+        allow_browser: None,
+        relay_url: None,
+        dev_mode: is_dev_instance(),
+        local_voice_url,
+        local_voice_token,
+    };
+    if let Err(err) = NaiaBridgeSidecarManager::start_locked(global_sidecar(), cfg) {
+        crate::log_both(&format!(
+            "[Naia] naia-bridge sidecar auto-start failed: {err}"
+        ));
+    }
 }
 
 #[tauri::command]
@@ -900,6 +1252,9 @@ process.stdin.on("close", shutdown);
                 allow_exec: None,
                 allow_browser: None,
                 relay_url: None,
+                dev_mode: false,
+                local_voice_url: None,
+                local_voice_token: None,
             })
             .expect_err("MAS channel must not spawn embedded sidecar");
 
@@ -931,6 +1286,9 @@ process.stdin.on("close", shutdown);
             allow_exec: None,
             allow_browser: None,
             relay_url: None,
+            dev_mode: false,
+            local_voice_url: None,
+            local_voice_token: None,
         };
 
         let mut mgr = NaiaBridgeSidecarManager::new();
@@ -957,11 +1315,15 @@ process.stdin.on("close", shutdown);
         assert_eq!(st.port, Some(port));
         assert!(st.pairing_code.is_none());
 
-        // Second start() must be idempotent (no duplicate spawn, same port and PID).
+        // Second start() must be idempotent (no duplicate spawn, same port and PID)
+        // and preserve pairing_code in memory so frontend auto-pair attaches cleanly.
         let second = mgr.start(cfg).expect("idempotent start must succeed");
         assert!(second.running);
         assert_eq!(second.port, Some(port));
+        assert_eq!(second.pairing_code.as_deref(), Some(pairing));
         assert_eq!(mgr.active_pid(), Some(first_pid));
+        // Status must still never expose pairing_code.
+        assert!(mgr.status(Channel::Standard).pairing_code.is_none());
 
         // Stop must close stdin (EOF) and wait for clean exit with 0 orphan processes.
         mgr.stop().expect("stop should cleanly terminate sidecar");
@@ -1000,6 +1362,9 @@ process.stdin.on("close", shutdown);
                     allow_exec: None,
                     allow_browser: None,
                     relay_url: None,
+                    dev_mode: false,
+                    local_voice_url: None,
+                    local_voice_token: None,
                 })
                 .expect("MSIX channel should start embedded sidecar");
             assert!(started.running);
@@ -1033,6 +1398,9 @@ process.stdin.on("close", shutdown);
                 allow_exec: None,
                 allow_browser: None,
                 relay_url: None,
+                dev_mode: false,
+                local_voice_url: None,
+                local_voice_token: None,
             })
             .expect_err("premature exit must fail start");
         assert!(!err.is_empty());
@@ -1085,6 +1453,9 @@ process.stdin.on("close", shutdown);
             allow_exec: None,
             allow_browser: None,
             relay_url: None,
+            dev_mode: false,
+            local_voice_url: None,
+            local_voice_token: None,
         };
 
         let start_handle = thread::spawn(move || {
@@ -1159,6 +1530,9 @@ process.stdin.on("close", shutdown);
             allow_exec: None,
             allow_browser: None,
             relay_url: None,
+            dev_mode: false,
+            local_voice_url: None,
+            local_voice_token: None,
         };
         let default_argv = build_sidecar_argv(&default_cfg).expect("default argv should build");
         let expected_ws = state_dir.join("workspace");
@@ -1190,6 +1564,9 @@ process.stdin.on("close", shutdown);
             allow_exec: Some(true),
             allow_browser: Some(true),
             relay_url: Some(" wss://api.naia.land/relay ".to_string()),
+            dev_mode: false,
+            local_voice_url: None,
+            local_voice_token: None,
         };
         let full_argv = build_sidecar_argv(&full_cfg).expect("full argv should build");
         let ws_pairs: Vec<&str> = full_argv
@@ -1225,6 +1602,46 @@ process.stdin.on("close", shutdown);
     }
 
     #[test]
+    fn build_sidecar_argv_no_relay_suppresses_saved_relay_url() {
+        let dir = make_temp_dir("argv-no-relay");
+        let state_dir = dir.join("state");
+        let cfg = SidecarLaunchConfig {
+            channel: Channel::Standard,
+            node_bin: "node".to_string(),
+            entry_script: "naia-bridge.mjs".to_string(),
+            state_dir: state_dir.to_string_lossy().to_string(),
+            ready_timeout: DEFAULT_READY_TIMEOUT,
+            workspace_allow: Some(vec!["/tmp/ws-a".to_string()]),
+            allow_exec: Some(false),
+            allow_browser: Some(false),
+            relay_url: Some("wss://api.naia.land/relay".to_string()),
+            dev_mode: false,
+            local_voice_url: None,
+            local_voice_token: None,
+        };
+
+        let suppressed = build_sidecar_argv_with_no_relay(&cfg, true)
+            .expect("no-relay argv should build");
+        assert!(suppressed.contains(&"--no-relay".to_string()));
+        assert!(!suppressed.contains(&"--relay-url".to_string()));
+        assert!(!suppressed.contains(&"wss://api.naia.land/relay".to_string()));
+
+        let normal = build_sidecar_argv_with_no_relay(&cfg, false)
+            .expect("normal argv should build");
+        assert!(!normal.contains(&"--no-relay".to_string()));
+        let relay_idx = normal
+            .iter()
+            .position(|a| a == "--relay-url")
+            .expect("--relay-url must be present when no_relay is false");
+        assert_eq!(
+            normal.get(relay_idx + 1).map(String::as_str),
+            Some("wss://api.naia.land/relay")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn start_restarts_running_sidecar_when_launch_flags_change() {
         let dir = make_temp_dir("config-change-restart");
         let state_dir = dir.join("state");
@@ -1241,6 +1658,9 @@ process.stdin.on("close", shutdown);
             allow_exec: Some(false),
             allow_browser: Some(false),
             relay_url: None,
+            dev_mode: false,
+            local_voice_url: None,
+            local_voice_token: None,
         };
 
         let first = mgr
@@ -1276,6 +1696,468 @@ process.stdin.on("close", shutdown);
         }
 
         mgr.stop().expect("stop should cleanly terminate restarted sidecar");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_loopback_voice_env_emits_url_and_token_for_loopback_and_never_in_argv() {
+        let secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+        assert_eq!(
+            resolve_loopback_voice_env(Some("http://127.0.0.1:8910"), Some(secret)),
+            vec![
+                ("NAIA_LOCAL_VOICE_URL", "http://127.0.0.1:8910".to_string()),
+                ("NAIA_LOCAL_VOICE_TOKEN", secret.to_string()),
+            ]
+        );
+        assert_eq!(
+            resolve_loopback_voice_env(
+                Some("http://localhost:22620/v1/audio/speech"),
+                Some(secret),
+            ),
+            vec![
+                (
+                    "NAIA_LOCAL_VOICE_URL",
+                    "http://localhost:22620".to_string()
+                ),
+                ("NAIA_LOCAL_VOICE_TOKEN", secret.to_string()),
+            ]
+        );
+        assert_eq!(
+            resolve_loopback_voice_env(Some("http://[::1]:8910"), Some(secret)),
+            vec![
+                ("NAIA_LOCAL_VOICE_URL", "http://[::1]:8910".to_string()),
+                ("NAIA_LOCAL_VOICE_TOKEN", secret.to_string()),
+            ]
+        );
+        assert_eq!(
+            resolve_loopback_voice_env(Some("http://127.0.0.1:8910"), Some("   ")),
+            vec![("NAIA_LOCAL_VOICE_URL", "http://127.0.0.1:8910".to_string())]
+        );
+
+        let dir = make_temp_dir("voice-env-not-argv");
+        let cfg = SidecarLaunchConfig {
+            channel: Channel::Standard,
+            node_bin: "node".to_string(),
+            entry_script: "naia-bridge.mjs".to_string(),
+            state_dir: dir.join("state").to_string_lossy().to_string(),
+            ready_timeout: DEFAULT_READY_TIMEOUT,
+            workspace_allow: None,
+            allow_exec: None,
+            allow_browser: None,
+            relay_url: None,
+            dev_mode: false,
+            local_voice_url: Some("http://127.0.0.1:8910".to_string()),
+            local_voice_token: Some(secret.to_string()),
+        };
+
+        let argv = build_sidecar_argv(&cfg).expect("argv should build");
+        assert!(
+            argv.iter().all(|arg| !arg.contains(secret)),
+            "local_voice_token must never appear in sidecar argv"
+        );
+        assert!(
+            argv.iter().all(|arg| !arg.contains("127.0.0.1:8910")),
+            "local_voice_url must be passed via env, not argv"
+        );
+        let debug_repr = format!("{cfg:?}");
+        assert!(
+            !debug_repr.contains(secret),
+            "Debug formatting of SidecarLaunchConfig must redact local_voice_token"
+        );
+        assert!(debug_repr.contains("[REDACTED]"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_loopback_voice_env_rejects_non_loopback_hosts() {
+        let secret = "deadbeef-secret-token";
+        for non_loopback in [
+            "http://10.0.0.5:22620",
+            "http://192.168.1.50:8910",
+            "http://0.0.0.0:8910",
+            "https://evil.example:8910",
+            "http://127.0.0.1.evil.example:8910",
+        ] {
+            assert!(
+                resolve_loopback_voice_env(Some(non_loopback), Some(secret)).is_empty(),
+                "non-loopback URL `{non_loopback}` must emit empty env (fail-closed)"
+            );
+        }
+        assert!(
+            resolve_loopback_voice_env(None, Some(secret)).is_empty(),
+            "missing URL must never emit NAIA_LOCAL_VOICE_TOKEN"
+        );
+    }
+
+    #[test]
+    fn resolve_loopback_voice_env_rejects_invalid_schemes_and_credentials() {
+        let secret = "deadbeef-secret-token";
+        for bad_url in [
+            "file:///tmp/voice.sock",
+            "file://127.0.0.1/tmp/voice",
+            "ws://127.0.0.1:8910",
+            "javascript:alert(1)",
+            "http://user:pass@127.0.0.1:8910",
+            "not-a-url",
+        ] {
+            assert!(
+                resolve_loopback_voice_env(Some(bad_url), Some(secret)).is_empty(),
+                "invalid URL `{bad_url}` must emit empty env"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_voxcpm2_loopback_voice_ready_extracts_port_and_token() {
+        let token = "a".repeat(64);
+        assert_eq!(
+            crate::parse_voxcpm2_loopback_voice_ready(&format!(
+                r#"{{"service":"voxcpm2-tensorrt","port":8910,"local_access_token":"{token}"}}"#
+            )),
+            Some(("http://127.0.0.1:8910".to_string(), token.clone()))
+        );
+        assert_eq!(
+            crate::parse_voxcpm2_loopback_voice_ready(&format!(
+                r#"{{"facade_port":22620,"local_access_token":"{token}"}}"#
+            )),
+            Some(("http://127.0.0.1:22620".to_string(), token.clone()))
+        );
+        assert_eq!(
+            crate::parse_voxcpm2_loopback_voice_ready(&format!(
+                r#"{{"local_access_token":"{token}"}}"#
+            )),
+            Some(("http://127.0.0.1:8910".to_string(), token.clone()))
+        );
+        assert_eq!(
+            crate::parse_voxcpm2_loopback_voice_ready(r#"{"facade_port":8910}"#),
+            None
+        );
+        assert_eq!(
+            crate::parse_voxcpm2_loopback_voice_ready(&format!(
+                r#"{{"facade_port":0,"local_access_token":"{token}"}}"#
+            )),
+            None
+        );
+    }
+
+    #[test]
+    fn spawn_passes_loopback_voice_env_to_child_and_redacts_non_loopback() {
+        let dir = make_temp_dir("voice-env-spawn");
+        let capture_file = dir.join("captured-env.json");
+        let script = dir.join("env-capture-bridge.mjs");
+        let code = format!(
+            r#"
+import fs from "node:fs";
+import net from "node:net";
+
+fs.writeFileSync(
+  {capture:?},
+  JSON.stringify({{
+    url: process.env.NAIA_LOCAL_VOICE_URL ?? null,
+    token: process.env.NAIA_LOCAL_VOICE_TOKEN ?? null,
+    argv: process.argv.slice(2),
+  }})
+);
+
+const server = net.createServer();
+server.listen(0, "127.0.0.1", () => {{
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+  process.stdout.write(JSON.stringify({{
+    type: "ready",
+    host: "127.0.0.1",
+    port,
+    pairingCode: "135790",
+  }}) + "\n");
+}});
+const shutdown = () => {{
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 100);
+}};
+process.stdin.resume();
+process.stdin.on("end", shutdown);
+process.stdin.on("close", shutdown);
+"#,
+            capture = capture_file.to_string_lossy()
+        );
+        std::fs::write(&script, code).unwrap();
+
+        let secret = "f0e1d2c3b4a5968778695a4b3c2d1e0f0123456789abcdef0123456789abcdef";
+        let mut mgr = NaiaBridgeSidecarManager::new();
+        let snap = mgr
+            .start(SidecarLaunchConfig {
+                channel: Channel::Standard,
+                node_bin: "node".to_string(),
+                entry_script: script.to_string_lossy().to_string(),
+                state_dir: dir.join("state").to_string_lossy().to_string(),
+                ready_timeout: DEFAULT_READY_TIMEOUT,
+                workspace_allow: None,
+                allow_exec: None,
+                allow_browser: None,
+                relay_url: None,
+                dev_mode: false,
+                local_voice_url: Some("http://127.0.0.1:8910".to_string()),
+                local_voice_token: Some(secret.to_string()),
+            })
+            .expect("sidecar should start with loopback voice env");
+        let snap_json = serde_json::to_string(&snap).expect("snapshot serializes");
+        assert!(
+            !snap_json.contains(secret),
+            "SidecarStateSnapshot must never expose local_voice_token"
+        );
+
+        let captured: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&capture_file).unwrap()).unwrap();
+        assert_eq!(captured["url"], "http://127.0.0.1:8910");
+        assert_eq!(captured["token"], secret);
+        assert!(
+            !captured["argv"].to_string().contains(secret),
+            "spawned child argv must never contain local_voice_token"
+        );
+
+        mgr.stop().expect("stop should succeed");
+
+        // Non-loopback URL must fail closed: child must receive neither URL nor token.
+        let _ = std::fs::remove_file(&capture_file);
+        let snap_non_loopback = mgr
+            .start(SidecarLaunchConfig {
+                channel: Channel::Standard,
+                node_bin: "node".to_string(),
+                entry_script: script.to_string_lossy().to_string(),
+                state_dir: dir.join("state").to_string_lossy().to_string(),
+                ready_timeout: DEFAULT_READY_TIMEOUT,
+                workspace_allow: None,
+                allow_exec: None,
+                allow_browser: None,
+                relay_url: None,
+                dev_mode: false,
+                local_voice_url: Some("http://10.0.0.5:22620".to_string()),
+                local_voice_token: Some(secret.to_string()),
+            })
+            .expect("sidecar should start with non-loopback voice env stripped");
+        let snap_non_loopback_json =
+            serde_json::to_string(&snap_non_loopback).expect("snapshot serializes");
+        assert!(!snap_non_loopback_json.contains(secret));
+
+        let captured_non_loopback: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&capture_file).unwrap()).unwrap();
+        assert!(
+            captured_non_loopback["url"].is_null(),
+            "non-loopback URL must not be passed to child env"
+        );
+        assert!(
+            captured_non_loopback["token"].is_null(),
+            "local_voice_token must never be passed to child env for non-loopback URL"
+        );
+        assert!(
+            !captured_non_loopback["argv"].to_string().contains(secret),
+            "spawned child argv must never contain local_voice_token"
+        );
+
+        mgr.stop().expect("stop should succeed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dev_mode_injects_dev_flag_and_isolates_state_dir() {
+        let dir = make_temp_dir("dev-mode-argv");
+        let state_dir = dir.join("state");
+
+        let prod_cfg = SidecarLaunchConfig {
+            channel: Channel::Standard,
+            node_bin: "node".to_string(),
+            entry_script: "naia-bridge.mjs".to_string(),
+            state_dir: state_dir.to_string_lossy().to_string(),
+            ready_timeout: DEFAULT_READY_TIMEOUT,
+            workspace_allow: None,
+            allow_exec: None,
+            allow_browser: None,
+            relay_url: None,
+            dev_mode: false,
+            local_voice_url: None,
+            local_voice_token: None,
+        };
+        let prod_argv = build_sidecar_argv(&prod_cfg).expect("prod argv should build");
+        assert!(
+            !prod_argv.contains(&"--dev".to_string()),
+            "prod mode must not pass --dev"
+        );
+
+        let dev_cfg = SidecarLaunchConfig {
+            dev_mode: true,
+            ..prod_cfg
+        };
+        let dev_argv = build_sidecar_argv(&dev_cfg).expect("dev argv should build");
+        assert!(
+            dev_argv.contains(&"--dev".to_string()),
+            "dev mode must pass --dev so embedded sidecar connects to api-dev.naia.land"
+        );
+
+        let prod_state = PathBuf::from(default_state_dir_for_instance(false));
+        let dev_state = PathBuf::from(default_state_dir_for_instance(true));
+        assert_eq!(
+            prod_state.file_name().and_then(|s| s.to_str()),
+            Some("naia-bridge")
+        );
+        assert_eq!(
+            dev_state.file_name().and_then(|s| s.to_str()),
+            Some("naia-bridge-dev")
+        );
+        assert_ne!(prod_state, dev_state);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normalize_host_path_strips_windows_verbatim_prefix_and_preserves_normal_paths() {
+        assert_eq!(
+            normalize_host_path(PathBuf::from(r"\\?\C:\Program Files\Naia\node.exe")),
+            r"C:\Program Files\Naia\node.exe"
+        );
+        assert_eq!(
+            normalize_host_path(PathBuf::from(r"\\?\UNC\server\share\naia-bridge.mjs")),
+            r"\\server\share\naia-bridge.mjs"
+        );
+        assert_eq!(
+            normalize_host_path(PathBuf::from("/opt/naia/resources/node")),
+            "/opt/naia/resources/node"
+        );
+    }
+
+    #[test]
+    fn spawn_and_wait_for_ready_surfaces_bounded_redacted_stderr_on_early_exit() {
+        let dir = make_temp_dir("stderr-capture");
+        let bad_script = dir.join("fail-with-stderr.mjs");
+        std::fs::write(
+            &bad_script,
+            r#"
+process.stderr.write("ERR_MODULE_NOT_FOUND: cannot load naia-bridge.mjs pairingCode=123456 Bearer secret-token-xyz\n");
+process.stderr.write("x".repeat(8192) + "\n");
+process.exit(1);
+"#,
+        )
+        .unwrap();
+
+        let err = spawn_and_wait_for_ready(&SidecarLaunchConfig {
+            channel: Channel::Standard,
+            node_bin: "node".to_string(),
+            entry_script: bad_script.to_string_lossy().to_string(),
+            state_dir: dir.join("state").to_string_lossy().to_string(),
+            ready_timeout: Duration::from_secs(5),
+            workspace_allow: None,
+            allow_exec: None,
+            allow_browser: None,
+            relay_url: None,
+            dev_mode: false,
+            local_voice_url: None,
+            local_voice_token: None,
+        })
+        .err()
+        .expect("stub sidecar exiting non-zero must fail");
+
+        assert!(
+            err.contains("ERR_MODULE_NOT_FOUND: cannot load naia-bridge.mjs"),
+            "error must include stderr excerpt: {err}"
+        );
+        assert!(
+            !err.contains("123456"),
+            "stderr excerpt must redact pairingCode: {err}"
+        );
+        assert!(
+            !err.contains("secret-token-xyz"),
+            "stderr excerpt must redact Bearer token: {err}"
+        );
+        assert!(
+            err.len() <= MAX_STARTUP_STDERR_BYTES + 256,
+            "stderr excerpt must remain bounded, got {} bytes",
+            err.len()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn start_restarts_running_sidecar_when_force_restart_is_true() {
+        let dir = make_temp_dir("force-restart");
+        let counter_path = dir.join("counter.txt");
+        let mock_script = dir.join("mock-force-restart-bridge.mjs");
+        std::fs::write(
+            &mock_script,
+            format!(
+                r#"
+import net from "node:net";
+import fs from "node:fs";
+
+const counterFile = {};
+let n = 0;
+try {{
+  n = Number(fs.readFileSync(counterFile, "utf8").trim()) || 0;
+}} catch {{}}
+n += 1;
+fs.writeFileSync(counterFile, String(n));
+const pairingCode = String(100000 + n).padStart(6, "0");
+
+const server = net.createServer();
+server.listen(0, "127.0.0.1", () => {{
+  const addr = server.address();
+  const actualPort = typeof addr === "object" && addr ? addr.port : 0;
+  process.stdout.write(JSON.stringify({{
+    type: "ready",
+    host: "127.0.0.1",
+    port: actualPort,
+    pairingCode,
+  }}) + "\n");
+}});
+
+const shutdown = () => {{
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 100);
+}};
+process.stdin.resume();
+process.stdin.on("end", shutdown);
+process.stdin.on("close", shutdown);
+"#,
+                serde_json::to_string(&counter_path.to_string_lossy().to_string()).unwrap()
+            ),
+        )
+        .unwrap();
+
+        let cfg = SidecarLaunchConfig {
+            channel: Channel::Standard,
+            node_bin: "node".to_string(),
+            entry_script: mock_script.to_string_lossy().to_string(),
+            state_dir: dir.join("state").to_string_lossy().to_string(),
+            ready_timeout: Duration::from_secs(5),
+            workspace_allow: None,
+            allow_exec: None,
+            allow_browser: None,
+            relay_url: None,
+            dev_mode: false,
+            local_voice_url: None,
+            local_voice_token: None,
+        };
+
+        let mut mgr = NaiaBridgeSidecarManager::new();
+        let first = mgr.start(cfg.clone()).expect("first start should succeed");
+        let first_pid = mgr.active_pid().expect("first pid should exist");
+        assert_eq!(first.pairing_code.as_deref(), Some("100001"));
+
+        // Without force_restart, identical flags return the existing sidecar snapshot.
+        let reused = mgr.start(cfg.clone()).expect("idempotent start should reuse");
+        assert_eq!(mgr.active_pid(), Some(first_pid));
+        assert_eq!(reused.pairing_code.as_deref(), Some("100001"));
+
+        // With force_restart = true, identical flags restart the sidecar and mint a fresh code.
+        let restarted = mgr
+            .start_with_force_restart(cfg, true)
+            .expect("force_restart should respawn sidecar");
+        let restarted_pid = mgr.active_pid().expect("restarted pid should exist");
+        assert_ne!(restarted_pid, first_pid);
+        assert_eq!(restarted.pairing_code.as_deref(), Some("100002"));
+
+        mgr.stop().expect("stop should clean up restarted sidecar");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

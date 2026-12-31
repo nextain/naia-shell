@@ -47,6 +47,8 @@ import { NAIA_WEB_BASE_URL } from "../../lib/config";
 import { setLocale } from "../../lib/i18n";
 import { naiaWebUrl } from "../../lib/naia-instance-urls";
 import { setWebAssetsModeForTests } from "../../lib/web-runtime/web-assets";
+import { useAppStore } from "../../stores/app";
+import { creationRequested, setCreationRequested } from "../../apps/discover/creation";
 import { WEB_REMOTE_KEY_STORAGE_KEY } from "../../lib/web-runtime/web-auth";
 import { SettingsTab } from "../SettingsTab";
 
@@ -58,6 +60,12 @@ function gotoAvatarTab() {
 	);
 	expect(btn).not.toBeNull();
 	fireEvent.click(btn as HTMLButtonElement);
+	const types = document.querySelector('[data-avatar-page="type"]');
+	if (types) fireEvent.click(types);
+	const provider = document.querySelector("#avatar-provider") as HTMLSelectElement;
+	if (provider.value !== "naia-video-avatar") {
+		fireEvent.change(provider, { target: { value: "naia-video-avatar" } });
+	}
 }
 
 describe("SettingsTab NVA creator open_url regression", () => {
@@ -79,7 +87,7 @@ describe("SettingsTab NVA creator open_url regression", () => {
 		vi.restoreAllMocks();
 	});
 
-	it("opens Naia Studio synchronously via window.open in authenticated Web mode", () => {
+	it("opens Avatars & Themes creator synchronously inside the shell in authenticated Web mode", async () => {
 		setWebAssetsModeForTests(true);
 		localStorage.setItem(WEB_REMOTE_KEY_STORAGE_KEY, "naia_test_key_1234567890");
 		const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
@@ -87,27 +95,25 @@ describe("SettingsTab NVA creator open_url regression", () => {
 		render(<SettingsTab />);
 		gotoAvatarTab();
 
-		const createBtn = screen.getByRole("button", { name: "NVA 아바타 만들기" });
+		const createBtn = await screen.findByRole("button", { name: "NVA 아바타 만들기" });
 		fireEvent.click(createBtn);
 
-		expect(openSpy).toHaveBeenCalledTimes(1);
-		expect(openSpy).toHaveBeenCalledWith(
-			EXPECTED_STUDIO_URL,
-			"_blank",
-			"noopener,noreferrer",
-		);
+		expect(openSpy).not.toHaveBeenCalled();
+		expect(useAppStore.getState().activeApp).toBe("land.naia.studio");
+		expect(creationRequested()).toBe(true);
+		setCreationRequested(false);
 		expect(mockOpenUrl).not.toHaveBeenCalled();
 		expect(mockOpenWebLoginPrompt).not.toHaveBeenCalled();
 	});
 
-	it("keeps web login prompt guard when unauthenticated in Web mode", () => {
+	it("keeps web login prompt guard when unauthenticated in Web mode", async () => {
 		setWebAssetsModeForTests(true);
 		const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
 
 		render(<SettingsTab />);
 		gotoAvatarTab();
 
-		const createBtn = screen.getByRole("button", { name: "NVA 아바타 만들기" });
+		const createBtn = await screen.findByRole("button", { name: "NVA 아바타 만들기" });
 		fireEvent.click(createBtn);
 
 		expect(mockOpenWebLoginPrompt).toHaveBeenCalledTimes(1);
@@ -116,14 +122,14 @@ describe("SettingsTab NVA creator open_url regression", () => {
 		expect(mockOpenUrl).not.toHaveBeenCalled();
 	});
 
-	it("uses Tauri openUrl in desktop mode", () => {
+	it("uses Tauri openUrl in desktop mode", async () => {
 		setWebAssetsModeForTests(false);
 		const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
 
 		render(<SettingsTab />);
 		gotoAvatarTab();
 
-		const createBtn = screen.getByRole("button", { name: "NVA 아바타 만들기" });
+		const createBtn = await screen.findByRole("button", { name: "NVA 아바타 만들기" });
 		fireEvent.click(createBtn);
 
 		expect(mockOpenUrl).toHaveBeenCalledTimes(1);

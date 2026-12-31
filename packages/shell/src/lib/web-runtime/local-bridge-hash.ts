@@ -42,6 +42,43 @@ export function parseLoopbackBridgeBaseUrl(raw: string | null | undefined): stri
 	return `${parsed.protocol}//${parsed.host}`;
 }
 
+const TRUSTED_OFFICIAL_RELAY_HOSTS = new Set<string>([
+	"api.naia.land",
+	"api-dev.naia.land",
+]);
+
+/**
+ * Returns true only for trusted official Naia relay endpoints (`wss://api.naia.land`,
+ * `wss://api-dev.naia.land`) or loopback `ws://127.0.0.1:*` / `ws://localhost:*`
+ * used in local/automated tests. Rejects arbitrary third-party relay origins to
+ * prevent remote-bridge hijacking from untrusted deep-links.
+ */
+export function isTrustedAutoPairRelayUrl(
+	raw: string | null | undefined,
+): boolean {
+	const candidate = typeof raw === "string" ? raw.trim() : "";
+	if (!candidate) return false;
+	let parsed: URL;
+	try {
+		parsed = new URL(candidate);
+	} catch {
+		return false;
+	}
+	if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+		return false;
+	}
+	const host = parsed.hostname.toLowerCase();
+	if (parsed.protocol === "wss:") {
+		if (!TRUSTED_OFFICIAL_RELAY_HOSTS.has(host)) return false;
+		if (parsed.port && parsed.port !== "443") return false;
+		return true;
+	}
+	if (parsed.protocol === "ws:") {
+		return host === "127.0.0.1" || host === "localhost" || host === "[::1]";
+	}
+	return false;
+}
+
 let pendingHashDiscovery: LocalBridgeHashDiscovery | null = null;
 
 function parseAndScrubLocalBridgeHash(

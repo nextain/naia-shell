@@ -22,7 +22,7 @@ describe("StudioApp (land.naia.studio native built-in wrapper)", () => {
 	it("renders sandboxed studio iframe and semantic <output> status banner", () => {
 		render(<StudioApp environment="development" locale="ko" />);
 
-		const iframe = screen.getByTitle("Naia Studio") as HTMLIFrameElement;
+		const iframe = screen.getByTitle("Avatars & Themes") as HTMLIFrameElement;
 		expect(iframe.src).toBe("https://dev.naia.land/ko/studio?embed=shell");
 		expect(iframe.getAttribute("sandbox")).toContain("allow-scripts");
 		expect(iframe.getAttribute("sandbox")).toContain("allow-same-origin");
@@ -34,7 +34,7 @@ describe("StudioApp (land.naia.studio native built-in wrapper)", () => {
 	it("derives studio environment from window.location.origin when environment prop is omitted", () => {
 		render(<StudioApp locale="ko" />);
 
-		const iframe = screen.getByTitle("Naia Studio") as HTMLIFrameElement;
+		const iframe = screen.getByTitle("Avatars & Themes") as HTMLIFrameElement;
 		expect(iframe.src).toBe("https://dev.naia.land/ko/studio?embed=shell");
 	});
 
@@ -58,7 +58,7 @@ describe("StudioApp (land.naia.studio native built-in wrapper)", () => {
 		expect(header?.style.gap).toBe("12px");
 		expect(header?.style.padding).toBe("8px 16px");
 
-		const iframe = screen.getByTitle("Naia Studio") as HTMLIFrameElement;
+		const iframe = screen.getByTitle("Avatars & Themes") as HTMLIFrameElement;
 		expect(iframe.style.display).toBe("block");
 		expect(iframe.style.width).toBe("100%");
 		expect(iframe.style.height).toBe("100%");
@@ -271,7 +271,7 @@ describe("StudioApp (land.naia.studio native built-in wrapper)", () => {
 		expect(drawer.textContent).not.toContain("`");
 	});
 
-	it("does not render a duplicate '나이아 스튜디오' title inside the app header toolbar", () => {
+	it("does not render a duplicate avatar-theme title inside the app header toolbar", () => {
 		render(<StudioApp environment="development" locale="ko" />);
 
 		const section = screen.getByTestId("naia-studio-app");
@@ -279,7 +279,7 @@ describe("StudioApp (land.naia.studio native built-in wrapper)", () => {
 		expect(header).not.toBeNull();
 		expect(header?.querySelector("h1")).toBeNull();
 		expect(
-			screen.queryByRole("heading", { name: /나이아 스튜디오/ }),
+			screen.queryByRole("heading", { name: /아바타 & 테마|나이아 스튜디오/ }),
 		).toBeNull();
 		expect(header?.textContent).not.toContain("🎬");
 

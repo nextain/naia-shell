@@ -388,16 +388,16 @@ describe("CloudDriveSyncApp", () => {
 		) as HTMLInputElement;
 		expect(folderInput.value).toBe("NaiaADK");
 		fireEvent.change(folderInput, {
-			target: { value: "/Documents/../NaiaADK/luke-adk/" },
+			target: { value: "/Documents/../NaiaADK/naia-adk/" },
 		});
-		expect(folderInput.value).toBe("/Documents/../NaiaADK/luke-adk/");
+		expect(folderInput.value).toBe("/Documents/../NaiaADK/naia-adk/");
 
 		fireEvent.click(screen.getByRole("button", { name: /미리보기/i }));
 		await vi.waitFor(() => {
 			expect(spyFactory).toHaveBeenCalledWith(
 				"onedrive",
 				"tok-folder-test",
-				"Documents/NaiaADK/luke-adk",
+				"Documents/NaiaADK/naia-adk",
 			);
 		});
 		localStorage.clear();

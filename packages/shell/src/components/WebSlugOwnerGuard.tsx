@@ -4,6 +4,7 @@ import {
 	startWebLoginRedirect,
 } from "../lib/web-runtime/web-auth";
 import type { SlugOwnershipDecision } from "../lib/web-runtime/web-slug-guard";
+import { controlFontSize, scaledFontSize } from "../lib/ui-font-scale";
 
 interface WebSlugOwnerGuardProps {
 	decision: Exclude<SlugOwnershipDecision, { status: "none" } | { status: "authorized" }>;
@@ -73,7 +74,7 @@ export function WebSlugOwnerGuard({ decision }: WebSlugOwnerGuardProps) {
 						display: "inline-block",
 						padding: "4px 12px",
 						borderRadius: 999,
-						fontSize: 12,
+						fontSize: scaledFontSize(12),
 						fontWeight: 600,
 						background: "rgba(99, 102, 241, 0.2)",
 						color: "#a5b4fc",
@@ -82,13 +83,13 @@ export function WebSlugOwnerGuard({ decision }: WebSlugOwnerGuardProps) {
 				>
 					🔒 naia.land/visual-agent/{slug}
 				</div>
-				<h1 style={{ margin: "0 0 10px", fontSize: 20, fontWeight: 700 }}>
+				<h1 style={{ margin: "0 0 10px", fontSize: scaledFontSize(20), fontWeight: 700 }}>
 					{title}
 				</h1>
 				<p
 					style={{
 						margin: "0 0 22px",
-						fontSize: 13.5,
+						fontSize: scaledFontSize(13.5),
 						lineHeight: 1.6,
 						color: "#94a3b8",
 					}}
@@ -98,7 +99,7 @@ export function WebSlugOwnerGuard({ decision }: WebSlugOwnerGuardProps) {
 				<div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
 					{(decision.status === "login_required" ||
 						decision.status === "forbidden_not_owner") && (
-						<button
+						<button data-track-id="web.web-slug-owner-guard.web-slug-owner-login-btn"
 							type="button"
 							data-testid="web-slug-owner-login-btn"
 							onClick={handleOwnerLogin}
@@ -110,14 +111,14 @@ export function WebSlugOwnerGuard({ decision }: WebSlugOwnerGuardProps) {
 								background: "linear-gradient(135deg, #6366f1, #4f46e5)",
 								color: "#ffffff",
 								fontWeight: 700,
-								fontSize: 14,
+								fontSize: controlFontSize(14),
 								cursor: "pointer",
 							}}
 						>
 							{t("slugGuard.loginAsOwner")}
 						</button>
 					)}
-					<button
+					<button data-track-id="web.web-slug-owner-guard.web-slug-go-public-app-btn"
 						type="button"
 						data-testid="web-slug-go-public-app-btn"
 						onClick={goToPublicApp}
@@ -129,7 +130,7 @@ export function WebSlugOwnerGuard({ decision }: WebSlugOwnerGuardProps) {
 							background: "rgba(30, 41, 59, 0.65)",
 							color: "#e2e8f0",
 							fontWeight: 600,
-							fontSize: 13,
+							fontSize: controlFontSize(13),
 							cursor: "pointer",
 						}}
 					>

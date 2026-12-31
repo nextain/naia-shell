@@ -10,9 +10,7 @@ import {
 	toAssetUrl,
 	toLocalBlobUrl,
 	writeAgentKeyStrictAtPath,
-	writeNaiaConfig,
 	writeNaiaConfigAtPath,
-	writeSlotsManifest,
 } from "../lib/adk-store";
 import {
 	DEFAULT_NVA_MODEL,
@@ -21,7 +19,10 @@ import {
 import { selectOnboardingBackground } from "../lib/background-selection";
 import { detectGpuVramGb } from "../lib/capabilities/gpu";
 import {
-	getDefaultDragonVoiceForLocale,
+	DEFAULT_PULIP_VOICE,
+	isPulipVoiceSelector,
+} from "../lib/tts/pulip-tts";
+import {
 	getRecommendedDragonVoicesForLocale,
 	getTtsProviderMeta,
 } from "../lib/tts/registry";
@@ -35,13 +36,11 @@ import {
 } from "../lib/chat-service";
 import {
 	type AppConfig,
-	DEFAULT_LOCAL_VOICE_HOST,
 	LAB_GATEWAY_URL,
 	NAIA_WEB_BASE_URL,
 	getNaiaKey,
 	hasNaiaKeySecure,
 	loadConfig,
-	saveConfig,
 	saveConfigSecure,
 } from "../lib/config";
 import {
@@ -52,7 +51,7 @@ import { type Locale, type TranslationKey, getLocale, t } from "../lib/i18n";
 import { isKioskDemo } from "../lib/kiosk-demo/flag";
 import {
 	buildDesktopOAuthLoginParams,
-	isMasWebCore,
+	isDesktopWebCore,
 } from "../lib/web-runtime/mas-web-core";
 import {
 	fetchLabBalancePayload,
@@ -71,6 +70,7 @@ import {
 	defaultClipOf,
 	parseNvaManifest,
 	resolveNvaAssetPath,
+	resolveNvaStackedClip,
 } from "../lib/nva";
 import { OAUTH_CALLBACK_URL } from "../lib/oauth-callback-url";
 import {
@@ -79,7 +79,6 @@ import {
 	makeOnboardingSession,
 } from "../lib/onboarding-core";
 import {
-	deleteSecretKey,
 	getSecureStorePath,
 	saveSecretKeyAtPath,
 } from "../lib/secure-store";
@@ -89,19 +88,23 @@ import {
 	effectiveMainRole,
 } from "../lib/slots/model";
 import { beginUsageLogin, finishUsageLogin, usage } from "../lib/usage-runtime";
-import { voiceHostProfile } from "../lib/voice/host-profile";
-import {
-	clearLocalVoiceAccessToken,
-	localVoiceFacadeUrlFromReady,
-} from "../lib/voice/local-runtime";
 import {
 	WEB_BACKGROUND_ASSETS,
 	WEB_DEFAULT_BACKGROUND,
+	getBundledVrmThumbnailUrl,
 	getMediaFormatBadge,
+	getWebNvaThumbnailCandidates,
 	getWebNvaThumbnailUrl,
 	isWebMode,
-	resolveWebPublicAssetUrl,
+	usesWebAgentCore,
 } from "../lib/web-runtime/web-assets";
+import {
+	extractAvatarThumbnailUrlFromFile,
+	primeAvatarThumbnail,
+	readWebNvaThumbnailUrl,
+	readWebVrmThumbnailUrl,
+} from "../lib/avatar-thumbnails";
+import { AvatarThumb } from "./AvatarThumb";
 import { getWebAuthenticatedUserId, startWebLoginRedirect } from "../lib/web-runtime/web-auth";
 import { clearWebResetPendingOnboarding } from "../lib/web-runtime/web-reset";
 import {
@@ -111,7 +114,6 @@ import {
 import { checkWebGpu, readNavigatorGpu } from "../lib/web-runtime/webgpu-check";
 import { useAppStore } from "../stores/app";
 import { useAvatarStore } from "../stores/avatar";
-import { useCascadeAvatarStore } from "../stores/cascade-avatar";
 import { useChatStore } from "../stores/chat";
 
 type Step =
@@ -275,15 +277,36 @@ function BackgroundThumbnail({
 
 function NvaThumbnail({ path, label }: { path: string; label: string }) {
 	const [preview, setPreview] = useState<BgOption | null>(null);
+	const [uploadedThumbUrl, setUploadedThumbUrl] = useState<string | null>(null);
 	const bundleName = path.split(/[/\\]/).filter(Boolean).pop()?.toLowerCase();
 	const isLiveActionNaia =
 		bundleName === "naia" || label.trim().toLowerCase() === "naia";
-	const webThumbUrl = isWebMode()
-		? getWebNvaThumbnailUrl(bundleName ?? "")
-		: null;
+	const webCandidates = usesWebAgentCore()
+		? Array.from(
+				new Set([
+					...(getWebNvaThumbnailUrl(bundleName ?? "")
+						? [getWebNvaThumbnailUrl(bundleName ?? "")!]
+						: []),
+					...getWebNvaThumbnailCandidates(bundleName ?? ""),
+				]),
+			)
+		: [];
 
 	useEffect(() => {
-		if (webThumbUrl) return;
+		if (!usesWebAgentCore() || webCandidates.length > 0) return;
+		let disposed = false;
+		void readWebNvaThumbnailUrl(path)
+			.then((url) => {
+				if (!disposed) setUploadedThumbUrl(url);
+			})
+			.catch(() => {});
+		return () => {
+			disposed = true;
+		};
+	}, [path, webCandidates.length]);
+
+	useEffect(() => {
+		if (usesWebAgentCore()) return;
 		let disposed = false;
 		const adkPath = getAdkPath();
 		if (!adkPath) return;
@@ -304,12 +327,7 @@ function NvaThumbnail({ path, label }: { path: string; label: string }) {
 					),
 				);
 				const defaultIdleClip = defaultClipOf(manifest).video;
-				const normalizedIdle = defaultIdleClip
-					.replace(/\\/g, "/")
-					.replace(/^\/+/, "");
-				const stackedRel =
-					manifest.stacked_alpha?.clips?.[normalizedIdle] ??
-					manifest.stacked_alpha?.clips?.[defaultIdleClip];
+				const stackedRel = resolveNvaStackedClip(manifest, defaultIdleClip);
 				// On WebKit/WKWebView where VP9+Alpha .webm fails to decode, prefer static
 				// poster image (`idle.webp` / `speech/neutral-head.png`) or stacked MP4.
 				const isAppleWebKit =
@@ -357,12 +375,18 @@ function NvaThumbnail({ path, label }: { path: string; label: string }) {
 		return () => {
 			disposed = true;
 		};
-	}, [label, path, webThumbUrl]);
+	}, [label, path]);
 
-	if (webThumbUrl) {
+	if (usesWebAgentCore()) {
+		const candidates =
+			webCandidates.length > 0
+				? webCandidates
+				: uploadedThumbUrl
+					? [uploadedThumbUrl]
+					: [];
 		return (
-			<img
-				src={webThumbUrl}
+			<AvatarThumb
+				candidates={candidates}
 				alt={label}
 				className="onboarding-step__avatar-img"
 			/>
@@ -464,16 +488,8 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 	const [webVoices, setWebVoices] = useState<SpeechSynthesisVoice[]>([]);
 	const [voicePreviewing, setVoicePreviewing] = useState(false);
 	const [localVoiceEnabled, setLocalVoiceEnabled] = useState(false);
-	const [localVoiceBusy, setLocalVoiceBusy] = useState(false);
+	const [localVoiceBusy] = useState(false);
 	const [localVoiceMsg, setLocalVoiceMsg] = useState("");
-	const [localVoiceInstallation, setLocalVoiceInstallation] = useState<{
-		phase: string;
-		canStart: boolean;
-		ready: boolean;
-		summary: string;
-		steps: Array<{ actionAvailable: boolean }>;
-	} | null>(null);
-	const localVoiceInstallationRequestRef = useRef(0);
 	// Auth payload from OAuth — held until wizard completes
 	const [naiaAuthPayload, setNaiaAuthPayload] =
 		useState<NaiaAuthPayload | null>(null);
@@ -491,7 +507,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 	const naiaTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const loginAdkPathRef = useRef<string | null>(null);
 	const latestRef = useRef<OnboardingSnapshot | null>(null);
-	const webMode = isWebMode();
+	const webMode = usesWebAgentCore();
 	const onboardingGpuSummary = webMode
 		? webGpuSupported === true
 			? t("onboard.connect.webGpuSupported")
@@ -511,7 +527,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 			: t("onboard.connect.vramCloud");
 
 	useEffect(() => {
-		if (isWebMode()) {
+		if (usesWebAgentCore()) {
 			let active = true;
 			const gpu = readNavigatorGpu();
 			if (!gpu) {
@@ -627,13 +643,8 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 	const cloudVoices =
 		recommendedCloudVoices.length > 0 ? recommendedCloudVoices : allCloudVoices;
 
-	// 로그인하면 기본 목소리를 현재 UI 언어의 드래곤 대표 목소리로 둔다(브라우저 목소리를 직접 고르면 그쪽이 이김).
-	useEffect(() => {
-		if (naiaLoginDone && !cloudVoice && !webVoiceURI) {
-			const localeDefault = getDefaultDragonVoiceForLocale(currentUiLocale);
-			setCloudVoice(localeDefault || cloudVoices[0]?.id || "");
-		}
-	}, [naiaLoginDone, cloudVoice, webVoiceURI, currentUiLocale, cloudVoices]);
+	// 기본 온보딩 음성은 모든 언어에서 무료 풀잎TTS(서리)로 통일한다.
+	// 유료 드래곤 음성(cloudVoice)이나 OS 음성(webVoiceURI)은 사용자가 명시적으로 고를 때만 적용된다.
 
 	async function previewCloudVoice(voice: string) {
 		const naiaKey =
@@ -659,152 +670,15 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 		}
 	}
 
-	async function refreshVoxCpm2InstallationForOnboarding(): Promise<{
-		phase: string;
-		canStart: boolean;
-		ready: boolean;
-		summary: string;
-		steps: Array<{ actionAvailable: boolean }>;
-	} | null> {
-		const generation = ++localVoiceInstallationRequestRef.current;
-		try {
-			const status = await invoke<unknown>("voxcpm2_installation_status");
-			if (generation !== localVoiceInstallationRequestRef.current) return null;
-			if (
-				!status ||
-				typeof status !== "object" ||
-				typeof (status as { phase?: unknown }).phase !== "string" ||
-				typeof (status as { canStart?: unknown }).canStart !== "boolean" ||
-				typeof (status as { ready?: unknown }).ready !== "boolean" ||
-				typeof (status as { summary?: unknown }).summary !== "string" ||
-				!Array.isArray((status as { steps?: unknown }).steps)
-			) {
-				return null;
-			}
-			const installation = status as {
-				phase: string;
-				canStart: boolean;
-				ready: boolean;
-				summary: string;
-				steps: Array<{ actionAvailable: boolean }>;
-			};
-			setLocalVoiceInstallation(installation);
-			return installation;
-		} catch {
-			if (generation !== localVoiceInstallationRequestRef.current) return null;
-			setLocalVoiceInstallation(null);
-			return null;
-		}
-	}
-
-	useEffect(() => {
-		if (detectedVramGb != null && detectedVramGb >= 6) {
-			void refreshVoxCpm2InstallationForOnboarding();
-		}
-	}, [detectedVramGb]);
-
 	/**
-	 * Actually starts/stops the local VoxCPM2 runtime (same start_voxcpm2 /
-	 * stop_voxcpm2 lifecycle SettingsTab's Voice toggle uses) instead of only
-	 * saving a preference flag — a saved-but-never-started flag would be a
-	 * false "ready" state (WNV-06).
+	 * VoxCPM2 local GPU voice is retired from service onboarding.
+	 * Selecting local voice configures free browser-native PulipTTS ("pulip")
+	 * with zero GPU runtime installation or start_voxcpm2 calls.
 	 */
 	async function toggleLocalVoice() {
 		if (localVoiceBusy) return;
 		setLocalVoiceMsg("");
-		if (localVoiceEnabled) {
-			setLocalVoiceBusy(true);
-			try {
-				clearLocalVoiceAccessToken();
-				await invoke("stop_voxcpm2");
-			} catch {
-				/* best-effort teardown — onboarding never blocks on this */
-			} finally {
-				useCascadeAvatarStore.getState().setLocalFacadeUrl(null);
-				setLocalVoiceEnabled(false);
-				setLocalVoiceBusy(false);
-			}
-			return;
-		}
-		if (detectedVramGb == null || detectedVramGb < 6) return;
-		if (!naiaLoginDone) {
-			setLocalVoiceMsg(t("settings.ttsNaiaRequired"));
-			return;
-		}
-		setLocalVoiceBusy(true);
-		try {
-			let installation = await refreshVoxCpm2InstallationForOnboarding();
-			if (!installation?.canStart) {
-				setLocalVoiceMsg(t("voice.hostEngineInstalling"));
-				await invoke("install_voxcpm2_runtime");
-				installation = await refreshVoxCpm2InstallationForOnboarding();
-				if (!installation?.canStart)
-					throw new Error("voxcpm2_installation_verification_failed");
-			}
-			// Mirror SettingsTab's selection transaction (config → naia config →
-			// slots manifest → start). Onboarding used to call start_voxcpm2 with
-			// NO manifest, so Rust's profile gate failed with
-			// voxcpm2_profile_manifest_not_ready, and the voice choice never
-			// reached the persisted config (TTS stayed off after onboarding) —
-			// #455. During onboarding the config file may not exist yet, so build
-			// on a minimal base; the final completeWith snapshot merges over it.
-			const naiaKeyForVoice =
-				loadConfig()?.naiaKey ??
-				localStorage.getItem("naia-remote-key") ??
-				undefined;
-			const voiceConfig = {
-				...(loadConfig() ?? ({} as AppConfig)),
-				localVoiceEnabled: true,
-				ttsProvider: "naia-local-voice" as const,
-				ttsEnabled: true,
-				vllmTtsHost: DEFAULT_LOCAL_VOICE_HOST,
-			} as AppConfig;
-			saveConfig(voiceConfig);
-			await writeNaiaConfig({
-				...voiceConfig,
-				...(naiaKeyForVoice ? { naiaKey: naiaKeyForVoice } : {}),
-			} as unknown as Record<string, unknown>);
-			await writeSlotsManifest(
-				{
-					...voiceConfig,
-					...(naiaKeyForVoice ? { naiaKey: naiaKeyForVoice } : {}),
-				},
-				detectedVramGb ?? undefined,
-			);
-			// A resolved CASCADE_READY payload only proves ports were bound — Rust
-			// checks the facade too, so re-confirm readiness the same way
-			// SettingsTab's startCascadeAndConfirm does before trusting "ready".
-			const host = await voiceHostProfile();
-			const ready = await invoke<string>("start_voxcpm2", {
-				expectedLoaderProfile: host.profile,
-				// 온보딩 시점에는 고른 카드가 없다. 세 호출부의 인자를 같게 둬야
-				// 나중에 한 곳만 다르게 동작하지 않는다 (#537).
-				gpuIndex: null,
-			});
-			const afterStart = await refreshVoxCpm2InstallationForOnboarding();
-			if (!afterStart?.ready) {
-				setLocalVoiceMsg(t("settings.localVoiceInstallFailed"));
-				return;
-			}
-			useCascadeAvatarStore
-				.getState()
-				.setLocalFacadeUrl(localVoiceFacadeUrlFromReady(ready));
-			setLocalVoiceEnabled(true);
-		} catch (error) {
-			const errorCode =
-				error instanceof Error ? error.message.trim() : String(error).trim();
-			if (errorCode === "voxcpm2_naia_member_login_required") {
-				await deleteSecretKey("naiaKey");
-				localStorage.removeItem("naia-remote-key");
-				setNaiaLoginDone(false);
-				setLocalVoiceEnabled(false);
-				setLocalVoiceMsg(t("settings.ttsNaiaRequired"));
-			} else {
-				setLocalVoiceMsg(t("settings.localVoiceInstallFailed"));
-			}
-		} finally {
-			setLocalVoiceBusy(false);
-		}
+		setLocalVoiceEnabled((prev) => !prev);
 	}
 
 	// UC12 step-flow graft(step2): isNewCore 일 때 assets/단계 전이/auth 를 core 컨트롤러 경유(mirror).
@@ -906,7 +780,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 
 	// Load VRM list from naia-settings (newCore: core 가 LISTING 소유 → path 만 사용; 웹판은 listNaiaAssets 카탈로그 사용)
 	useEffect(() => {
-		const c = isWebMode() ? null : core();
+		const c = usesWebAgentCore() ? null : core();
 		const load = c
 			? c.assets("vrm-files").then((refs) => refs.map((r) => r.path))
 			: listNaiaAssets("vrm-files");
@@ -996,7 +870,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 
 	// Load backgrounds from naia-settings (newCore: core LISTING → path; 웹판은 listNaiaAssets 정적+OPFS 목록 사용)
 	useEffect(() => {
-		const web = isWebMode();
+		const web = usesWebAgentCore();
 		const c = web ? null : core();
 		const load = c
 			? c.assets("background").then((refs) => refs.map((r) => r.path))
@@ -1265,6 +1139,32 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 		publishAvatarChoice("naia-video-avatar", path.split(/[/\\]/).pop() ?? path);
 	}
 
+	const [vrmThumbsByPath, setVrmThumbsByPath] = useState<
+		Record<string, string | null>
+	>({});
+
+	useEffect(() => {
+		if (!usesWebAgentCore() || naiaVrms.length === 0) return;
+		const customTargets = naiaVrms.filter((p) => !getBundledVrmThumbnailUrl(p));
+		if (customTargets.length === 0) return;
+		let disposed = false;
+		void (async () => {
+			const updates: Record<string, string | null> = {};
+			for (const path of customTargets) {
+				if (disposed) return;
+				const url = await readWebVrmThumbnailUrl(path);
+				if (disposed) return;
+				updates[path] = url;
+			}
+			if (!disposed && Object.keys(updates).length > 0) {
+				setVrmThumbsByPath((prev) => ({ ...prev, ...updates }));
+			}
+		})();
+		return () => {
+			disposed = true;
+		};
+	}, [naiaVrms]);
+
 	async function handleWebAvatarUpload(file: File | undefined) {
 		if (!file || avatarUploading) return;
 		const lower = file.name.toLowerCase();
@@ -1279,9 +1179,18 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 		}
 		setAvatarUploadError("");
 		setAvatarUploading(true);
+		let previewThumbUrl: string | null = null;
 		try {
+			previewThumbUrl = await extractAvatarThumbnailUrlFromFile(kind, file);
 			const storedPath = await importWebSettingsAsset(kind, file);
 			if (kind === "vrm-files") {
+				if (previewThumbUrl) {
+					primeAvatarThumbnail(storedPath, previewThumbUrl);
+					setVrmThumbsByPath((prev) => ({
+						...prev,
+						[storedPath]: previewThumbUrl,
+					}));
+				}
 				setNaiaVrms((prev) =>
 					prev.includes(storedPath) ? prev : [...prev, storedPath],
 				);
@@ -1289,10 +1198,21 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 			} else {
 				const entry =
 					storedPath.split(/[/\\]/).filter(Boolean).pop() ?? storedPath;
+				if (previewThumbUrl) {
+					primeAvatarThumbnail(storedPath, previewThumbUrl);
+					primeAvatarThumbnail(entry, previewThumbUrl);
+				}
 				setNaiaNvas((prev) => (prev.includes(entry) ? prev : [...prev, entry]));
 				handleNvaSelect(entry);
 			}
 		} catch {
+			if (previewThumbUrl?.startsWith("blob:")) {
+				try {
+					URL.revokeObjectURL(previewThumbUrl);
+				} catch {
+					// Ignore
+				}
+			}
 			setAvatarUploadError(t("onboard.character.uploadFailed"));
 		} finally {
 			setAvatarUploading(false);
@@ -1402,7 +1322,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 			provider: "",
 			model: "",
 		};
-		const web = isWebMode() && !isKioskDemo();
+		const web = usesWebAgentCore() && !isKioskDemo();
 		const catalog = auth && !web ? await fetchGatewayModelCatalog(LAB_GATEWAY_URL) : null;
 		const catalogModels = auth && web
 			? (await fetchNaiaChatModels(LAB_GATEWAY_URL)) ?? []
@@ -1462,9 +1382,13 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 			...(snapshot.localVoiceEnabled
 				? {
 						ttsEnabled: true,
-						ttsProvider: "naia-local-voice" as const,
-						localVoiceEnabled: true,
-						vllmTtsHost: DEFAULT_LOCAL_VOICE_HOST,
+						ttsProvider: "pulip" as const,
+						ttsVoice:
+							base.onboardingComplete === true &&
+							isPulipVoiceSelector(base.ttsVoice)
+								? base.ttsVoice
+								: DEFAULT_PULIP_VOICE,
+						localVoiceEnabled: false,
 					}
 				: snapshot.ttsEnabled && snapshot.cloudVoice && snapshot.naiaLoginDone
 					? {
@@ -1472,17 +1396,26 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 							ttsProvider: "nextain" as const,
 							ttsVoice: snapshot.cloudVoice,
 						}
-					: {
-						ttsEnabled: snapshot.ttsEnabled,
-						ttsProvider: snapshot.ttsEnabled
-							? !snapshot.webVoiceURI && base.ttsProvider === "nextain"
-								? ("nextain" as const)
-								: ("browser" as const)
-							: base.ttsProvider,
-						...(snapshot.ttsEnabled && snapshot.webVoiceURI
-							? { ttsVoice: snapshot.webVoiceURI }
-							: {}),
-					}),
+					: snapshot.ttsEnabled && snapshot.webVoiceURI
+						? {
+								ttsEnabled: true,
+								ttsProvider: "browser" as const,
+								ttsVoice: snapshot.webVoiceURI,
+							}
+						: snapshot.ttsEnabled
+							? {
+									ttsEnabled: true,
+									ttsProvider: "pulip" as const,
+									ttsVoice:
+										base.onboardingComplete === true &&
+										isPulipVoiceSelector(base.ttsVoice)
+											? base.ttsVoice
+											: DEFAULT_PULIP_VOICE,
+								}
+							: {
+									ttsEnabled: false,
+									ttsProvider: base.ttsProvider,
+								}),
 			...(!auth && snapshot.memoryEmbeddingProvider !== "none"
 				? { memoryEmbeddingProvider: snapshot.memoryEmbeddingProvider }
 				: {}),
@@ -1525,7 +1458,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 			// persisted writes; a late ADK switch must never redirect them to the new
 			// workspace.
 			const sourceAdkPath = getAdkPath();
-			const web = isWebMode();
+			const web = usesWebAgentCore();
 			const webKey = web ? getNaiaKey() : undefined;
 			const assertCurrentAdk = () => {
 				if (sourceAdkPath && getAdkPath() !== sourceAdkPath)
@@ -1550,7 +1483,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 			);
 			assertCurrentAdk();
 			// Write naiaKey to OS keychain so standalone naia-agent can read it.
-			if (!web && !isMasWebCore() && typeof completedFlat.naiaKey === "string")
+			if (!web && !isDesktopWebCore() && typeof completedFlat.naiaKey === "string")
 				await writeAgentKeyStrictAtPath(
 					String(completedFlat.provider || "nextain"),
 					"naiaKey",
@@ -1888,9 +1821,12 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 									{naiaVrms.map((path) => {
 										const filename = path.split(/[/\\]/).pop() ?? path;
 										const label = filename.replace(/\.vrm$/i, "");
-										const thumb = resolveWebPublicAssetUrl(
-											`/avatars/${filename.replace(/\.vrm$/i, ".webp")}`,
-										);
+										const bundledThumb = getBundledVrmThumbnailUrl(path);
+										const extractedThumb = vrmThumbsByPath[path] ?? null;
+										const thumbCandidates = [
+											extractedThumb,
+											bundledThumb,
+										].filter((u): u is string => Boolean(u));
 										const isLoading = loadingAvatarId === path;
 										return (
 											<button
@@ -1905,15 +1841,10 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 												data-usage-event="onboarding-wizard.handle-vrm-select-5.click"
 												onClick={() => handleVrmSelect(path)}
 											>
-												<img
-													src={thumb}
-													className="onboarding-step__avatar-img"
+												<AvatarThumb
+													candidates={thumbCandidates}
 													alt={label}
-													onError={(e) => {
-														(
-															e.currentTarget as HTMLImageElement
-														).style.display = "none";
-													}}
+													className="onboarding-step__avatar-img"
 												/>
 												<span className="onboarding-step__avatar-badge">
 													VRM
@@ -2299,11 +2230,6 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 							{t("onboard.complete.greeting", {
 								name: userName.trim() || t("hardkoG1a.onboarding.guest"),
 							})}
-							{localVoiceInstallation?.canStart === false && !localVoiceMsg && (
-								<p className="onboarding-step__hint onboarding-step__hint--warn">
-									{t("settings.localVoiceInstallRequired")}
-								</p>
-							)}
 						</h2>
 						<p className="onboarding-step__hint">
 							{t("onboard.complete.ready").replace(

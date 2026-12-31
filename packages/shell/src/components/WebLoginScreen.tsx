@@ -6,6 +6,7 @@ import {
 	getWebLoginBaseUrl,
 	startWebLoginRedirect,
 } from "../lib/web-runtime/web-auth";
+import { scaledFontRem } from "../lib/ui-font-scale";
 
 export interface WebLoginScreenProps {
 	authError?: string | null;
@@ -76,7 +77,7 @@ export function WebLoginScreen({
 				<h1
 					style={{
 						margin: 0,
-						fontSize: "1.4rem",
+						fontSize: scaledFontRem(1.4),
 						fontWeight: 700,
 					}}
 				>
@@ -85,7 +86,7 @@ export function WebLoginScreen({
 				<p
 					style={{
 						margin: 0,
-						fontSize: "0.95rem",
+						fontSize: scaledFontRem(0.95),
 						color: "var(--text-secondary, #a0aec0)",
 						lineHeight: 1.5,
 					}}
@@ -97,14 +98,14 @@ export function WebLoginScreen({
 						role="alert"
 						data-testid="web-login-error"
 						style={{
-							fontSize: "0.85rem",
+							fontSize: scaledFontRem(0.85),
 							color: "var(--color-error, #fc8181)",
 						}}
 					>
 						{displayedError}
 					</div>
 				)}
-				<button
+				<button data-track-id="web.web-login-screen.web-login-submit"
 					type="button"
 					data-testid="web-login-submit"
 					className="voice-preview-btn"
@@ -113,7 +114,7 @@ export function WebLoginScreen({
 					style={{
 						width: "100%",
 						padding: "12px 20px",
-						fontSize: "0.95rem",
+						fontSize: scaledFontRem(0.95),
 						fontWeight: 600,
 						cursor: redirecting ? "wait" : "pointer",
 					}}
@@ -125,7 +126,7 @@ export function WebLoginScreen({
 						data-testid="web-login-screen-credit-hint"
 						style={{
 							margin: 0,
-							fontSize: "0.82rem",
+							fontSize: scaledFontRem(0.82),
 							lineHeight: 1.45,
 							color: "var(--text-secondary, #cbd5e1)",
 						}}
@@ -136,7 +137,7 @@ export function WebLoginScreen({
 				<div
 					data-testid="web-login-base-url"
 					style={{
-						fontSize: "0.75rem",
+						fontSize: scaledFontRem(0.75),
 						color: "var(--text-muted, #718096)",
 					}}
 				>

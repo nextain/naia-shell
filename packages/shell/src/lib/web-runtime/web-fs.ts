@@ -34,20 +34,136 @@ function emitWebFsMutation(
 	}
 }
 
+export interface WebFsWriteOptions {
+	/**
+	 * Optional commit-time assertion invoked before creating/opening the file,
+	 * after `createWritable()` resolves, before atomic `move()` (or `close()`),
+	 * and after commit completes.
+	 * If it throws before commit, the staged write is aborted (never committed)
+	 * and no target file is created or modified.
+	 */
+	assertBeforeCommit?: () => void;
+	/**
+	 * Optional callback invoked only once this write has actually committed its
+	 * payload to the target path (after atomic `move()` / `close()` succeeds,
+	 * before any post-commit `assertBeforeCommit()` check throws).
+	 */
+	onCommitted?: () => void;
+	/**
+	 * Marks a direct human-initiated File Explorer UI action (New File, Save,
+	 * Rename, etc.) so `naia-bridge` `/v1/fs/*` can bypass agent approval.
+	 * NEVER set from AI agent tool execution paths.
+	 */
+	userInitiated?: boolean;
+	/**
+	 * Optional explicit CAS precondition for canonical `.ax/*.json` writes on
+	 * `naia-bridge` (`/v1/fs/write`).
+	 * - `undefined`: use default behavior (bridge cache / probe)
+	 * - `null`: explicit create-only (`If-None-Match: "*"`)
+	 * - `string`: explicit SHA-256 hex (`If-Match` / `expectedSha256`)
+	 */
+	expectedSha256?: string | null;
+}
+
+export interface WebFsActionOptions {
+	/**
+	 * Marks a direct human-initiated File Explorer UI action (New Folder, Delete,
+	 * Rename). NEVER set from AI agent tool execution paths.
+	 */
+	userInitiated?: boolean;
+}
+
+const ATOMIC_WRITE_TEMP_ROOT = ".naia-write-tmp";
+const scopedWriteCommitGuards = new Map<string, () => void>();
+const writeCommitHooks = new WeakMap<
+	() => void,
+	(path: string, fs: WebFs) => void
+>();
+
+/**
+ * Associate a commit-notification callback with a specific `assertBeforeCommit`
+ * guard function reference so callers going through shims that only forward
+ * `assertBeforeCommit` (such as `web-workspace-files.ts`) can distinguish
+ * writes that actually committed from writes aborted before commit.
+ */
+export function registerWriteCommitHook(
+	guard: (() => void) | undefined,
+	onCommitted: (path: string, fs: WebFs) => void,
+): () => void {
+	if (!guard) return () => {};
+	writeCommitHooks.set(guard, onCommitted);
+	return () => {
+		if (writeCommitHooks.get(guard) === onCommitted) {
+			writeCommitHooks.delete(guard);
+		}
+	};
+}
+
+function notifyWriteCommitted(
+	guard: (() => void) | undefined,
+	options: WebFsWriteOptions | undefined,
+	path: string,
+	fs: WebFs,
+): void {
+	try {
+		options?.onCommitted?.();
+	} catch {
+		// Commit observers must never mask commit results.
+	}
+	if (!guard) return;
+	const hook = writeCommitHooks.get(guard);
+	if (!hook) return;
+	try {
+		hook(path, fs);
+	} catch {
+		// Commit observers must never mask commit results.
+	}
+}
+
+/**
+ * Bind an `assertBeforeCommit` guard to a single normalized path for the
+ * duration of one async call (used by locked config writes whose IPC shim
+ * does not accept callback parameters). Always restored/cleared in `finally`.
+ */
+export function runWithScopedWriteCommitGuard<T>(
+	path: string,
+	guard: () => void,
+	task: () => Promise<T>,
+): Promise<T> {
+	const norm = validateAndSplitPath(path).join("/");
+	const prev = scopedWriteCommitGuards.get(norm);
+	scopedWriteCommitGuards.set(norm, guard);
+	return task().finally(() => {
+		if (prev) scopedWriteCommitGuards.set(norm, prev);
+		else scopedWriteCommitGuards.delete(norm);
+	});
+}
+
 export interface WebFs {
 	readText(path: string): Promise<string | null>; // null when absent
+	/**
+	 * Read UTF-8 text together with its CAS SHA-256 snapshot token when
+	 * supported (e.g. `local-bridge-fs.ts`). `sha256` is `null` when absent.
+	 */
+	readTextWithSha?(
+		path: string,
+	): Promise<{ text: string | null; sha256: string | null }>;
 	/** 바이너리 안전 읽기. 없으면 null. */
 	readBytes?(path: string): Promise<Uint8Array | null>;
-	writeBytes(path: string, data: string | Uint8Array): Promise<void>; // creates parent directories
+	writeBytes(
+		path: string,
+		data: string | Uint8Array,
+		options?: WebFsWriteOptions,
+	): Promise<void>; // creates parent directories
 	exists(path: string): Promise<boolean>; // file or directory
-	ensureDir(path: string): Promise<void>;
+	ensureDir(path: string, options?: WebFsActionOptions): Promise<void>;
 	/** 디렉토리 직속 항목 이름 목록. 디렉토리가 없으면 빈 배열. */
 	listEntries?(path: string): Promise<string[]>;
 	listItems?(path: string): Promise<Array<{ name: string; kind: "file" | "directory" }>>;
 	/** 파일 삭제. 이미 없으면 무시. */
-	removeFile?(path: string): Promise<void>;
+	removeFile?(path: string, options?: WebFsActionOptions): Promise<void>;
 	/** 디렉토리를 안의 것까지 삭제. 이미 없으면 무시. */
-	removeDir?(path: string): Promise<void>;
+	removeDir?(path: string, options?: WebFsActionOptions): Promise<void>;
 	/** OPFS 루트의 모든 최상위 항목을 안전하게 삭제(웹판 초기화용). */
 	clearRoot?(): Promise<void>;
 }
@@ -76,28 +192,39 @@ function isNotFoundError(e: unknown): boolean {
 	return false;
 }
 
-function isExactNotFoundError(e: unknown): boolean {
-	if (typeof DOMException !== "undefined" && e instanceof DOMException) {
-		return e.name === "NotFoundError";
-	}
-	if (e && typeof e === "object" && "name" in e) {
-		const name = (e as { name?: unknown }).name;
-		return name === "NotFoundError";
-	}
-	return false;
-}
-
 export interface WebFsWritableFileStream {
 	write(data: string | Blob): Promise<void>;
 	close(): Promise<void>;
+	abort?(): Promise<void>;
 }
 
 export interface WebFsFileHandle {
 	getFile(): Promise<{
 		text(): Promise<string>;
 		arrayBuffer?(): Promise<ArrayBuffer>;
+		size?: number;
+		lastModified?: number;
 	}>;
 	createWritable(): Promise<WebFsWritableFileStream>;
+	move?(
+		destinationDirectory: WebFsDirectoryHandle,
+		newName: string,
+	): Promise<void>;
+}
+
+function hasAtomicHandleMoveSupport(): boolean {
+	return (
+		typeof FileSystemFileHandle !== "undefined" &&
+		typeof (FileSystemFileHandle.prototype as { move?: unknown }).move ===
+			"function"
+	);
+}
+
+function createTempWriteId(): string {
+	if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+		return crypto.randomUUID();
+	}
+	return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
 export interface WebFsDirectoryHandle {
@@ -194,72 +321,171 @@ export function createOpfsWebFs(
 			}
 		},
 
-		async writeBytes(path: string, data: string | Uint8Array): Promise<void> {
+		async writeBytes(
+			path: string,
+			data: string | Uint8Array,
+			options?: WebFsWriteOptions,
+		): Promise<void> {
 			const segs = validateAndSplitPath(path);
-			let currentDir = await getRoot();
+			const norm = segs.join("/");
+			const assertBeforeCommit =
+				options?.assertBeforeCommit ?? scopedWriteCommitGuards.get(norm);
+			assertBeforeCommit?.();
+			const rootDir = await getRoot();
+			let currentDir = rootDir;
 
 			for (let i = 0; i < segs.length - 1; i++) {
+				assertBeforeCommit?.();
 				currentDir = await currentDir.getDirectoryHandle(segs[i], {
 					create: true,
 				});
 			}
 
 			const fileName = segs[segs.length - 1];
-			let isNewFile = false;
-			try {
-				await currentDir.getFileHandle(fileName, { create: false });
-			} catch (e) {
-				if (isExactNotFoundError(e)) {
-					isNewFile = true;
-				} else {
-					throw e;
+			const toWriteChunk = (): string | Blob => {
+				if (typeof data === "string") {
+					return data;
+				}
+				const buf = new ArrayBuffer(data.byteLength);
+				new Uint8Array(buf).set(data);
+				return new Blob([buf]);
+			};
+
+			// Preferred strategy: write to an isolated OPFS temp directory using
+			// the exact leaf filename, close the temp stream, re-check the commit
+			// guard, and commit via atomic `move(currentDir, fileName)`. On abort,
+			// only the isolated temp directory is removed — the target file is
+			// never created as an empty orphan and `currentDir.removeEntry` is
+			// never invoked against a shared target path.
+			if (hasAtomicHandleMoveSupport()) {
+				assertBeforeCommit?.();
+				const tempRootDir = await rootDir.getDirectoryHandle(
+					ATOMIC_WRITE_TEMP_ROOT,
+					{ create: true },
+				);
+				const tempId = createTempWriteId();
+				const tempDir = await tempRootDir.getDirectoryHandle(tempId, {
+					create: true,
+				});
+				try {
+					assertBeforeCommit?.();
+					const tempHandle = await tempDir.getFileHandle(fileName, {
+						create: true,
+					});
+					if (typeof tempHandle.move === "function") {
+						const writable = await tempHandle.createWritable();
+						let aborted = false;
+						const abortWritable = async () => {
+							if (aborted) return;
+							aborted = true;
+							if (typeof writable.abort === "function") {
+								await writable.abort().catch(() => {});
+							}
+						};
+						try {
+							assertBeforeCommit?.();
+						} catch (guardErr) {
+							await abortWritable();
+							throw guardErr;
+						}
+						let writeError: unknown = null;
+						let hasWriteError = false;
+						try {
+							await writable.write(toWriteChunk());
+						} catch (err) {
+							hasWriteError = true;
+							writeError = err;
+						}
+						if (hasWriteError) {
+							if (typeof writable.abort === "function") {
+								await abortWritable();
+							} else {
+								try {
+									await writable.close();
+								} catch {
+									// Preserve original writeError.
+								}
+							}
+							throw writeError;
+						}
+						try {
+							assertBeforeCommit?.();
+						} catch (guardErr) {
+							await abortWritable();
+							throw guardErr;
+						}
+						await writable.close();
+						assertBeforeCommit?.();
+						await tempHandle.move(currentDir, fileName);
+						notifyWriteCommitted(assertBeforeCommit, options, norm, fs);
+						assertBeforeCommit?.();
+						emitWebFsMutation(norm, "write", fs);
+						return;
+					}
+				} finally {
+					await tempRootDir
+						.removeEntry(tempId, { recursive: true })
+						.catch(() => {});
 				}
 			}
 
+			// Fallback strategy (when `FileSystemFileHandle.move()` is unavailable):
+			// write directly, abort on pre-commit error, and fail closed without
+			// calling `currentDir.removeEntry()` after a metadata snapshot so a
+			// concurrent file committed between check and delete can never be lost.
+			assertBeforeCommit?.();
 			const fileHandle = await currentDir.getFileHandle(fileName, {
 				create: true,
 			});
 
-			try {
-				const writable = await fileHandle.createWritable();
-				let writeError: unknown = null;
-				let hasWriteError = false;
-				try {
-					let chunk: string | Blob;
-					if (typeof data === "string") {
-						chunk = data;
-					} else {
-						const buf = new ArrayBuffer(data.byteLength);
-						new Uint8Array(buf).set(data);
-						chunk = new Blob([buf]);
-					}
-					await writable.write(chunk);
-				} catch (err) {
-					hasWriteError = true;
-					writeError = err;
+			const writable = await fileHandle.createWritable();
+			let aborted = false;
+			const abortWritable = async () => {
+				if (aborted) return;
+				aborted = true;
+				if (typeof writable.abort === "function") {
+					await writable.abort().catch(() => {});
 				}
+			};
+			try {
+				assertBeforeCommit?.();
+			} catch (guardErr) {
+				await abortWritable();
+				throw guardErr;
+			}
+			let writeError: unknown = null;
+			let hasWriteError = false;
+			try {
+				await writable.write(toWriteChunk());
+			} catch (err) {
+				hasWriteError = true;
+				writeError = err;
+			}
 
-				if (hasWriteError) {
+			if (hasWriteError) {
+				if (typeof writable.abort === "function") {
+					await abortWritable();
+				} else {
 					try {
 						await writable.close();
 					} catch {
 						// write 실패 시 close 실패는 무시하고 원래 writeError 보존
 					}
-					throw writeError;
 				}
-
-				await writable.close();
-			} catch (e) {
-				if (isNewFile) {
-					try {
-						await currentDir.removeEntry(fileName);
-					} catch {
-						// ignore cleanup error to preserve original error
-					}
-				}
-				throw e;
+				throw writeError;
 			}
-			emitWebFsMutation(segs.join("/"), "write", fs);
+
+			try {
+				assertBeforeCommit?.();
+			} catch (guardErr) {
+				await abortWritable();
+				throw guardErr;
+			}
+
+			await writable.close();
+			notifyWriteCommitted(assertBeforeCommit, options, norm, fs);
+			assertBeforeCommit?.();
+			emitWebFsMutation(norm, "write", fs);
 		},
 
 		async exists(path: string): Promise<boolean> {
@@ -569,13 +795,21 @@ export function createMemoryWebFs(): WebFs & {
 			return new TextDecoder().decode(val);
 		},
 
-		async writeBytes(path: string, data: string | Uint8Array): Promise<void> {
+		async writeBytes(
+			path: string,
+			data: string | Uint8Array,
+			options?: WebFsWriteOptions,
+		): Promise<void> {
 			const segs = validateAndSplitPath(path);
+			const norm = segs.join("/");
+			const assertBeforeCommit =
+				options?.assertBeforeCommit ?? scopedWriteCommitGuards.get(norm);
+			assertBeforeCommit?.();
 			for (let i = 1; i < segs.length; i++) {
 				dirs.add(segs.slice(0, i).join("/"));
 			}
-			const norm = segs.join("/");
 			files.set(norm, data);
+			notifyWriteCommitted(assertBeforeCommit, options, norm, fs);
 			emitWebFsMutation(norm, "write", fs);
 		},
 
@@ -692,6 +926,12 @@ let localBridgeFs: WebFs | null = null;
 let masAdkFs: WebFs | null = null;
 let masAdkRuntime: MasAdkWebFsRuntime | null = null;
 let testFs: WebFs | null = null;
+let webFsRevision = 0;
+
+/** Monotonic counter incremented on every WebFs adapter switch (detects ABA). */
+export function getWebFsRevision(): number {
+	return webFsRevision;
+}
 
 function readFallbackAdkPath(): string | null {
 	try {
@@ -949,6 +1189,7 @@ export function createMasAdkWebFs(opts: MasAdkWebFsOptions = {}): WebFs {
 export function registerMasAdkWebFsRuntime(
 	runtime: MasAdkWebFsRuntime | null,
 ): void {
+	webFsRevision++;
 	masAdkRuntime = runtime;
 	masAdkFs = null;
 }
@@ -959,11 +1200,14 @@ export function isMasAdkWebFsActive(): boolean {
 	}
 	return (
 		import.meta.env?.MODE !== "web" &&
-		import.meta.env?.VITE_NAIA_MAS_WEB_CORE === "1"
+		(import.meta.env?.VITE_NAIA_MAS_WEB_CORE === "1" ||
+			import.meta.env?.VITE_NAIA_DESKTOP_WEB_CORE === "1" ||
+			import.meta.env?.VITE_NAIA_DESKTOP_WEB_CORE === "true")
 	);
 }
 
 export function setWebFsForTests(fs: WebFs | null): void {
+	webFsRevision++;
 	testFs = fs;
 }
 
@@ -988,6 +1232,7 @@ export function subscribeLocalBridgeWebFs(
 }
 
 export function setLocalBridgeWebFs(fs: WebFs | null): void {
+	webFsRevision++;
 	localBridgeFs = fs;
 	for (const listener of [...localBridgeWebFsListeners]) {
 		try {

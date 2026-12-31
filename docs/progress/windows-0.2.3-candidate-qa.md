@@ -44,7 +44,7 @@ pnpm -C packages/shell run tauri:installer
 
 Release process detail: `docs/progress/windows-release-process.md`.
 
-Signing keys stay outside the repo (`D:/alpha-adk/data-private/key/...`). Do not print or commit them.
+Signing keys stay outside the repo (`$NAIA_TAURI_SIGNING_KEY` / `<workspace-root>/data-private/key/...`). Do not print or commit them.
 
 ## QA checklist (product, not harness)
 

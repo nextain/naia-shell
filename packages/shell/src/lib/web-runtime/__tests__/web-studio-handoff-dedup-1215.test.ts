@@ -171,6 +171,76 @@ describe("Studio handoff avatar/theme dedup 1215", () => {
 		expect(cards2[0]?.nvaModel).toBe("jina");
 	});
 
+	it("separates two themes and the same-named source avatar across re-apply", async () => {
+		for (const id of ["lesson", "evening", null, "lesson", null]) {
+			const res = await queueStudioCard("지나", {
+				avatar_id: "av-def-jina",
+				...(id ? { theme_id: id, apply_mode: "add_slot" } : { asset_id: "av-def-jina" }),
+			});
+			expect(res).toMatchObject({ handled: true, ok: true });
+		}
+		const prefs = loadConfig()?.uiPreferences;
+		const cards = readCharacterLibrary(prefs?.b2cCardLibrary);
+		expect(cards).toHaveLength(3);
+		expect(cards.map(c => c.themeId ?? "avatar").sort()).toEqual(["avatar", "evening", "lesson"]);
+		expect(readCharacterThemes(prefs?.b2cNvaThemes)).toHaveLength(2);
+		expect(cards.find(c => c.id === prefs?.b2cActiveCardId)?.assetId).toBe("av-def-jina");
+	});
+
+	it("does not let add_slot without theme_id overwrite an explicit theme slot sharing the same avatar", async () => {
+		await queueStudioCard("지나", {
+			apply_mode: "add_slot",
+			theme_id: "lesson",
+			avatar_id: "av-def-jina",
+			asset_id: "av-def-jina",
+			background_video: "naia-autumn-office-live.mp4",
+		});
+		await queueStudioCard("지나", {
+			apply_mode: "add_slot",
+			avatar_id: "av-def-jina",
+			asset_id: "av-def-jina",
+		});
+		const prefs = loadConfig()?.uiPreferences;
+		const cards = readCharacterLibrary(prefs?.b2cCardLibrary);
+		expect(cards).toHaveLength(2);
+		expect(cards.find((c) => c.themeId === "lesson")?.name).toBe("지나");
+		expect(readCharacterThemes(prefs?.b2cNvaThemes).find((t) => t.id === "lesson")?.backgroundVideo).toBe(
+			"naia-autumn-office-live.mp4",
+		);
+	});
+
+	it("preserves a theme's changed background on re-apply without background override", async () => {
+		await queueStudioCard("지나", {
+			apply_mode: "add_slot",
+			theme_id: "lesson",
+			avatar_id: "av-def-jina",
+			background_video: "naia-autumn-office-live.mp4",
+		});
+		// Simulate user switching this theme's saved background inside the shell
+		const cfg = loadConfig()!;
+		const themes = readCharacterThemes(cfg.uiPreferences?.b2cNvaThemes).map((t) =>
+			t.id === "lesson" ? { ...t, backgroundVideo: "naia-sky-garden-live.mp4" } : t,
+		);
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({
+				...cfg,
+				backgroundVideo: "naia-sky-garden-live.mp4",
+				uiPreferences: { ...cfg.uiPreferences, b2cNvaThemes: themes },
+			}),
+		);
+		await queueStudioCard("지나", {
+			apply_mode: "add_slot",
+			theme_id: "lesson",
+			avatar_id: "av-def-jina",
+		});
+		const after = loadConfig()!;
+		expect(after.backgroundVideo).toBe("naia-sky-garden-live.mp4");
+		expect(
+			readCharacterThemes(after.uiPreferences?.b2cNvaThemes).find((t) => t.id === "lesson")?.backgroundVideo,
+		).toBe("naia-sky-garden-live.mp4");
+	});
+
 	it("keeps distinct characters (jina vs minho) in separate slots", async () => {
 		await queueStudioCard("지나", {
 			apply_mode: "add_slot",

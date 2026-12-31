@@ -11,6 +11,11 @@ on:
         options:
           - dev
           - prod
+      release_ref:
+        description: Optional pinned release tag or git ref (empty = current workflow ref)
+        required: false
+        type: string
+        default: ""
 
 concurrency:
   group: build-mobile-${{ github.workflow }}-${{ github.ref }}
@@ -28,7 +33,29 @@ jobs:
       CAPACITOR_STAGE_DIR: /tmp/naia-capacitor-android
 
     steps:
+      - name: Validate optional release_ref input
+        shell: bash
+        env:
+          INPUT_RELEASE_REF: ${{ inputs.release_ref }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_RELEASE_REF" ]; then
+            if ! [[ "$INPUT_RELEASE_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$ ]] \
+              || [[ "$INPUT_RELEASE_REF" == *".."* ]] \
+              || [[ "$INPUT_RELEASE_REF" == *"//"* ]] \
+              || [[ "$INPUT_RELEASE_REF" == *"@{"* ]] \
+              || [[ "$INPUT_RELEASE_REF" == *. ]] \
+              || [[ "$INPUT_RELEASE_REF" == */ ]] \
+              || [[ "$INPUT_RELEASE_REF" == *.lock ]] \
+              || [[ "$INPUT_RELEASE_REF" == *.lock/* ]]; then
+              echo "::error::Invalid release_ref input"
+              exit 1
+            fi
+          fi
+
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ inputs.release_ref }}
 
       - name: Set up Java 21
         uses: actions/setup-java@v4
@@ -71,7 +98,7 @@ jobs:
           set -euo pipefail
           git init ../naia-agent
           git -C ../naia-agent remote add origin https://github.com/nextain/naia-agent.git
-          git -C ../naia-agent fetch --depth 1 origin b5adafd97024980a083e8dfc23fa8f4272dbb88e
+          git -C ../naia-agent fetch --depth 1 origin "$(node -p 'require("./packages/shell/agent-pairing.json").webAgentCommit')"
           git -C ../naia-agent checkout --detach FETCH_HEAD
           git clone https://github.com/nextain/naia-adk.git ../naia-adk
           pnpm --dir ../naia-adk install --filter @naia-adk/dashboard... --no-frozen-lockfile
@@ -87,6 +114,27 @@ jobs:
         run: |
           ./node_modules/.bin/vite build --mode web --outDir dist-web
           test -f dist-web/index.html
+
+      - name: Generate pinned bundle-manifest.json for dist-web
+        shell: bash
+        env:
+          INPUT_RELEASE_REF: ${{ inputs.release_ref }}
+          DEFAULT_REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          RESOLVED_TAG="${INPUT_RELEASE_REF:-${DEFAULT_REF_NAME:-main}}"
+          COMMIT_SHA="$(git rev-parse HEAD)"
+          BUILT_AT="$(TZ=UTC git show -s --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd HEAD)"
+          SHELL_VERSION=$(node -p 'require("./packages/shell/package.json").version')
+          node packages/shell/scripts/generate-bundle-manifest.mjs \
+            --out-dir packages/shell/dist-web \
+            --target mobile \
+            --release-tag "$RESOLVED_TAG" \
+            --git-sha "$COMMIT_SHA" \
+            --built-at "$BUILT_AT" \
+            --shell-version "$SHELL_VERSION" \
+            --min-bridge-version "2.0.0"
+          test -f packages/shell/dist-web/bundle-manifest.json
 
       - name: Initialize isolated Capacitor Android project and sync dist-web
         shell: bash
@@ -156,8 +204,38 @@ jobs:
           APK_BYTES=$(stat -c%s "$OUT_APK")
           echo "Built APK: $OUT_APK (${APK_BYTES} bytes)"
           test "$APK_BYTES" -gt 100000
-          unzip -l "$OUT_APK" | grep -q "AndroidManifest.xml"
-          unzip -l "$OUT_APK" | grep -q "assets/public/index.html"
+          ENTRIES_FILE="$(mktemp)"
+          trap 'rm -f "$ENTRIES_FILE"' EXIT
+          unzip -Z1 "$OUT_APK" > "$ENTRIES_FILE"
+          for entry in \
+            "AndroidManifest.xml" \
+            "assets/public/index.html" \
+            "assets/public/bundle-manifest.json" \
+            "assets/public/nva/naia/manifest.json"; do
+            if ! grep -qxF "$entry" "$ENTRIES_FILE"; then
+              echo "::error::Missing required APK entry: $entry"
+              exit 1
+            fi
+          done
+          if grep -qxF "assets/public/tts/pulip/model.int8.onnx.gz" "$ENTRIES_FILE"; then
+            echo "Verified PulipTTS model entry: assets/public/tts/pulip/model.int8.onnx.gz"
+          elif grep -qxF "assets/public/tts/pulip/model.int8.onnx" "$ENTRIES_FILE"; then
+            echo "Verified PulipTTS model entry (aapt2 stripped .gz): assets/public/tts/pulip/model.int8.onnx"
+          else
+            echo "::error::Missing PulipTTS model entry (expected assets/public/tts/pulip/model.int8.onnx.gz or assets/public/tts/pulip/model.int8.onnx)"
+            exit 1
+          fi
+          unzip -p "$OUT_APK" assets/public/bundle-manifest.json | node -e '
+            const fs = require("node:fs");
+            const raw = fs.readFileSync(0, "utf8");
+            const parsed = JSON.parse(raw);
+            const gitSha = typeof parsed.gitSha === "string" ? parsed.gitSha.trim() : "";
+            if (!gitSha) {
+              console.error("bundle-manifest.json is missing non-empty gitSha");
+              process.exit(1);
+            }
+            console.log("Verified bundle-manifest.json gitSha:", gitSha);
+          '
 
       - name: Upload Android debug APK artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

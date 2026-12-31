@@ -1,3 +1,4 @@
+import { ShellIcon } from "../../components/ShellIcon";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Logger } from "../../lib/logger";
 import {
@@ -44,7 +45,7 @@ import {
 	replaceCardMacros,
 } from "./prompt-builder";
 import { MAX_RISUM_FILE_BYTES } from "./risum-parser";
-import { getBundledSampleCardRecords } from "./sample-cards";
+import { naiaWebUrl } from "../../lib/naia-instance-urls";
 import "./charcard.css";
 
 const TAG = "CharCardApp";
@@ -64,6 +65,13 @@ export interface CharCardAppProps {
 	storage?: CardStorageAdapter;
 	localeOverride?: string;
 	avatarImageUrl?: string;
+	/**
+	 * Show the host-only management shortcuts ("아바타 바꾸기",
+	 * "캐릭터 테마 가져오기"). Hosted iframes show them; the standalone
+	 * top-level page hides them so there are no dead controls.
+	 * Defaults to `window.parent !== window` detection.
+	 */
+	hostActionsVisible?: boolean;
 }
 
 interface PendingStorageError {
@@ -95,6 +103,51 @@ const defaultBridge: CharCardContextBridge = {
 		);
 	},
 };
+
+/**
+ * 좁은 호스트 동작: 카드 앱에서 아바타 탭의 관리 화면을 연다.
+ * '아바타 바꾸기'는 `avatar`+`nva-manage`, '캐릭터 테마 가져오기'는
+ * `avatar`+`theme-import`만 전달하고, 검증은 셸 브리지에서 한다.
+ * 복귀 앱은 신뢰된 카드 앱으로 고정한다.
+ */
+export type CharCardSettingsTab = "avatar" | "persona";
+export type CharCardSettingsFocus = "nva-manage" | "theme-import";
+
+export const CHARCARD_OPEN_SETTINGS_MESSAGE = "naia-app:open-settings-tab";
+export const CHARCARD_RETURN_APP_ID = "land.naia.charcard";
+
+export function requestOpenSettingsTab(
+	tab: CharCardSettingsTab,
+	focus?: CharCardSettingsFocus,
+	returnApp: string = CHARCARD_RETURN_APP_ID,
+): void {
+	if (typeof window === "undefined" || !window.parent) return;
+	window.parent.postMessage(
+		{ type: CHARCARD_OPEN_SETTINGS_MESSAGE, tab, focus, returnApp },
+		"*",
+	);
+}
+
+/** 설정의 카드 출처와 같은 공개 갤러리. 방문·다운로드만으로 설정은 바뀌지 않는다. */
+const CARD_DISCOVERY_LINKS = [
+	{ name: "RisuRealm", href: "https://realm.risuai.net/" },
+	{ name: "아카라이브 AI 채팅", href: "https://arca.live/b/characterai" },
+	{ name: "Chub.ai", href: "https://chub.ai/" },
+] as const;
+
+function buildStudioCreateUrl(locale: string): string {
+	const prefix = locale.split("-")[0] || "ko";
+	return naiaWebUrl(
+		`${prefix}/studio/nva/create?source=charcard&format=naia`,
+		"https://www.naia.land",
+	);
+}
+
+/** 포털 '아바타 & 테마' 공개 둘러보기(탐색). 제작은 /studio/nva/create 로 구분한다. */
+function buildAvatarThemeExploreUrl(locale: string): string {
+	const prefix = locale.split("-")[0] || "ko";
+	return naiaWebUrl(`${prefix}/naia-studio`, "https://www.naia.land");
+}
 
 function getInitialChar(name: string): string {
 	const trimmed = name.trim();
@@ -190,6 +243,7 @@ export function CharCardApp({
 	storage: injectedStorage,
 	localeOverride,
 	avatarImageUrl = "/avatars/03-OL_Woman.webp",
+	hostActionsVisible,
 }: CharCardAppProps) {
 	const locale = resolveCharCardLocale(localeOverride);
 	const msg = (
@@ -197,13 +251,10 @@ export function CharCardApp({
 		params?: Readonly<Record<string, string | number>>,
 	) => charCardText(key, params, locale);
 
-	const samples = useMemo(() => getBundledSampleCardRecords(), []);
 	const [importedCards, setImportedCards] = useState<StoredCardRecord[]>([]);
 	const [storageMode, setStorageMode] =
 		useState<CardStorageAdapter["mode"]>("indexeddb");
-	const [selectedCardId, setSelectedCardId] = useState<string>(
-		samples[0]?.id ?? "",
-	);
+	const [selectedCardId, setSelectedCardId] = useState<string>("");
 	const [greetingIndex, setGreetingIndex] = useState<number>(0);
 	const [userName, setUserName] = useState<string>("");
 	const [activeCardId, setActiveCardId] = useState<string | null>(null);
@@ -236,6 +287,38 @@ export function CharCardApp({
 	const cardRowButtonsRef = useRef<Map<string, HTMLButtonElement>>(new Map());
 	const deleteTriggerButtonRef = useRef<HTMLButtonElement>(null);
 	const cancelDeleteButtonRef = useRef<HTMLButtonElement>(null);
+	const detailHeadingRef = useRef<HTMLHeadingElement>(null);
+	const showHostActions =
+		hostActionsVisible ??
+		(typeof window !== "undefined" && window.parent !== window);
+
+	function focusSelectedCardRow() {
+		if (!selectedRecord) return;
+		const btn = cardRowButtonsRef.current.get(selectedRecord.id);
+		if (btn) {
+			btn.focus();
+			if (typeof btn.scrollIntoView === "function") {
+				btn.scrollIntoView({ block: "nearest" });
+			}
+		} else {
+			cardListRef.current?.focus();
+		}
+	}
+
+	function handleSelectCard(id: string) {
+		setErrorCode(null);
+		setSelectedCardId(id);
+		setGreetingIndex(0);
+		if (
+			typeof window !== "undefined" &&
+			typeof window.matchMedia === "function" &&
+			window.matchMedia("(max-width: 760px)").matches
+		) {
+			queueMicrotask(() => {
+				detailHeadingRef.current?.focus();
+			});
+		}
+	}
 
 	useEffect(() => {
 		let cancelled = false;
@@ -334,10 +417,7 @@ export function CharCardApp({
 		};
 	}, [pendingDeleteRecord]);
 
-	const allCards = useMemo(
-		() => [...importedCards, ...samples],
-		[importedCards, samples],
-	);
+	const allCards = importedCards;
 
 	const selectedRecord = useMemo(
 		() =>
@@ -815,9 +895,9 @@ export function CharCardApp({
 	);
 
 	return (
-		<section className="charcard-app" aria-label={msg("charcard.title")}>
+		<section className="charcard-app" aria-label={msg("charcard.title")} data-empty={storageReady && !allCards.length}>
 			<header className="charcard-app__header">
-				<div>
+				<div className="charcard-app__header-text">
 					<h1>{msg("charcard.title")}</h1>
 					<p data-testid="charcard-storage-hint">
 						{msg(
@@ -830,12 +910,14 @@ export function CharCardApp({
 				<div
 					className="charcard-app__header-actions"
 					aria-busy={!storageReady || writing}
+					aria-label={msg("charcard.toolbarLabel")}
 				>
 					<button
 						type="button"
 						className="charcard-app__btn"
 						aria-expanded={creating}
 						disabled={!storageReady || writing}
+						data-track-id="charcard.app.create_card"
 						onClick={() => setCreating((open) => !open)}
 					>
 						{msg("charcard.createButton")}
@@ -856,21 +938,30 @@ export function CharCardApp({
 								: "charcard.importPreparing",
 						)}
 					</button>
-					<button
-						type="button"
-						className="charcard-app__btn charcard-app__btn--primary"
-						disabled={!storageReady || writing || creating || !selectedRecord}
-						title={msg(
-							isCurrentCardActive
-								? "charcard.updateRoleplay"
-								: "charcard.startRoleplay",
-						)}
-						data-usage-event="char-card-app.main-merge-10.click"
-						onClick={handleStartRoleplay}
-						data-testid="charcard-start-button"
-					>
-						{msg("charcard.apply")}
-					</button>
+					{showHostActions ? (
+						<>
+							<button
+								type="button"
+								className="charcard-app__btn"
+								data-track-id="charcard.app.open_avatar"
+								onClick={() => requestOpenSettingsTab("avatar", "nva-manage")}
+								data-testid="charcard-open-avatar-button"
+								title={msg("charcard.openAvatarHint")}
+							>
+								{msg("charcard.openAvatar")}
+							</button>
+							<button
+								type="button"
+								className="charcard-app__btn"
+								data-track-id="charcard.app.open_character_theme"
+								onClick={() => requestOpenSettingsTab("avatar", "theme-import")}
+								data-testid="charcard-open-theme-button"
+								title={msg("charcard.openCharacterThemeHint")}
+							>
+								{msg("charcard.openCharacterTheme")}
+							</button>
+						</>
+					) : null}
 					<input
 						ref={fileInputRef}
 						type="file"
@@ -979,6 +1070,9 @@ export function CharCardApp({
 						if (file) void writeCard(() => handleFileImport(file));
 					}}
 				>
+					<h2 className="charcard-app__sidebar-title">
+						{msg("charcard.libraryTitle")}
+					</h2>
 					<button
 						type="button"
 						className="charcard-app__dropzone"
@@ -999,6 +1093,7 @@ export function CharCardApp({
 						tabIndex={-1}
 						className="charcard-app__list"
 						data-testid="charcard-list"
+						aria-label={msg("charcard.libraryTitle")}
 					>
 						{allCards.map((item) => {
 							const isSelected = item.id === selectedRecord?.id;
@@ -1017,11 +1112,7 @@ export function CharCardApp({
 										aria-pressed={isSelected}
 										className={`charcard-app__card-row ${isSelected ? "charcard-app__card-row--selected" : ""}`}
 										data-usage-event="char-card-app.main-merge-4.click"
-										onClick={() => {
-											setErrorCode(null);
-											setSelectedCardId(item.id);
-											setGreetingIndex(0);
-										}}
+										onClick={() => handleSelectCard(item.id)}
 										data-testid={`charcard-item-${item.id}`}
 									>
 										<CardPortrait
@@ -1044,7 +1135,7 @@ export function CharCardApp({
 												</span>
 												{isPlaying ? (
 													<span className="charcard-app__badge charcard-app__badge--playing">
-														●
+														<ShellIcon name="dot" size={13} />
 													</span>
 												) : null}
 											</span>
@@ -1140,6 +1231,14 @@ export function CharCardApp({
 
 					{selectedRecord ? (
 						<div className="charcard-app__detail-content">
+							<button
+								type="button"
+								className="charcard-app__btn charcard-app__back-btn"
+								onClick={focusSelectedCardRow}
+								data-testid="charcard-back-to-list"
+							>
+								{msg("charcard.backToList")}
+							</button>
 							{selectedRecord.imageOmitted ? (
 								<output
 									className="charcard-app__notice charcard-app__notice--warn"
@@ -1172,7 +1271,11 @@ export function CharCardApp({
 
 								<div className="charcard-app__profile-info">
 									<div className="charcard-app__title-row">
-										<h2 data-testid="charcard-detail-name">
+										<h2
+											ref={detailHeadingRef}
+											tabIndex={-1}
+											data-testid="charcard-detail-name"
+										>
 											{selectedRecord.card.name}
 										</h2>
 										<span className="charcard-app__badge">
@@ -1247,13 +1350,25 @@ export function CharCardApp({
 										<button
 											type="button"
 											className="charcard-app__btn charcard-app__btn--danger"
+											data-track-id="charcard.app.stop_roleplay"
 											data-usage-event="char-card-app.main-merge-11.click"
 											onClick={handleStopRoleplay}
 											data-testid="charcard-stop-button"
 										>
 											{msg("charcard.stopRoleplay")}
 										</button>
-									) : null}
+									) : (
+										<button
+											type="button"
+											className="charcard-app__btn charcard-app__btn--primary"
+											disabled={!storageReady || writing}
+											data-track-id="charcard.app.detail_start_roleplay"
+											onClick={handleStartRoleplay}
+											data-testid="charcard-detail-start-button"
+										>
+											{msg("charcard.detailStartRoleplay")}
+										</button>
+									)}
 
 									{!selectedRecord.builtIn ? (
 										<button
@@ -1269,6 +1384,49 @@ export function CharCardApp({
 									) : null}
 								</div>
 							</div>
+
+							<section
+								className="charcard-app__model-scope"
+								data-testid="charcard-model-scope"
+								aria-label={msg("charcard.modelScopeTitle")}
+							>
+								<h3>{msg("charcard.modelScopeTitle")}</h3>
+								<p>{msg("charcard.modelScopeHint")}</p>
+								<ul>
+									<li>
+										{msg("charcard.scopeName")}: {selectedRecord.card.name}
+									</li>
+									<li>
+										{msg("charcard.scopeUser")}: {effectiveUserName}
+									</li>
+									<li>
+										{msg("charcard.scopeGreeting")}:{" "}
+										{previewGreeting || msg("charcard.greetingEmpty")}
+									</li>
+									{selectedRecord.card.description ? (
+										<li>{msg("charcard.scopeDescription")}</li>
+									) : null}
+									{selectedRecord.card.personality ? (
+										<li>{msg("charcard.scopePersonality")}</li>
+									) : null}
+									{selectedRecord.card.scenario ? (
+										<li>{msg("charcard.scopeScenario")}</li>
+									) : null}
+									{selectedRecord.card.mes_example ? (
+										<li>{msg("charcard.scopeExamples")}</li>
+									) : null}
+									<li>
+										{msg("charcard.scopeLorebook", {
+											count: activeLorebookCount,
+										})}
+									</li>
+									{(isCurrentCardActive
+										? activeResult?.truncated
+										: previewPromptResult?.truncated) ? (
+										<li>{msg("charcard.scopeTrimmed")}</li>
+									) : null}
+								</ul>
+							</section>
 
 							{selectedNctRuntime &&
 							selectedNctRuntime.stageState.scenes.length > 0 ? (
@@ -1490,11 +1648,72 @@ export function CharCardApp({
 							) : null}
 						</div>
 					) : (
-						<div className="charcard-app__empty">
-							<p>{msg("charcard.noCardSelected")}</p>
+						<div className="charcard-app__empty" data-testid="charcard-empty">
+							{storageReady && !creating && <>
+								<svg width="48" height="48" viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
+									<rect x="8" y="5" width="32" height="37" rx="7" />
+									<circle cx="24" cy="18" r="5" />
+									<path d="M15 34c0-10 18-10 18 0" strokeLinecap="round" />
+								</svg>
+								<h2>{msg("charcard.noCardSelected")}</h2>
+								<p>{msg("charcard.emptyHint")}</p>
+							</>}
 						</div>
 					)}
 				</main>
+			</div>
+
+			<div className="charcard-app__help" data-testid="charcard-help">
+				<details
+					className="charcard-app__help-details"
+					data-testid="charcard-concept"
+				>
+					<summary>{msg("charcard.conceptTitle")}</summary>
+					<p>{msg("charcard.conceptBody")}</p>
+				</details>
+				<details
+					className="charcard-app__help-details"
+					data-testid="charcard-discover"
+				>
+					<summary>{msg("charcard.discoverTitle")}</summary>
+					<p>{msg("charcard.discoverHint")}</p>
+					<div className="charcard-app__discover-links">
+						{CARD_DISCOVERY_LINKS.map((link) => (
+							<a
+								key={link.href}
+								href={link.href}
+								target="_blank"
+								rel="noopener noreferrer"
+								data-track-id="charcard.app.discover_gallery"
+							>
+								{link.name} <span aria-hidden="true"><ShellIcon name="externalLink" size={17} /></span>
+							</a>
+						))}
+						<a
+							href={buildAvatarThemeExploreUrl(locale)}
+							target="_blank"
+							rel="noopener noreferrer"
+							data-track-id="charcard.app.discover_explore"
+						>
+							{msg("charcard.discoverExplore")} <span aria-hidden="true"><ShellIcon name="externalLink" size={17} /></span>
+						</a>
+						<a
+							href={buildStudioCreateUrl(locale)}
+							target="_blank"
+							rel="noopener noreferrer"
+							data-track-id="charcard.app.discover_studio"
+						>
+							{msg("charcard.discoverStudio")} <span aria-hidden="true"><ShellIcon name="externalLink" size={17} /></span>
+						</a>
+					</div>
+				</details>
+				<details
+					className="charcard-app__help-details"
+					data-testid="charcard-glossary"
+				>
+					<summary>{msg("charcard.glossaryTitle")}</summary>
+					<p>{msg("charcard.glossaryBody")}</p>
+				</details>
 			</div>
 
 			{pendingDeleteRecord ? (

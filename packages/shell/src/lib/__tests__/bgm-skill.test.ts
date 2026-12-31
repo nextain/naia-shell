@@ -11,6 +11,7 @@ import {
 	cancelRadioDjRecovery,
 	clampVolume,
 	classifyWebBgmIntent,
+	resolveBgmToolResultTrackTitle,
 	continueRadioDjRecoveryAfterQueueAdvance,
 	executeBgmSkill,
 	filterSingleTrackCandidates,
@@ -1402,11 +1403,13 @@ describe("web mode YouTube BGM catalog and intent classification (fix7d)", () =>
 	it("classifies conversational YouTube play and stop requests", () => {
 		expect(classifyWebBgmIntent("유튜브 틀어 줘")).toEqual({
 			action: "play",
+			replace: true,
 			category: "lofi",
 			query: "lofi hip hop beats to study relax",
 		});
 		expect(classifyWebBgmIntent("유튜브로 재즈 틀어 줘")).toEqual({
 			action: "play",
+			replace: true,
 			category: "jazz",
 			query: "smooth jazz cafe bossa nova",
 		});
@@ -1421,45 +1424,55 @@ describe("web mode YouTube BGM catalog and intent classification (fix7d)", () =>
 	it("extracts quoted and explicit song/artist queries instead of defaulting to lofi", () => {
 		expect(classifyWebBgmIntent("'불을 꺼도 돼요' 틀어줘")).toEqual({
 			action: "play",
+			replace: true,
 			query: "불을 꺼도 돼요",
 		});
 		expect(classifyWebBgmIntent('"밤편지" 노래 틀어줘')).toEqual({
 			action: "play",
+			replace: true,
 			query: "밤편지",
 		});
 		expect(classifyWebBgmIntent("「불을 꺼도 돼요」 들려줘")).toEqual({
 			action: "play",
+			replace: true,
 			query: "불을 꺼도 돼요",
 		});
 		expect(classifyWebBgmIntent("'Don't Stop Me Now' 노래 틀어줘")).toEqual({
 			action: "play",
+			replace: true,
 			query: "Don't Stop Me Now",
 		});
 		expect(classifyWebBgmIntent("'Jazz in Paris' 틀어줘")).toEqual({
 			action: "play",
+			replace: true,
 			query: "Jazz in Paris",
 		});
 		expect(classifyWebBgmIntent("아이유 밤편지 노래 틀어줘")).toEqual({
 			action: "play",
+			replace: true,
 			query: "아이유 밤편지",
 		});
 		expect(classifyWebBgmIntent("유튜브에서 아이유 밤편지 틀어줘")).toEqual({
 			action: "play",
+			replace: true,
 			query: "아이유 밤편지",
 		});
 		// Generic genre/media requests keep existing preset behavior
 		expect(classifyWebBgmIntent("로파이 틀어줘")).toEqual({
 			action: "play",
+			replace: true,
 			category: "lofi",
 			query: "lofi hip hop beats to study relax",
 		});
 		expect(classifyWebBgmIntent("음악 틀어줘")).toEqual({
 			action: "play",
+			replace: true,
 			category: "lofi",
 			query: "lofi hip hop beats to study relax",
 		});
 		expect(classifyWebBgmIntent("노래 좀 틀어줘")).toEqual({
 			action: "play",
+			replace: true,
 			category: "lofi",
 			query: "lofi hip hop beats to study relax",
 		});
@@ -1470,6 +1483,98 @@ describe("web mode YouTube BGM catalog and intent classification (fix7d)", () =>
 		expect(classifyWebBgmIntent("이전 곡 틀어줘")).toEqual({ action: "prev" });
 		expect(classifyWebBgmIntent("불 켜줘")).toBeNull();
 		expect(classifyWebBgmIntent("에어컨 틀어줘")).toBeNull();
+	});
+
+	it("chat play requests carry replace:true and switch an already-playing track", async () => {
+		const jazz = classifyWebBgmIntent("재즈음악 틀어줘");
+		expect(jazz).toEqual({
+			action: "play",
+			replace: true,
+			category: "jazz",
+			query: "smooth jazz cafe bossa nova",
+		});
+		expect(classifyWebBgmIntent("애니 재즈 음악 틀어줘")).toMatchObject({
+			action: "play",
+			replace: true,
+		});
+		expect(classifyWebBgmIntent("유튜브 보여줘")).toMatchObject({
+			action: "play",
+			replace: true,
+		});
+
+		const { deps, emitted } = mkDeps([
+			{ id: "jazz-1", title: "Smooth Jazz Cafe" },
+			{ id: "jazz-2", title: "Bossa Nova Morning" },
+		]);
+		await executeBgmSkill(
+			{ action: "play", videoId: "lofi-1", title: "Lofi Beats" },
+			deps,
+		);
+		expect(deps.playback.current()?.selected.videoId).toBe("lofi-1");
+
+		const out = JSON.parse(
+			await executeBgmSkill(jazz as Record<string, unknown>, deps),
+		);
+		expect(out.queued).toBeUndefined();
+		expect(deps.playback.current()?.selected.videoId).toBe("jazz-1");
+		expect(deps.playback.queue()).toHaveLength(0);
+		expect(emitted.map((event) => event.type)).toEqual([
+			"bgm_youtube_play",
+			"bgm_youtube_play",
+		]);
+	});
+
+	it("falls back to lofi for typo endings instead of searching leftover jamo", () => {
+		const lofi = {
+			action: "play",
+			replace: true,
+			category: "lofi",
+			query: "lofi hip hop beats to study relax",
+		};
+		expect(classifyWebBgmIntent("음악좀 틀어ㅜ저")).toEqual(lofi);
+		expect(classifyWebBgmIntent("음악 틀어ㅜ")).toEqual(lofi);
+		expect(classifyWebBgmIntent("노래 틀어줘ㅋㅋ")).toEqual(lofi);
+		expect(classifyWebBgmIntent("음악 틀어주ㅓ")).toEqual(lofi);
+		expect(classifyWebBgmIntent("음악 틀어죠")).toEqual(lofi);
+		// 낱자모 토막만 걷어내고 실제 검색어는 지킨다.
+		expect(classifyWebBgmIntent("아이유 밤편지 노래 틀어줘 ㅋㅋ")).toEqual({
+			action: "play",
+			replace: true,
+			query: "아이유 밤편지",
+		});
+	});
+
+	it("reads the track title from the tool result instead of the stale current track", async () => {
+		const { deps } = mkDeps();
+		await executeBgmSkill(
+			{ action: "play", videoId: "first", title: "First" },
+			deps,
+		);
+		const queuedOut = await executeBgmSkill(
+			{ action: "play", videoId: "second", title: "Second" },
+			deps,
+		);
+		const current = deps.playback.current();
+		expect(current?.selected.title).toBe("First");
+		expect(resolveBgmToolResultTrackTitle(queuedOut, current)).toBe("Second");
+
+		const replacedOut = await executeBgmSkill(
+			{ action: "play", videoId: "third", title: "Third", replace: true },
+			deps,
+		);
+		expect(
+			resolveBgmToolResultTrackTitle(replacedOut, deps.playback.current()),
+		).toBe("Third");
+		// 결과가 가리키는 재생이 지금 재생과 다르면 낡은 제목을 쓰지 않는다.
+		expect(resolveBgmToolResultTrackTitle(replacedOut, current)).toBeNull();
+		// 제목이 없는 결과(next·resume)와 일반 글 결과는 지금 곡 제목을 쓴다.
+		expect(
+			resolveBgmToolResultTrackTitle(
+				JSON.stringify({ ok: true, action: "resume" }),
+				current,
+			),
+		).toBe("First");
+		expect(resolveBgmToolResultTrackTitle("plain text", null)).toBeNull();
 	});
 
 	it("searches built-in keyless YouTube catalog and confirms web playback then stops cleanly", async () => {

@@ -88,9 +88,9 @@
     "pnpm -C packages/shell test",
     "pnpm -C packages/shell build",
     "pnpm -C packages/shell test:e2e -- startup-update-prompt.spec.ts",
-    "node D:\\alpha-adk\\.agents\\skills\\review-pass\\scripts\\review-preflight.mjs --root D:\\alpha-adk\\projects\\naia-shell-worktrees\\issue-468-startup-updater-prompt --base 848e4c7f41da7c6dea79f0277e97e8e1ac232fc5 --json",
-    "node D:\\alpha-adk\\.agents\\skills\\review-pass\\scripts\\invoke-reviewer.mjs --tool codex --repo D:\\alpha-adk\\projects\\naia-shell-worktrees\\issue-468-startup-updater-prompt --base .agents\\progress\\review-evidence\\issue-468\\review-base.md --atoms .agents\\progress\\review-evidence\\issue-468\\review-atoms.json --delta .agents\\progress\\review-evidence\\issue-468\\development-delta.md",
-    "node D:\\alpha-adk\\.agents\\skills\\review-pass\\scripts\\invoke-reviewer.mjs --tool codex --repo D:\\alpha-adk\\projects\\naia-shell-worktrees\\issue-468-startup-updater-prompt --base .agents\\progress\\review-evidence\\issue-468\\review-base.md --atoms .agents\\progress\\review-evidence\\issue-468\\review-atoms.json --delta .agents\\progress\\review-evidence\\issue-468\\test-delta.md",
+    "node <workspace-root>\\.agents\\skills\\review-pass\\scripts\\review-preflight.mjs --root <workspace-root>\\projects\\naia-shell-worktrees\\issue-468-startup-updater-prompt --base 848e4c7f41da7c6dea79f0277e97e8e1ac232fc5 --json",
+    "node <workspace-root>\\.agents\\skills\\review-pass\\scripts\\invoke-reviewer.mjs --tool codex --repo <workspace-root>\\projects\\naia-shell-worktrees\\issue-468-startup-updater-prompt --base .agents\\progress\\review-evidence\\issue-468\\review-base.md --atoms .agents\\progress\\review-evidence\\issue-468\\review-atoms.json --delta .agents\\progress\\review-evidence\\issue-468\\development-delta.md",
+    "node <workspace-root>\\.agents\\skills\\review-pass\\scripts\\invoke-reviewer.mjs --tool codex --repo <workspace-root>\\projects\\naia-shell-worktrees\\issue-468-startup-updater-prompt --base .agents\\progress\\review-evidence\\issue-468\\review-base.md --atoms .agents\\progress\\review-evidence\\issue-468\\review-atoms.json --delta .agents\\progress\\review-evidence\\issue-468\\test-delta.md",
     "pnpm -C packages/shell exec biome check src/components/UpdatePrompt.tsx src/components/__tests__/UpdatePrompt.test.tsx e2e/startup-update-prompt.spec.ts",
     "git diff --check",
     "git status --short --branch"

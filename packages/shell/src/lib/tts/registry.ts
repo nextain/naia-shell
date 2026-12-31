@@ -20,21 +20,41 @@ export function getTtsProviderMeta(id: string): TtsProviderMeta | undefined {
 	return providers.get(id);
 }
 
+const RETIRED_SERVICE_TTS_PROVIDERS = new Set([
+	"naia-local-voice",
+	"naia-local-bridge",
+]);
+
 export function listTtsProviderMetas(): TtsProviderMeta[] {
-	const providerOrder = ["edge", "naia-local-voice", "nextain"];
-	return Array.from(providers.values()).sort((left, right) => {
-		const leftPriority = providerOrder.indexOf(left.id);
-		const rightPriority = providerOrder.indexOf(right.id);
-		if (leftPriority >= 0 || rightPriority >= 0) {
-			if (leftPriority < 0) return 1;
-			if (rightPriority < 0) return -1;
-			return leftPriority - rightPriority;
-		}
-		return 0;
-	});
+	const providerOrder = ["pulip", "edge", "nextain", "browser"];
+	return Array.from(providers.values())
+		.filter((meta) => !RETIRED_SERVICE_TTS_PROVIDERS.has(meta.id))
+		.sort((left, right) => {
+			const leftPriority = providerOrder.indexOf(left.id);
+			const rightPriority = providerOrder.indexOf(right.id);
+			if (leftPriority >= 0 || rightPriority >= 0) {
+				if (leftPriority < 0) return 1;
+				if (rightPriority < 0) return -1;
+				return leftPriority - rightPriority;
+			}
+			return 0;
+		});
 }
 
 // ── Providers (order: free → local → Naia managed) ──
+
+registerTtsProviderMeta({
+	id: "pulip",
+	get name() {
+		return t("settings.pulipTtsProviderName");
+	},
+	description:
+		"Free client-side Korean ONNX TTS (PulipTTS) and custom browser voice models. No API key, no credits.",
+	requiresApiKey: false,
+	isFree: true,
+	isClientSide: true,
+	pricing: "Free",
+});
 
 registerTtsProviderMeta({
 	id: "browser",

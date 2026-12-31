@@ -9,10 +9,11 @@
  * 재사용하므로, 설정에서 고르거나 탐색기에서 넣어도 열린 목록이 함께 바뀐다.
  */
 
+import { isValidVrmGlbHeader } from "../vrm-glb-header";
 import { isKioskDemo } from "../kiosk-demo/flag";
 import { Logger } from "../logger";
 import { WEB_ADK_PATH, webAdkOpfsPath } from "./web-adk-path";
-import { getWebFs, isLocalBridgeWebFsActive } from "./web-fs";
+import { getOpfsWebFs, getWebFs, isLocalBridgeWebFsActive } from "./web-fs";
 import {
 	hasParentDirectorySegment,
 	isBenignWebSettingsListError,
@@ -23,6 +24,7 @@ import {
 	webSettingsImportExtensions,
 } from "./web-settings-catalog";
 import {
+	type ImportWebWorkspaceFileOptions,
 	getWebWorkspaceFile,
 	importWebWorkspaceFile,
 } from "./web-workspace-files";
@@ -33,7 +35,7 @@ import {
 	WEB_NVA_FILES_DIR,
 	WEB_SETTINGS_ASSETS_CHANGED_EVENT,
 	parseWebNvaZipBytes,
-	probeWebNvaArchiveDecodable,
+	preflightWebNvaArchive,
 } from "./web-nva-archive";
 
 /** 웹판 설정에서 사용자가 올린 배경 파일이 사는 OPFS 폴더. */
@@ -42,10 +44,17 @@ export const WEB_SETTINGS_BACKGROUND_DIR = `${WEB_SETTINGS_ROOT}/background`;
 /** 웹판 설정에서 사용자가 올린 VRM 아바타 파일이 사는 OPFS 폴더. */
 export const WEB_SETTINGS_VRM_DIR = `${WEB_SETTINGS_ROOT}/vrm-files`;
 
+/** 웹판 설정에서 사용자가 올린 커스텀 브라우저 음성 모델(.onnx/.onnx.gz)이 사는 OPFS/브릿지 폴더. */
+export const WEB_SETTINGS_VOICE_MODELS_DIR = `${WEB_SETTINGS_ROOT}/voice-models`;
+
 /** 배경 이미지·영상 한 파일 상한. 음악(R10, 200MB)과 같은 브라우저 할당 규칙. */
 export const WEB_SETTINGS_BACKGROUND_MAX_BYTES = 200 * 1024 * 1024;
 
-export type WebSettingsAssetKind = "background" | "nva-files" | "vrm-files";
+export type WebSettingsAssetKind =
+	| "background"
+	| "nva-files"
+	| "vrm-files"
+	| "voice-models";
 
 export type WebSettingsAssetImportErrorCode =
 	| "unsupported"
@@ -97,10 +106,11 @@ export function getWebBackgroundMediaType(path: string): "image" | "video" | "" 
 	return "";
 }
 
-/** 설정 자산 폴더. 배경은 이미지·영상 폴더, VRM은 `.vrm` 폴더, NVA는 `.nva` 보관 폴더. */
+/** 설정 자산 폴더. 배경은 이미지·영상 폴더, VRM은 `.vrm` 폴더, NVA는 `.nva` 보관 폴더, 음성 모델은 `.onnx` 보관 폴더. */
 export function webSettingsAssetDir(kind: WebSettingsAssetKind): string {
 	if (kind === "background") return WEB_SETTINGS_BACKGROUND_DIR;
 	if (kind === "vrm-files") return WEB_SETTINGS_VRM_DIR;
+	if (kind === "voice-models") return WEB_SETTINGS_VOICE_MODELS_DIR;
 	return WEB_NVA_FILES_DIR;
 }
 
@@ -179,13 +189,19 @@ export function resolveWebNvaSelection(
 export function canDeleteWebSettingsAsset(
 	kind: WebSettingsAssetKind,
 	storedIdentifier: string,
-	uploadedNvas: readonly string[],
+	uploadedAssets: readonly string[],
 ): boolean {
 	if (!storedIdentifier) return false;
 	if (kind === "background") {
 		return storedIdentifier.startsWith(`${WEB_ADK_PATH}/`);
 	}
-	return resolveWebNvaSelection(storedIdentifier, uploadedNvas) !== null;
+	if (kind === "vrm-files") {
+		return (
+			storedIdentifier.startsWith(`${WEB_SETTINGS_VRM_DIR}/`) &&
+			uploadedAssets.includes(storedIdentifier)
+		);
+	}
+	return resolveWebNvaSelection(storedIdentifier, uploadedAssets) !== null;
 }
 
 function backgroundRelDir(): string {
@@ -200,21 +216,34 @@ export async function listWebBackgroundPaths(): Promise<string[]> {
 	if (isKioskDemo()) return [];
 	const allowed =
 		webSettingsImportExtensions(WEB_SETTINGS_BACKGROUND_DIR) ?? [];
-	let items: Array<{ name: string; kind: "file" | "directory" }>;
-	try {
-		items = (await getWebFs().listItems?.(backgroundRelDir())) ?? [];
-	} catch (error) {
-		if (isBenignWebSettingsListError(error)) return [];
-		throw error;
+	const collectNames = async (
+		fs: ReturnType<typeof getWebFs>,
+		ignoreAllErrors: boolean,
+	): Promise<string[]> => {
+		try {
+			const items = (await fs.listItems?.(backgroundRelDir())) ?? [];
+			return items
+				.filter((entry) => {
+					if (entry.kind !== "file" || entry.name.startsWith(".")) return false;
+					return allowed.some((extension) =>
+						entry.name.toLowerCase().endsWith(extension),
+					);
+				})
+				.map((entry) => entry.name);
+		} catch (error) {
+			if (ignoreAllErrors || isBenignWebSettingsListError(error)) return [];
+			throw error;
+		}
+	};
+	const found = new Set<string>(await collectNames(getWebFs(), false));
+	if (isLocalBridgeWebFsActive()) {
+		for (const name of await collectNames(getOpfsWebFs(), true)) {
+			found.add(name);
+		}
 	}
-	const names = items
-		.filter((entry) => {
-			if (entry.kind !== "file" || entry.name.startsWith(".")) return false;
-			return allowed.some((extension) => entry.name.toLowerCase().endsWith(extension));
-		})
-		.map((entry) => entry.name)
-		.sort((a, b) => a.localeCompare(b));
-	return names.map((name) => `${WEB_SETTINGS_BACKGROUND_DIR}/${name}`);
+	return Array.from(found)
+		.sort((a, b) => a.localeCompare(b))
+		.map((name) => `${WEB_SETTINGS_BACKGROUND_DIR}/${name}`);
 }
 
 function vrmRelDir(): string {
@@ -232,21 +261,34 @@ function nvaRelDir(): string {
 export async function listWebVrmPaths(): Promise<string[]> {
 	if (isKioskDemo()) return [];
 	const allowed = webSettingsImportExtensions(WEB_SETTINGS_VRM_DIR) ?? [];
-	let items: Array<{ name: string; kind: "file" | "directory" }>;
-	try {
-		items = (await getWebFs().listItems?.(vrmRelDir())) ?? [];
-	} catch (error) {
-		if (isBenignWebSettingsListError(error)) return [];
-		throw error;
+	const collectNames = async (
+		fs: ReturnType<typeof getWebFs>,
+		ignoreAllErrors: boolean,
+	): Promise<string[]> => {
+		try {
+			const items = (await fs.listItems?.(vrmRelDir())) ?? [];
+			return items
+				.filter((entry) => {
+					if (entry.kind !== "file" || entry.name.startsWith(".")) return false;
+					return allowed.some((extension) =>
+						entry.name.toLowerCase().endsWith(extension),
+					);
+				})
+				.map((entry) => entry.name);
+		} catch (error) {
+			if (ignoreAllErrors || isBenignWebSettingsListError(error)) return [];
+			throw error;
+		}
+	};
+	const found = new Set<string>(await collectNames(getWebFs(), false));
+	if (isLocalBridgeWebFsActive()) {
+		for (const name of await collectNames(getOpfsWebFs(), true)) {
+			found.add(name);
+		}
 	}
-	const names = items
-		.filter((entry) => {
-			if (entry.kind !== "file" || entry.name.startsWith(".")) return false;
-			return allowed.some((extension) => entry.name.toLowerCase().endsWith(extension));
-		})
-		.map((entry) => entry.name)
-		.sort((a, b) => a.localeCompare(b));
-	return names.map((name) => `${WEB_SETTINGS_VRM_DIR}/${name}`);
+	return Array.from(found)
+		.sort((a, b) => a.localeCompare(b))
+		.map((name) => `${WEB_SETTINGS_VRM_DIR}/${name}`);
 }
 
 /**
@@ -255,14 +297,19 @@ export async function listWebVrmPaths(): Promise<string[]> {
  * 소실된 사용자 파일이 동명 번들로 위장되면 복구 흐름이 타지 않기 때문이다.
  */
 export async function readWebSettingsAssetBlob(path: string): Promise<Blob> {
+	const normalized =
+		isLocalBridgeWebFsActive() && path.startsWith("naia-settings/")
+			? `${WEB_ADK_PATH}/${path}`
+			: path;
 	if (
-		!path.startsWith(`${WEB_SETTINGS_BACKGROUND_DIR}/`) &&
-		!path.startsWith(`${WEB_SETTINGS_VRM_DIR}/`) &&
-		!path.startsWith(`${WEB_NVA_FILES_DIR}/`)
+		!normalized.startsWith(`${WEB_SETTINGS_BACKGROUND_DIR}/`) &&
+		!normalized.startsWith(`${WEB_SETTINGS_VRM_DIR}/`) &&
+		!normalized.startsWith(`${WEB_NVA_FILES_DIR}/`) &&
+		!normalized.startsWith(`${WEB_SETTINGS_VOICE_MODELS_DIR}/`)
 	) {
 		throw new Error("web_settings_asset_invalid_path");
 	}
-	return getWebWorkspaceFile(path, { allowBundledFallback: false });
+	return getWebWorkspaceFile(normalized, { allowBundledFallback: false });
 }
 
 function asciiBytes(value: string): number[] {
@@ -398,10 +445,13 @@ export async function probeWebBackgroundPlayable(file: File): Promise<boolean> {
 		}
 		return new Promise((resolve) => {
 			const done = (ok: boolean) => {
+				video.onloadeddata = null;
+				video.onerror = null;
+				video.removeAttribute("src");
 				URL.revokeObjectURL(objectUrl);
 				resolve(ok);
 			};
-			const timer = setTimeout(() => done(false), 5000);
+			const timer = setTimeout(() => done(false), 10000);
 			video.onloadeddata = () => {
 				clearTimeout(timer);
 				done(true);
@@ -410,8 +460,13 @@ export async function probeWebBackgroundPlayable(file: File): Promise<boolean> {
 				clearTimeout(timer);
 				done(false);
 			};
-			video.preload = "metadata";
+			video.muted = true;
+			video.playsInline = true;
+			video.preload = "auto";
 			video.src = objectUrl;
+			if (typeof video.load === "function") {
+				video.load();
+			}
 		});
 	}
 	return true;
@@ -425,6 +480,7 @@ export async function probeWebBackgroundPlayable(file: File): Promise<boolean> {
 export async function importWebSettingsAsset(
 	kind: WebSettingsAssetKind,
 	file: File,
+	options?: ImportWebWorkspaceFileOptions & { signal?: AbortSignal },
 ): Promise<string> {
 	if (!isWebSettingsAssetImportSupported()) {
 		throw new WebSettingsAssetImportError("unsupported_browser");
@@ -443,6 +499,7 @@ export async function importWebSettingsAsset(
 			`Unsupported settings file type: ${name}`,
 		);
 	}
+	let nvaBytes: Uint8Array | null = null;
 	if (kind === "nva-files") {
 		if (file.size > MAX_WEB_NVA_ARCHIVE_BYTES) {
 			throw new WebSettingsAssetImportError(
@@ -450,14 +507,12 @@ export async function importWebSettingsAsset(
 				`NVA archive exceeds ${MAX_WEB_NVA_ARCHIVE_BYTES} bytes`,
 			);
 		}
-		const bytes = new Uint8Array(await file.arrayBuffer());
+		nvaBytes = new Uint8Array(await file.arrayBuffer());
 		// 검사 순서: ZIP·매니페스트 문법→필수 클립 존재→브라우저 디코드.
 		// 손상·누락 클립은 저장·선택 전에 여기서 실패하고 이전 선택을 유지한다.
 		try {
-			const archive = parseWebNvaZipBytes(bytes, `${directory}/${name}`);
-			if (!(await probeWebNvaArchiveDecodable(archive))) {
-				throw new Error("nva_clip_unplayable");
-			}
+			const archive = parseWebNvaZipBytes(nvaBytes, `${directory}/${name}`);
+			await preflightWebNvaArchive(archive, { signal: options?.signal });
 		} catch (error) {
 			throw new WebSettingsAssetImportError(
 				"invalid_nva",
@@ -469,6 +524,25 @@ export async function importWebSettingsAsset(
 			throw new WebSettingsAssetImportError(
 				"too_large",
 				`VRM file exceeds ${WEB_SETTINGS_BACKGROUND_MAX_BYTES} bytes`,
+			);
+		}
+		let header: Uint8Array;
+		try {
+			const buf =
+				typeof file.slice === "function"
+					? await file.slice(0, 20).arrayBuffer()
+					: await file.arrayBuffer();
+			header = new Uint8Array(buf);
+		} catch {
+			throw new WebSettingsAssetImportError(
+				"unsupported",
+				"Invalid VRM GLB header",
+			);
+		}
+		if (!isValidVrmGlbHeader(header)) {
+			throw new WebSettingsAssetImportError(
+				"unsupported",
+				"Invalid VRM GLB header",
 			);
 		}
 	} else {
@@ -485,22 +559,128 @@ export async function importWebSettingsAsset(
 			);
 		}
 	}
+	const orphanRef: {
+		current: {
+			relPath: string;
+			existedBefore: boolean;
+			nextBytes: Uint8Array;
+			fs: ReturnType<typeof getWebFs>;
+		} | null;
+	} = { current: null };
+	const baseImportOptions: ImportWebWorkspaceFileOptions | undefined =
+		options?.onBeforeWrite || options?.replace
+			? options
+			: {
+					...options,
+					onBeforeWrite(info) {
+						orphanRef.current = {
+							relPath: info.relPath,
+							existedBefore: info.existedBefore,
+							nextBytes: info.nextBytes,
+							fs: info.fs,
+						};
+					},
+				};
+	const canUseOpfsFallback = (): boolean => {
+		if (!isLocalBridgeWebFsActive()) return false;
+		if (options?.fs && options.fs !== getWebFs()) return false;
+		return getOpfsWebFs() !== getWebFs();
+	};
 	try {
 		// 탐색기 함수가 부모 폴더까지 만든다. 설정 첫 올리기가 빈 저장소에서도 된다.
-		return await importWebWorkspaceFile({ path: directory }, file);
+		const savedPath = await importWebWorkspaceFile(
+			{ path: directory },
+			file,
+			baseImportOptions,
+		);
+		if (kind === "nva-files" && nvaBytes && canUseOpfsFallback()) {
+			const savedLeaf = leafName(savedPath);
+			if (savedLeaf) {
+				const opfs = getOpfsWebFs();
+				const relDir = nvaRelDir();
+				const relPath = `${relDir}/${savedLeaf}`;
+				try {
+					await opfs.ensureDir(relDir);
+					await opfs.writeBytes(relPath, nvaBytes);
+				} catch (mirrorError) {
+					Logger.warn(
+						"WebSettingsAssets",
+						"Best-effort local OPFS mirror of imported NVA failed",
+						{
+							relPath,
+							bytes: nvaBytes.byteLength,
+							error:
+								mirrorError instanceof Error
+									? mirrorError.message
+									: String(mirrorError),
+						},
+					);
+				}
+			}
+		}
+		return savedPath;
 	} catch (error) {
+		const errMsg = error instanceof Error ? error.message : String(error);
+		const isRelaySizeLimit =
+			errMsg.includes("local_bridge_relay_file_too_large") ||
+			errMsg.includes("local_bridge_fs_http_413");
+		if (isRelaySizeLimit && canUseOpfsFallback()) {
+			orphanRef.current = null;
+			try {
+				Logger.info(
+					"WebSettingsAssets",
+					"Bridge relay size limit hit; falling back to local OPFS",
+					{ kind, name, size: file.size, reason: errMsg },
+				);
+				return await importWebWorkspaceFile(
+					{ path: directory },
+					file,
+					{ ...baseImportOptions, fs: getOpfsWebFs() },
+				);
+			} catch (opfsError) {
+				if (
+					opfsError instanceof DOMException &&
+					opfsError.name === "QuotaExceededError"
+				) {
+					throw new WebSettingsAssetImportError("quota");
+				}
+				Logger.warn("WebSettingsAssets", "OPFS fallback settings asset import failed", {
+					kind,
+					name,
+					error:
+						opfsError instanceof Error ? opfsError.message : String(opfsError),
+				});
+				throw new WebSettingsAssetImportError(
+					"write_failed",
+					opfsError instanceof Error ? opfsError.message : String(opfsError),
+				);
+			}
+		}
+		const orphan = orphanRef.current;
+		if (orphan && !orphan.existedBefore) {
+			const { relPath, nextBytes, fs } = orphan;
+			const currentBytes =
+				(await fs.readBytes?.(relPath).catch(() => null)) ?? null;
+			const isEmptyOrSamePayload =
+				currentBytes === null ||
+				currentBytes.byteLength === 0 ||
+				(currentBytes.byteLength === nextBytes.byteLength &&
+					currentBytes.every(
+						(byte: number, index: number) => byte === nextBytes[index],
+					));
+			if (isEmptyOrSamePayload) {
+				await fs.removeFile?.(relPath, { userInitiated: true }).catch(() => {});
+			}
+		}
 		if (error instanceof DOMException && error.name === "QuotaExceededError") {
 			throw new WebSettingsAssetImportError("quota");
 		}
 		Logger.warn("WebSettingsAssets", "web settings asset import failed", {
 			kind,
 			name,
-			error: error instanceof Error ? error.message : String(error),
+			error: errMsg,
 		});
-		throw new WebSettingsAssetImportError(
-			"write_failed",
-			error instanceof Error ? error.message : String(error),
-		);
+		throw new WebSettingsAssetImportError("write_failed", errMsg);
 	}
 }
 
@@ -522,6 +702,8 @@ export function webNvaImportErrorInfo(error: unknown): {
 				? error.message
 				: String(error ?? "");
 	switch (nvaFailureReason(message)) {
+		case "timeout":
+			return { key: "settings.webAssetNvaTimeout" };
 		case "not_zip":
 			return { key: "settings.webAssetNvaNotZip" };
 		case "missing_manifest":
@@ -544,7 +726,9 @@ export async function removeWebSettingsAsset(path: string): Promise<void> {
 		? WEB_SETTINGS_BACKGROUND_DIR
 		: path.startsWith(`${WEB_NVA_FILES_DIR}/`)
 			? WEB_NVA_FILES_DIR
-			: null;
+			: path.startsWith(`${WEB_SETTINGS_VRM_DIR}/`)
+				? WEB_SETTINGS_VRM_DIR
+				: null;
 	if (!directory) {
 		throw new WebSettingsAssetImportError("unsupported", `Not a user asset: ${path}`);
 	}
@@ -559,13 +743,34 @@ export async function removeWebSettingsAsset(path: string): Promise<void> {
 		throw new WebSettingsAssetImportError("unsupported", `Invalid asset name: ${name}`);
 	}
 	const relDir =
-		directory === WEB_SETTINGS_BACKGROUND_DIR ? backgroundRelDir() : nvaRelDir();
+		directory === WEB_SETTINGS_BACKGROUND_DIR
+			? backgroundRelDir()
+			: directory === WEB_SETTINGS_VRM_DIR
+				? vrmRelDir()
+				: nvaRelDir();
+	const targetRel = `${relDir}/${name}`;
+	let removedAny = false;
 	try {
-		await getWebFs().removeFile?.(`${relDir}/${name}`);
+		await getWebFs().removeFile?.(targetRel, { userInitiated: true });
+		removedAny = true;
 	} catch (error) {
-		if (isNotFoundError(error)) return;
-		throw error;
+		if (!isNotFoundError(error) && !isBenignWebSettingsListError(error)) {
+			if (!isLocalBridgeWebFsActive()) throw error;
+			// On Bridge FS, the asset may only exist in local OPFS (e.g. >16MB relay upload).
+		}
 	}
+	if (isLocalBridgeWebFsActive()) {
+		try {
+			await getOpfsWebFs().removeFile?.(targetRel, { userInitiated: true });
+			removedAny = true;
+		} catch (error) {
+			if (!isNotFoundError(error) && !isBenignWebSettingsListError(error)) {
+				// Ignore local OPFS unavailability when bridge already handled it.
+				if (!removedAny) throw error;
+			}
+		}
+	}
+	if (!removedAny) return;
 	globalThis.window?.dispatchEvent(
 		new Event(WEB_SETTINGS_ASSETS_CHANGED_EVENT),
 	);

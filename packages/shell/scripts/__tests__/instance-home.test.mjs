@@ -18,11 +18,11 @@ describe("instance homes (FR-SHELL-ISO.1, #646)", () => {
 	it("names the production and tauri:dev data homes", () => {
 		expect(PRODUCTION_INSTANCE_HOME_NAME).toBe(".naia");
 		expect(DEVELOPMENT_INSTANCE_HOME_NAME).toBe(".naia-dev");
-		expect(productionInstanceHome("/home/luke")).toBe(
-			resolve("/home/luke", ".naia"),
+		expect(productionInstanceHome("/home/alice")).toBe(
+			resolve("/home/alice", ".naia"),
 		);
-		expect(developmentInstanceHome("/home/luke")).toBe(
-			resolve("/home/luke", ".naia-dev"),
+		expect(developmentInstanceHome("/home/alice")).toBe(
+			resolve("/home/alice", ".naia-dev"),
 		);
 		expect(developmentInstanceHome()).toBe(resolve(homedir(), ".naia-dev"));
 	});

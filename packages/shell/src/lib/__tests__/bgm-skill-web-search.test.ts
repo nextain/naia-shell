@@ -64,7 +64,7 @@ describe("searchWebYoutubeLive — web mode live /api/yt/search with catalog fal
 				title: "Apothecary Diaries Jazz Cover",
 				thumbnail: "https://i.ytimg.com/vi/liveApoth02/hqdefault.jpg",
 				duration: "",
-				channel: "YouTube",
+				channel: "",
 			},
 		]);
 	});
@@ -82,6 +82,8 @@ describe("searchWebYoutubeLive — web mode live /api/yt/search with catalog fal
 		);
 
 		expect(fetchImpl).not.toHaveBeenCalled();
+		expect(byUrl[0].title).not.toMatch(/YouTube|유튜브/i);
+		expect(byUrl[0].channel).toBe("");
 		expect(byUrl).toEqual(
 			searchWebYoutubeCatalog("https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
 		);

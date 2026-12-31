@@ -1,6 +1,6 @@
 # 셸 사용 통계 이름표 대조 (2026-11-04)
 
-정본: https://ax.nextain.io/d/eae97c . 기준 main 702b2c70, 0.2.6 작업.
+정본: `docs/progress/usage-events/event-inventory.md` (기준 main 702b2c70, 0.2.6 작업).
 
 결정: 다운로드→실행은 총량만(설치 연결 없음), 첫 실행 동의와 설정 끄기, Application Insights 한 곳(Google 전달 보류), Steam도 같은 이름표.
 
@@ -180,6 +180,11 @@
 | `markdown-code-block.set-copied-1.click` | markdown-code-block | button / set-copied / onClick | packages/shell/src/components/MarkdownCodeBlock.tsx:47 |
 | `markdown-code-block.set-error-2.click` | markdown-code-block | button / set-error / onClick | packages/shell/src/components/MarkdownCodeBlock.tsx:98 |
 | `markdown-code-block.on-open-workspace-3.click` | markdown-code-block | button / on-open-workspace / onClick | packages/shell/src/components/MarkdownCodeBlock.tsx:141 |
+| `nva-gesture-actions.idle.click` | nva-gesture-actions | button / idle / onClick | packages/shell/src/components/NvaGestureActions.tsx:73 |
+| `nva-gesture-actions.toggle.change` | nva-gesture-actions | checkbox / toggle / onChange | packages/shell/src/components/NvaGestureActions.tsx:88 |
+| `nva-gesture-actions.only.click` | nva-gesture-actions | button / only / onClick | packages/shell/src/components/NvaGestureActions.tsx:106 |
+| `nva-gesture-actions.reset.click` | nva-gesture-actions | button / reset / onClick | packages/shell/src/components/NvaGestureActions.tsx:114 |
+| `nva-gesture-actions.close.click` | nva-gesture-actions | button / close / onClick | packages/shell/src/components/NvaGestureActions.tsx:122 |
 | `nva-gesture-actions.on-manual-action-1.click` | nva-gesture-actions | button / on-manual-action / onClick | packages/shell/src/components/NvaGestureActions.tsx:27 |
 | `onboarding-wizard.open-url-1.click` | onboarding-wizard | button / open-url / onClick | packages/shell/src/components/OnboardingWizard.tsx:1348 |
 | `onboarding-wizard.open-url-2.click` | onboarding-wizard | button / open-url / onClick | packages/shell/src/components/OnboardingWizard.tsx:1359 |

@@ -64,15 +64,15 @@ export function AppShellFrame({
 }: AppShellFrameProps) {
 	const [failedVideoUrl, setFailedVideoUrl] = useState("");
 	const layoutOrientation = useEffectiveLayoutOrientation();
-	const autumnPosterUrl = resolveWebPublicAssetUrl(
-		"/backgrounds/naia-autumn-office.webp",
-	);
-	const autumnVideoUrl = resolveWebPublicAssetUrl(
-		"/backgrounds/naia-autumn-office-live.mp4",
-	);
-	const autumnVideo =
-		backgroundVideoUrl === "/backgrounds/naia-autumn-office-live.mp4" ||
-		backgroundVideoUrl === autumnVideoUrl;
+	const bundledPoster = (url?: string | null) => {
+		const file = url?.match(/(?:^|\/)backgrounds\/(naia-(?:rainy-studio|autumn-office|sky-garden|starlight-lake))-live\.mp4$/)?.[1];
+		if (!file) return undefined;
+		const path = "/backgrounds/" + file + "-live.mp4";
+		return url === path || url === resolveWebPublicAssetUrl(path)
+			? resolveWebPublicAssetUrl("/backgrounds/" + file + ".webp") : undefined;
+	};
+	const foregroundPoster = bundledPoster(backgroundVideoUrl);
+	const fallbackPoster = bundledPoster(backgroundFallback?.url);
 	const widthDragRef = useRef<{
 		startX: number;
 		startW: number;
@@ -149,10 +149,10 @@ export function AppShellFrame({
 			(backgroundMediaType === "video" ||
 				(!backgroundMediaType &&
 					isMediaFile(backgroundVideoUrl, VIDEO_EXTENSIONS))) ? (
-			failedVideoUrl === backgroundVideoUrl && autumnVideo ? (
+			failedVideoUrl === backgroundVideoUrl && foregroundPoster ? (
 				<img
 					className="app-bg-image"
-					src={autumnPosterUrl}
+					src={foregroundPoster}
 					alt=""
 					style={{ zIndex: 1 }}
 				/>
@@ -166,9 +166,9 @@ export function AppShellFrame({
 					muted
 					playsInline
 					preload="none"
-					poster={autumnVideo ? autumnPosterUrl : undefined}
+					poster={foregroundPoster}
 					onCanPlay={(event) => {
-						if (autumnVideo) {
+						if (foregroundPoster) {
 							void event.currentTarget
 								.play()
 								.catch(() => setFailedVideoUrl(backgroundVideoUrl));
@@ -216,11 +216,10 @@ export function AppShellFrame({
 			{/* A MediaSource URL (Linux webm) attaches to one element only; when the
 			    foreground already shows it, the layer under it would fail. */}
 			{(!foreground || backgroundMediaType === "iframe") &&
-				(backgroundFallback?.url === "/backgrounds/naia-autumn-office-live.mp4" ||
-				backgroundFallback?.url === autumnVideoUrl ? (
+				(fallbackPoster ? (
 					<img
 						className="app-bg-image"
-						src={autumnPosterUrl}
+						src={fallbackPoster}
 						alt=""
 						style={{ zIndex: 0 }}
 					/>

@@ -13,20 +13,89 @@
  */
 
 import {
+	ATLAS_APP_ID,
+	DEV_BREAKWATER_APP_ID,
+	DEV_BREAKWATER_SLUG,
+	PAID_STORE_ONLY_APP_IDS,
 	VALID_ID_RE,
+	buildStage1ShortSlugToId,
+	isDevBreakwaterEnabled,
+	isPaidStoreOnlyApp,
 	isValidStoreAppId,
 	normalizeCanonicalWebAppId,
 } from "./app-catalog-ids";
 import type { InstalledAppManifest } from "./app-loader";
 import { formatWebCredits } from "./credits";
 
-export { isValidStoreAppId, normalizeCanonicalWebAppId };
+export {
+	ATLAS_APP_ID,
+	DEV_BREAKWATER_APP_ID,
+	DEV_BREAKWATER_SLUG,
+	PAID_STORE_ONLY_APP_IDS,
+	buildStage1ShortSlugToId,
+	isDevBreakwaterEnabled,
+	isPaidStoreOnlyApp,
+	isValidStoreAppId,
+	normalizeCanonicalWebAppId,
+};
 
 const SHORT_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/i;
 const LOCALE_RE = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$/;
 const SHOWN_VISIBILITY = new Set(["public", "listed", "published", "active"]);
 const PORTAL_STOREFRONT_PATH_RE =
 	/^(?:\/[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?)?\/apps\/[^/]+\/?$/i;
+
+const LEGACY_OFFICE_RHWP_APP_ID = "land.naia.office-rhwp";
+const LEGACY_OFFICE_NAME_RE =
+	/나이아\s*오피스|naia\s*office|naia\s*オフィス|naia\s*办公|نايا\s*أوفيس|नाइया\s*ऑफिस|নাইয়া\s*অফিস/i;
+
+function inferLegacyNameLocale(rawName: string): string {
+	if (/[\uAC00-\uD7A3]/.test(rawName)) return "ko";
+	if (/[\u3040-\u30FF]/.test(rawName)) return "ja";
+	if (/[\u4E00-\u9FFF]/.test(rawName)) return "zh";
+	if (/[\u0900-\u097F]/.test(rawName)) return "hi";
+	if (/[\u0980-\u09FF]/.test(rawName)) return "bn";
+	return "en";
+}
+
+export function normalizeLegacyAppDisplayName(
+	appId: string,
+	locale: string,
+	rawName: string,
+): string {
+	if (appId !== LEGACY_OFFICE_RHWP_APP_ID || !rawName) return rawName;
+	if (!LEGACY_OFFICE_NAME_RE.test(rawName)) return rawName;
+	const base = (locale || inferLegacyNameLocale(rawName))
+		.split("-")[0]
+		?.toLowerCase();
+	switch (base) {
+		case "ko":
+			return "나이아 워드";
+		case "ja":
+			return "Naia ワード";
+		case "zh":
+			return "Naia Word 文档";
+		case "hi":
+			return "Naia वर्ड";
+		case "bn":
+			return "Naia ওয়ার্ড";
+		default:
+			return "Naia Word";
+	}
+}
+
+function normalizeLegacyNamesMap(
+	appId: string,
+	names: Record<string, string> | undefined,
+): Record<string, string> | undefined {
+	if (!names) return undefined;
+	if (appId !== LEGACY_OFFICE_RHWP_APP_ID) return names;
+	const out: Record<string, string> = {};
+	for (const [loc, value] of Object.entries(names)) {
+		out[loc] = normalizeLegacyAppDisplayName(appId, loc, value);
+	}
+	return out;
+}
 
 export interface StoreProductSummary {
 	appId: string;
@@ -74,7 +143,93 @@ export interface Stage1HostedAppSpec {
 	readonly manifest: StoreProductSummary["manifest"];
 }
 
-export const STAGE1_HOSTED_MINI_APPS: readonly Stage1HostedAppSpec[] = [
+const DEFAULT_DEV_BREAKWATER_VERSION = "0.1.3";
+const DEFAULT_DEV_BREAKWATER_NAME = "Callsign N";
+const DEFAULT_DEV_BREAKWATER_DESCRIPTION_KO =
+	"제7부두 호위전의 화면 6종과 두 가지 구성을 비교하고 나이아 셸의 무전 연동을 시험합니다.";
+const DEFAULT_DEV_BREAKWATER_DESCRIPTION_EN =
+	"Compare 6 Pier Seven escort screens in A/B layouts and test Naia Shell radio integration.";
+
+export interface DevBreakwaterAppOverrides {
+	version?: string;
+	name?: string;
+	names?: Record<string, string>;
+	description?: string;
+}
+
+function parseEnvNamesMap(raw: string | undefined): Record<string, string> | undefined {
+	if (typeof raw !== "string" || !raw.trim()) return undefined;
+	try {
+		const parsed = JSON.parse(raw) as unknown;
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+			return undefined;
+		}
+		const out: Record<string, string> = {};
+		for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+			if (typeof v === "string" && v.trim()) {
+				out[k] = v.trim();
+			}
+		}
+		return Object.keys(out).length > 0 ? out : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+export function buildDevBreakwaterAppSpec(
+	overrides?: DevBreakwaterAppOverrides,
+): Stage1HostedAppSpec {
+	const version =
+		overrides?.version?.trim() ||
+		import.meta.env?.VITE_DEV_BREAKWATER_VERSION?.trim() ||
+		DEFAULT_DEV_BREAKWATER_VERSION;
+	const name =
+		overrides?.name?.trim() ||
+		import.meta.env?.VITE_DEV_BREAKWATER_NAME?.trim() ||
+		DEFAULT_DEV_BREAKWATER_NAME;
+	const envNames = parseEnvNamesMap(import.meta.env?.VITE_DEV_BREAKWATER_NAMES);
+	const names: Record<string, string> =
+		overrides?.names && Object.keys(overrides.names).length > 0
+			? { ...overrides.names }
+			: envNames ?? { ko: name, en: name };
+	const play = version === "0.2.0" && name === DEFAULT_DEV_BREAKWATER_NAME;
+	const briefing = version === "0.2.2" && name === DEFAULT_DEV_BREAKWATER_NAME;
+	const sortie = version === "0.2.1" && name === DEFAULT_DEV_BREAKWATER_NAME;
+	const description =
+		overrides?.description?.trim() ||
+		import.meta.env?.VITE_DEV_BREAKWATER_DESCRIPTION?.trim() ||
+		(briefing && "격납고에서 무장을 고르고 나이아의 작전 제안을 검토하세요. 내 무전 문구를 저장한 뒤 보급이나 은폐 지원을 요청해 수송선을 호위합니다.") ||
+		(sortie && "격납고에서 무장과 작전을 정한 뒤 제7부두로 출격하세요. 보급을 받아 방패를 뚫거나 은폐 지원을 받아 옆으로 돌아갑니다.") ||
+		(play ? "제7부두에서 호위기로 수송선의 길을 열고 현무로 수문을 방어하는 1인용 3D 전투입니다." : DEFAULT_DEV_BREAKWATER_DESCRIPTION_KO);
+
+	return {
+		appId: DEV_BREAKWATER_APP_ID,
+		hostedSlug: DEV_BREAKWATER_SLUG,
+		version,
+		defaultPriceCredits: 0,
+		freeWithoutLogin: true,
+		forceVersion: true,
+		manifest: {
+			id: DEV_BREAKWATER_APP_ID,
+			name,
+			names,
+			icon: "⚓",
+			description,
+			descriptions: {
+				ko: description,
+				en: briefing ? "Review Naia’s tactical briefing in the hangar, edit your radio call and escort the transport with a supply drop or a cloak." : sortie
+					? "Choose a loadout and a plan in the hangar. Call in a railgun to break the shield or cloak the transport and flank the defender at Pier Seven."
+					: play ? "Play a solo 3D battle at Pier Seven. Escort the transport or defend the gate as ONYX." : DEFAULT_DEV_BREAKWATER_DESCRIPTION_EN,
+			},
+			version,
+			manifest_version: 2,
+			permissions: play || sortie || briefing ? [] : ["model.ask", "speech", "locale", "storage"],
+			keepAlive: true,
+		},
+	};
+}
+
+const BASE_STAGE1_HOSTED_MINI_APPS: readonly Stage1HostedAppSpec[] = [
 	{
 		appId: "land.naia.charcard",
 		hostedSlug: "naia-charcard",
@@ -198,13 +353,13 @@ export const STAGE1_HOSTED_MINI_APPS: readonly Stage1HostedAppSpec[] = [
 		nativeBuiltIn: true,
 		manifest: {
 			id: "land.naia.studio",
-			name: "나이아 스튜디오",
-			names: { ko: "나이아 스튜디오", en: "Naia Studio" },
+			name: "아바타 & 테마",
+			names: { ko: "아바타 & 테마", en: "Avatars & Themes" },
 			icon: "🎬",
-			description: "나이아 아바타 제작·편집 및 원클릭 즉시 적용 내장 스튜디오",
+			description: "아바타 & 테마 작품 둘러보기·만들기로 연결하는 내장 진입점",
 			descriptions: {
-				ko: "나이아 셸 안에서 스튜디오를 열고 생성한 .nva 아바타를 1클릭으로 즉시 적용합니다.",
-				en: "Open Naia Studio inside the shell and apply generated .nva avatars in one click.",
+				ko: "아바타 & 테마에서 만든 .nva 아바타를 셸에서 바로 적용합니다.",
+				en: "Open Avatars & Themes works and apply a created .nva avatar in the shell.",
 			},
 			version: "1.0.0",
 			manifest_version: 2,
@@ -213,6 +368,23 @@ export const STAGE1_HOSTED_MINI_APPS: readonly Stage1HostedAppSpec[] = [
 		},
 	},
 ];
+
+export function buildStage1HostedMiniApps(options?: {
+	enableDevBreakwater?: boolean;
+	devBreakwaterOverrides?: DevBreakwaterAppOverrides;
+}): readonly Stage1HostedAppSpec[] {
+	const enabled = options?.enableDevBreakwater ?? isDevBreakwaterEnabled();
+	if (!enabled) {
+		return BASE_STAGE1_HOSTED_MINI_APPS;
+	}
+	return [
+		...BASE_STAGE1_HOSTED_MINI_APPS,
+		buildDevBreakwaterAppSpec(options?.devBreakwaterOverrides),
+	];
+}
+
+export const STAGE1_HOSTED_MINI_APPS: readonly Stage1HostedAppSpec[] =
+	buildStage1HostedMiniApps();
 
 export const STAGE1_HOSTED_BY_ID = new Map(
 	STAGE1_HOSTED_MINI_APPS.map((spec) => [spec.appId, spec]),
@@ -229,20 +401,120 @@ export function parsePriceCredits(value: unknown): number | undefined {
 	return undefined;
 }
 
+const WHOLE_DECIMAL_RE = /^\d+(?:\.0+)?$/;
+
+/**
+ * Strictly validate a non-negative whole-credit price for gateway-verified store-only apps.
+ * Accepts non-negative integer numbers (including 0 Cr free) or gateway Decimal strings like `"0"`, `"0.000000"`, `"500"`, `"500.000000"`.
+ * Rejects negative, fractional, NaN, empty, or non-numeric values.
+ */
+export function isValidPaidWholeCreditPrice(value: unknown): number | null {
+	if (typeof value === "number") {
+		return Number.isSafeInteger(value) && value >= 0 ? value : null;
+	}
+	if (typeof value === "string") {
+		const trimmed = value.trim();
+		if (!WHOLE_DECIMAL_RE.test(trimmed)) return null;
+		const parsed = Number(trimmed);
+		return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+	}
+	return null;
+}
+
+export function hasAuthoritativePaidProduct(
+	product: StoreProductSummary | undefined,
+): boolean {
+	if (!product) return false;
+	if (!isValidStoreAppId(product.appId)) return false;
+	if (!product.version || !product.version.trim()) return false;
+	if (isValidPaidWholeCreditPrice(product.priceCredits) === null) return false;
+	if (product.manifest.id !== product.appId) return false;
+	if (product.manifest.version !== product.version) return false;
+	if (product.appId === ATLAS_APP_ID && !Array.isArray(product.manifest.permissions)) {
+		return false;
+	}
+	return true;
+}
+
 export function normalizeGatewayStoreProduct(
 	raw: RawStoreProduct,
 ): StoreProductSummary | null {
-	const appId = normalizeCanonicalWebAppId(
-		raw.app_id ?? raw.appId ?? raw.manifest?.id ?? "",
-	);
+	const rawCandidateId =
+		typeof raw.app_id === "string"
+			? raw.app_id
+			: typeof raw.appId === "string"
+				? raw.appId
+				: "";
+	const appId = normalizeCanonicalWebAppId(rawCandidateId || (raw.manifest?.id ?? ""));
 	if (!isValidStoreAppId(appId)) return null;
 	const manifest = raw.manifest ?? {};
-	const version =
-		(raw.version ?? manifest.version ?? "1.0.0").trim() || "1.0.0";
-	const priceCredits =
-		parsePriceCredits(raw.price_credits) ??
-		parsePriceCredits(raw.priceCredits) ??
-		0;
+	const rawPrice = raw.price_credits ?? raw.priceCredits;
+	if (isPaidStoreOnlyApp(appId)) {
+		// Require complete, exact original IDs, versions, and permissions from both
+		// the gateway product envelope and its manifest — never synthesize or trim.
+		const envelopeId = raw.app_id !== undefined ? raw.app_id : raw.appId;
+		if (
+			typeof envelopeId !== "string" ||
+			envelopeId !== appId ||
+			(raw.app_id !== undefined && raw.app_id !== appId) ||
+			(raw.appId !== undefined && raw.appId !== appId)
+		) {
+			return null;
+		}
+		if (typeof manifest.id !== "string" || manifest.id !== appId) return null;
+		const envelopeVersion = raw.version;
+		if (
+			typeof envelopeVersion !== "string" ||
+			!envelopeVersion.trim() ||
+			envelopeVersion !== envelopeVersion.trim()
+		) {
+			return null;
+		}
+		if (typeof manifest.version !== "string" || manifest.version !== envelopeVersion) {
+			return null;
+		}
+		const paidPrice = isValidPaidWholeCreditPrice(rawPrice);
+		if (paidPrice === null) return null;
+		if (appId === ATLAS_APP_ID && !Array.isArray(manifest.permissions)) {
+			return null;
+		}
+		if (manifest.permissions !== undefined) {
+			if (
+				!Array.isArray(manifest.permissions) ||
+				!manifest.permissions.every((p) => typeof p === "string") ||
+				new Set(manifest.permissions).size !== manifest.permissions.length
+			) {
+				return null;
+			}
+			if (
+				appId === ATLAS_APP_ID &&
+				manifest.permissions.some(
+					(p) => !["locale", "model.ask", "speech", "storage"].includes(p),
+				)
+			) {
+				return null;
+			}
+		}
+		const {
+			htmlEntry: _ignoredHtml,
+			store_signature_verified: _ignoredVerified,
+			store_signature_issued_at_ms: _ignoredIssuedAt,
+			...restManifest
+		} = manifest;
+		return {
+			appId,
+			version: envelopeVersion,
+			priceCredits: paidPrice,
+			manifest: {
+				...restManifest,
+				id: manifest.id,
+				name: restManifest.name || appId,
+				version: manifest.version,
+			},
+		};
+	}
+	const version = (raw.version ?? manifest.version ?? "1.0.0").trim() || "1.0.0";
+	const priceCredits = parsePriceCredits(rawPrice) ?? 0;
 	const hostedEntryUrl = (raw.hosted_entry_url ?? raw.hostedEntryUrl)?.trim();
 	const {
 		htmlEntry: _ignoredHtml,
@@ -250,6 +522,12 @@ export function normalizeGatewayStoreProduct(
 		store_signature_issued_at_ms: _ignoredIssuedAt,
 		...restManifest
 	} = manifest;
+	const normalizedNames = normalizeLegacyNamesMap(appId, restManifest.names);
+	const normalizedName = normalizeLegacyAppDisplayName(
+		appId,
+		inferLegacyNameLocale(restManifest.name || appId),
+		restManifest.name || appId,
+	);
 	return {
 		appId,
 		version,
@@ -257,8 +535,27 @@ export function normalizeGatewayStoreProduct(
 		...(hostedEntryUrl ? { hostedEntryUrl } : {}),
 		manifest: {
 			...restManifest,
+			...(normalizedNames ? { names: normalizedNames } : {}),
+			...(restManifest.nameKo
+				? {
+						nameKo: normalizeLegacyAppDisplayName(
+							appId,
+							"ko",
+							restManifest.nameKo,
+						),
+					}
+				: {}),
+			...(restManifest.nameEn
+				? {
+						nameEn: normalizeLegacyAppDisplayName(
+							appId,
+							"en",
+							restManifest.nameEn,
+						),
+					}
+				: {}),
 			id: appId,
-			name: restManifest.name || appId,
+			name: normalizedName,
 			version,
 		},
 	};
@@ -386,12 +683,20 @@ export function normalizePortalCatalogApp(
 	const legacyEn = text(item.nameEn);
 	if (legacyKo && !names.ko) names.ko = legacyKo;
 	if (legacyEn && !names.en) names.en = legacyEn;
+	for (const loc of Object.keys(names)) {
+		names[loc] = normalizeLegacyAppDisplayName(appId, loc, names[loc]);
+	}
 	const legacyDescKo = text(item.descriptionKo);
 	const legacyDescEn = text(item.descriptionEn);
 	if (legacyDescKo && !descriptions.ko) descriptions.ko = legacyDescKo;
 	if (legacyDescEn && !descriptions.en) descriptions.en = legacyDescEn;
 
-	const name = text(item.name) ?? names.en ?? names.ko ?? appId;
+	const rawName = text(item.name) ?? names.en ?? names.ko ?? appId;
+	const name = normalizeLegacyAppDisplayName(
+		appId,
+		inferLegacyNameLocale(rawName),
+		rawName,
+	);
 	const version = text(item.version, 64) ?? "1.0.0";
 	const rawUrl = text(item.url, 2048);
 	// Portal `source: "store"` records carry `url: "/apps/<slug>"` (storefront detail page),
@@ -462,6 +767,25 @@ export function portalCatalogUrl(portalBase: string, locale?: string): string {
 		: base;
 }
 
+export function isBareLoopbackHost(hostname?: string | null): boolean {
+	const normalized = (hostname ?? "").trim().toLowerCase();
+	return (
+		normalized === "127.0.0.1" ||
+		normalized === "::1" ||
+		normalized === "[::1]"
+	);
+}
+
+export function isBareLoopbackPortalUrl(portalBase: string): boolean {
+	if (!portalBase) return false;
+	try {
+		const parsed = new URL(portalBase);
+		return isBareLoopbackHost(parsed.hostname);
+	} catch {
+		return false;
+	}
+}
+
 /**
  * Fetch portal catalog items. Never throws: a missing server, timeout, non-2xx
  * or malformed body returns `[]` so the store falls back to built-ins.
@@ -473,6 +797,13 @@ export async function fetchPortalCatalog(
 	locale?: string,
 ): Promise<AdminCatalogEntry[]> {
 	if (!portalBase) return [];
+	if (
+		typeof globalThis.fetch === "function" &&
+		fetchImpl === globalThis.fetch &&
+		isBareLoopbackPortalUrl(portalBase)
+	) {
+		return [];
+	}
 	const controller =
 		typeof AbortController !== "undefined" ? new AbortController() : null;
 	const timer = controller
@@ -599,7 +930,12 @@ export function buildUnifiedAppCatalog(
 		) {
 			continue;
 		}
-		byId.set(item.appId, item);
+		if (isPaidStoreOnlyApp(item.appId) && !hasAuthoritativePaidProduct(item)) {
+			continue;
+		}
+		byId.set(item.appId, isPaidStoreOnlyApp(item.appId)
+			? { ...item, hostedEntryUrl: undefined }
+			: item);
 	}
 
 	for (const spec of STAGE1_HOSTED_MINI_APPS) {
@@ -652,6 +988,7 @@ export function buildUnifiedAppCatalog(
 	const hostedAppsPrefix = options.hostedAppsPrefix ?? "/hosted-apps/";
 	for (const entry of portalItems) {
 		if (known.has(entry.appId)) continue;
+		if (isPaidStoreOnlyApp(entry.appId)) continue;
 		if (STAGE1_EXCLUDED_WEB_APP_IDS.has(entry.appId)) continue;
 		if (!isOfferedInLocale(entry, locale)) continue;
 		const rawEntryUrl = entry.hostedEntryUrl
@@ -714,12 +1051,13 @@ export function localizeStoreProduct(
 	const [preferredFallbackLocale, secondaryFallbackLocale] =
 		getOwnLocaleValue(STORE_FALLBACK_ORDER, base) ?? (["en", "ko"] as const);
 
-	const title =
+	const rawTitle =
 		getOwnLocaleValue(names, locale) ??
 		getOwnLocaleValue(names, base) ??
 		getOwnLocaleValue(names, preferredFallbackLocale) ??
 		getOwnLocaleValue(names, secondaryFallbackLocale) ??
 		(item.manifest.name || item.appId);
+	const title = normalizeLegacyAppDisplayName(item.appId, locale, rawTitle);
 
 	const description =
 		getOwnLocaleValue(descriptions, locale) ??

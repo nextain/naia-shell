@@ -1,0 +1,53 @@
+.avatar-companion-controls {
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
+}
+.avatar-companion-controls__row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.avatar-companion-controls .voice-preview-btn {
+	min-width: 44px;
+	min-height: 44px;
+	flex: 1 1 9rem;
+}
+.avatar-companion-controls__button--active {
+	outline: 2px solid currentColor;
+	outline-offset: -2px;
+}
+.settings-chat-options { display: grid; gap: 12px; }
+.settings-chat-options [role=switch] {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 14px;
+	border: 1px solid var(--border-color);
+	border-radius: 14px;
+	background: var(--bg-secondary);
+	color: var(--text-primary);
+	font: inherit;
+	text-align: start;
+	cursor: pointer;
+}
+:root:not([data-naia-controls]) .settings-switch {
+	box-sizing: border-box;
+	flex: none;
+	width: 42px;
+	height: 24px;
+	padding: 3px;
+	background: var(--text-secondary);
+	border-radius: 20px;
+}
+:root:not([data-naia-controls]) .settings-switch::before {
+	content: "";
+	display: block;
+	width: 18px;
+	height: 18px;
+	background: var(--bg-primary);
+	border-radius: 50%;
+}
+:root:not([data-naia-controls]) [aria-checked=true] .settings-switch { background: var(--accent-color); }
+:root:not([data-naia-controls]) [aria-checked=true] .settings-switch::before { margin-inline-start: auto; }

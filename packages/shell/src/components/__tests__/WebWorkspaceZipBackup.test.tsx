@@ -45,7 +45,7 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
 	openUrl: vi.fn(),
 }));
 
-function gotoSettingsTab(tab: "profile" | "general") {
+function gotoSettingsTab(tab: "profile" | "general" | "storage") {
 	const btn = document.querySelector<HTMLButtonElement>(
 		`[data-settings-tab="${tab}"]`,
 	);
@@ -289,10 +289,10 @@ describe("WebWorkspaceZipBackup UI & Logout Modal", () => {
 	});
 
 	describe("SettingsTab integration", () => {
-		it("renders local ZIP backup buttons in General > Data & Backup in Web mode and hides them in Desktop mode", () => {
+		it("renders local ZIP backup buttons in Storage in Web mode and hides them in Desktop mode", () => {
 			setWebAssetsModeForTests(true);
 			const { unmount } = render(<SettingsTab />);
-			gotoSettingsTab("general");
+			gotoSettingsTab("storage");
 			expect(screen.getByTestId("web-zip-backup-export")).toBeTruthy();
 			expect(screen.getByTestId("web-zip-backup-import-btn")).toBeTruthy();
 			expect(screen.getByTestId("web-zip-backup-import-input")).toBeTruthy();
@@ -326,6 +326,7 @@ describe("WebWorkspaceZipBackup UI & Logout Modal", () => {
 			setWebFsForTests(fsWithFiles);
 
 			const { unmount } = render(<SettingsTab />);
+			gotoSettingsTab("profile");
 			const logoutBtn = await screen.findByRole("button", { name: "로그아웃" });
 			fireEvent.click(logoutBtn);
 
@@ -343,6 +344,7 @@ describe("WebWorkspaceZipBackup UI & Logout Modal", () => {
 			const emptyFs = createMemoryWebFs();
 			setWebFsForTests(emptyFs);
 			render(<SettingsTab />);
+			gotoSettingsTab("profile");
 			const logoutBtn2 = await screen.findByRole("button", {
 				name: "로그아웃",
 			});

@@ -12,7 +12,9 @@ import {
 } from "../../web-runtime/local-bridge-client";
 import {
 	buildDesktopOAuthLoginParams,
+	isDesktopWebCore,
 	isMasWebCore,
+	setDesktopWebCoreForTests,
 	setMasWebCoreForTests,
 	usesWebAgentCore,
 } from "../../web-runtime/mas-web-core";
@@ -34,6 +36,7 @@ describe("B-P2-1 MAS Web+Bridge runtime isolation, OAuth deep-link, TTS fallback
 		clearLocalBridgeToken();
 		setWebAssetsModeForTests(null);
 		setMasWebCoreForTests(null);
+		setDesktopWebCoreForTests(null);
 	});
 
 	afterEach(() => {
@@ -43,25 +46,45 @@ describe("B-P2-1 MAS Web+Bridge runtime isolation, OAuth deep-link, TTS fallback
 		clearLocalBridgeToken();
 		setWebAssetsModeForTests(null);
 		setMasWebCoreForTests(null);
+		setDesktopWebCoreForTests(null);
 		localStorage.clear();
 		sessionStorage.clear();
 	});
 
-	it("resolves isMasWebCore() and usesWebAgentCore() consistently across Desktop, MAS, and Web", () => {
+	it("resolves isMasWebCore(), isDesktopWebCore(), and usesWebAgentCore() consistently across Desktop, Desktop WebCore, MAS, and Web", () => {
 		// Default desktop
 		setWebAssetsModeForTests(false);
 		vi.stubEnv("VITE_NAIA_MAS_WEB_CORE", "0");
+		vi.stubEnv("VITE_NAIA_DESKTOP_WEB_CORE", "0");
 		expect(isMasWebCore()).toBe(false);
+		expect(isDesktopWebCore()).toBe(false);
 		expect(usesWebAgentCore()).toBe(false);
 
+		// General PC Desktop Web+Bridge runtime (VITE_NAIA_DESKTOP_WEB_CORE=1)
+		vi.stubEnv("VITE_NAIA_DESKTOP_WEB_CORE", "1");
+		expect(isMasWebCore()).toBe(false);
+		expect(isDesktopWebCore()).toBe(true);
+		expect(usesWebAgentCore()).toBe(true);
+		// Keeps loopback redirect_uri on general PC Desktop WebCore
+		const pcWebCoreParams = buildDesktopOAuthLoginParams({
+			state: "nonce-pc-1",
+			callbackUrl: "http://127.0.0.1:18792/auth/callback",
+		});
+		expect(pcWebCoreParams.get("redirect_uri")).toBe(
+			"http://127.0.0.1:18792/auth/callback",
+		);
+
 		// MAS Web+Bridge runtime (Tauri desktop + VITE_NAIA_MAS_WEB_CORE=1)
+		vi.stubEnv("VITE_NAIA_DESKTOP_WEB_CORE", "0");
 		vi.stubEnv("VITE_NAIA_MAS_WEB_CORE", "1");
 		expect(isMasWebCore()).toBe(true);
+		expect(isDesktopWebCore()).toBe(true);
 		expect(usesWebAgentCore()).toBe(true);
 
-		// Web mode takes precedence over MAS flag, while usesWebAgentCore() stays true
+		// Web mode takes precedence over MAS/Desktop flags, while usesWebAgentCore() stays true
 		setWebAssetsModeForTests(true);
 		expect(isMasWebCore()).toBe(false);
+		expect(isDesktopWebCore()).toBe(false);
 		expect(usesWebAgentCore()).toBe(true);
 	});
 
@@ -120,23 +143,31 @@ describe("B-P2-1 MAS Web+Bridge runtime isolation, OAuth deep-link, TTS fallback
 			resolveEffectiveTtsProvider({ ttsProvider: "edge" }, undefined),
 		).toBe("naia-local-bridge");
 
-		// 2. With ignoreBridge=true and valid naiaKey + credits -> nextain (never edge)
+		// 2. With ignoreBridge=true and valid naiaKey + credits:
+		//    explicit nextain stays nextain; non-nextain falls back to free pulip (never edge)
 		primeLabCredits(10);
+		expect(
+			resolveEffectiveTtsProvider(
+				{ ttsProvider: "nextain" },
+				"gw-live-authenticated-session-token",
+				{ ignoreBridge: true },
+			),
+		).toBe("nextain");
 		expect(
 			resolveEffectiveTtsProvider(
 				{ ttsProvider: "naia-local-bridge" },
 				"gw-live-authenticated-session-token",
 				{ ignoreBridge: true },
 			),
-		).toBe("nextain");
+		).toBe("pulip");
 
-		// 3. Logged out or credits <= 0 -> browser (never edge)
+		// 3. Logged out or credits <= 0 -> pulip (never edge)
 		clearLocalBridgeToken();
 		expect(
 			resolveEffectiveTtsProvider({ ttsProvider: undefined }, undefined),
-		).toBe("browser");
+		).toBe("pulip");
 		expect(resolveEffectiveTtsProvider({ ttsProvider: "edge" }, undefined)).toBe(
-			"browser",
+			"pulip",
 		);
 		primeLabCredits(0);
 		expect(
@@ -144,9 +175,9 @@ describe("B-P2-1 MAS Web+Bridge runtime isolation, OAuth deep-link, TTS fallback
 				{ ttsProvider: "nextain" },
 				"gw-live-authenticated-session-token",
 			),
-		).toBe("browser");
+		).toBe("pulip");
 
-		// 4. loadConfig() in MAS normalizes desktop-only 'edge' to 'browser' and preserves 'naia-local-bridge'
+		// 4. loadConfig() in MAS normalizes desktop-only 'edge' to 'pulip' and preserves 'naia-local-bridge'
 		const edgeCfg: AppConfig = {
 			provider: "nextain",
 			model: "gpt-6.1-terra",
@@ -154,7 +185,7 @@ describe("B-P2-1 MAS Web+Bridge runtime isolation, OAuth deep-link, TTS fallback
 			ttsProvider: "edge",
 		};
 		saveConfig(edgeCfg);
-		expect(loadConfig()?.ttsProvider).toBe("browser");
+		expect(loadConfig()?.ttsProvider).toBe("pulip");
 
 		saveConfig({ ...edgeCfg, ttsProvider: "naia-local-bridge" });
 		expect(loadConfig()?.ttsProvider).toBe("naia-local-bridge");

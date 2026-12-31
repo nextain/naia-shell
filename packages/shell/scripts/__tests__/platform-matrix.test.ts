@@ -1054,14 +1054,14 @@ describe("installer workflow integration contracts", () => {
 
 	it("clones the exact Agent revision declared by the pairing manifest", () => {
 		expect(workflow).toContain('require("./packages/shell/agent-pairing.json").agentCommit');
-		expect(workflow).toContain('require("./packages/shell/agent-pairing.json").memoryCommit');
+		expect(workflow).toContain('require("./packages/shell/agent-pairing.json").webAgentCommit');
 	});
 
 	it("keeps Agent file dependencies and installer checkouts as siblings", () => {
-		expect(workflow).toContain("git init ../naia-kb-compiler");
-		expect(workflow).toContain("git init ../naia-memory");
-		expect(workflow).not.toContain("git init ../../naia-kb-compiler");
-		expect(workflow).not.toContain("git init ../../naia-memory");
+		expect(workflow).toContain("git init ../naia-agent");
+		expect(workflow).toContain("git init ../naia-agent-web");
+		expect(workflow).not.toContain("git init ../../naia-agent");
+		expect(workflow).not.toContain("git init ../../naia-agent-web");
 	});
 
 	it("stages the Windows MSVC runtime beside bundled Herdr", () => {
@@ -1220,6 +1220,18 @@ describe("installer workflow integration contracts", () => {
 				"bgm-sidecar/dist/bgm-server-bin.js",
 				"bgm-sidecar/dist/youtube-server.js",
 				"bgm-sidecar/node_modules/youtubei.js/package.json",
+				"naia-bridge/package.json",
+				"naia-bridge/bin/naia-bridge.mjs",
+				"naia-bridge/dist/index.js",
+				"naia-bridge/naia-mcp/package.json",
+				"naia-bridge/naia-mcp/bin/naia-mcp.mjs",
+				"naia-bridge/naia-mcp/dist/index.js",
+				"naia-bridge/node_modules/@nextain/naia-mcp/package.json",
+				"naia-distribution.txt",
+			],
+			webCoreRequiredFiles: [
+				"naia-shell.exe",
+				"node.exe",
 				"naia-bridge/package.json",
 				"naia-bridge/bin/naia-bridge.mjs",
 				"naia-bridge/dist/index.js",

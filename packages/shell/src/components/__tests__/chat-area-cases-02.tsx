@@ -116,9 +116,8 @@ export function registerChatAreaCases02() {
 			}),
 		);
 		render(<ChatArea />);
-		// Send button is the last button in the input bar
-		const buttons = screen.getAllByRole("button");
-		const sendBtn = buttons.find((b) => b.textContent === "↑")!;
+		const sendBtn = screen.getByRole("button", { name: /Send message|메시지 보내기/ });
+		expect(sendBtn).toBeDisabled();
 		fireEvent.click(sendBtn);
 		// No messages should be added
 		expect(useChatStore.getState().messages).toHaveLength(0);

@@ -28,10 +28,22 @@ interface WebBundledSettingsEntry extends WebWorkspaceEntry {
 const WEB_SETTINGS_IMPORT_EXTENSIONS = new Map<string, readonly string[]>([
 	[
 		`${WEB_SETTINGS_ROOT}/background`,
-		[".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".mp4"],
+		[
+			".png",
+			".jpg",
+			".jpeg",
+			".webp",
+			".gif",
+			".bmp",
+			".avif",
+			".mp4",
+			".webm",
+			".mov",
+		],
 	],
 	[`${WEB_SETTINGS_ROOT}/vrm-files`, [".vrm"]],
 	[`${WEB_SETTINGS_ROOT}/nva-files`, [".nva"]],
+	[`${WEB_SETTINGS_ROOT}/voice-models`, [".onnx.gz", ".onnx"]],
 ]);
 
 const SUBDIRS = new Map<string, readonly WebBundledSettingsEntry[]>([
@@ -53,6 +65,7 @@ const SUBDIRS = new Map<string, readonly WebBundledSettingsEntry[]>([
 	],
 	["bgm-musics", []],
 	["nva-files", WEB_NVA_ASSETS.map((name) => ({ name, kind: "directory" }))],
+	["voice-models", []],
 ]);
 
 export function webSettingsImportExtensions(

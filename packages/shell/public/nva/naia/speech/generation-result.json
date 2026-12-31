@@ -1,30 +1,30 @@
 {
   "version": "1",
-  "job_id": "job_c3aa0360f6cc85de69b66f34",
+  "job_id": "job_81e88996b06fc3484c2fb40a",
   "assets": [
     {
       "role": "neutral_head",
       "path": "speech/neutral-head.png",
-      "sha256": "ff29aade20dbbeb4a7deed8d14bb36f57acd376357c87c4810144463576846c5",
-      "bytes": 462609
+      "sha256": "a3a2e11b7aaea8f7054c3b0f35928e7fd4c79c298681d937c1523af83e53b508",
+      "bytes": 360097
     },
     {
       "role": "speech_atlas",
       "path": "speech/atlas.bin",
-      "sha256": "df25f515c01d94b4a13a2088bfda9070766826af6f77a70deacf5cc69cff86fb",
-      "bytes": 144328142
+      "sha256": "1de69416eb1189de0a0d2dbe1dbd8cbce5b78b7b4ffda48ca5a028cad234638d",
+      "bytes": 122052804
     },
     {
       "role": "speech_atlas_index",
       "path": "speech/atlas-index.json",
-      "sha256": "aba2fcec4fe35fc28f69ac172ee0e2a28dc7a90a48b44cc56a9437889e611e02",
-      "bytes": 61347
+      "sha256": "5767242a01f502a09594145d289c6ad3ace7b0b715fbdb13b289f35b85f85a37",
+      "bytes": 61315
     },
     {
       "role": "validation_report",
       "path": "speech/validation-report.json",
-      "sha256": "f9fb361dcb665949a5f46b8a9107e27dab1d7289ec219d4410e3dad00f5736ff",
-      "bytes": 134453
+      "sha256": "9cebc2d7abc8df15b50d16ab955526214018a2210af2c0d67bef02621abffa17",
+      "bytes": 134032
     },
     {
       "role": "quality_report",
@@ -38,8 +38,8 @@
       "kind": "studio-nva-canonical-set",
       "version": "studio-nva-canonical-set-v2"
     },
-    "input_sha256": "8d446de10d2e85e20a89d8958ac2b71b99371c522cfb938503c3e080188d9e5c",
-    "settings_sha256": "c3aa0360f6cc85de69b66f34a2d6814e6ff5ff499035b2e7131ee62ed30496ab",
+    "input_sha256": "2bca0e1a50974ac4ea65d725c5d7032692d3fe1fe4d92d62c5e367179c6a10c3",
+    "settings_sha256": "81e88996b06fc3484c2fb40a2d5b9802519173eed70550b33b4955c91453fa35",
     "inventory_version": "1.0.0",
     "inventory": [
       "sil",
@@ -58,14 +58,14 @@
     ],
     "representation": "whole-head-layer",
     "region": [
-      104,
-      96,
+      100,
+      76,
       512,
       512
     ],
     "validation": {
       "status": "passed",
-      "report_sha256": "f9fb361dcb665949a5f46b8a9107e27dab1d7289ec219d4410e3dad00f5736ff"
+      "report_sha256": "9cebc2d7abc8df15b50d16ab955526214018a2210af2c0d67bef02621abffa17"
     }
   },
   "quality": {

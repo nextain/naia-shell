@@ -19,13 +19,18 @@ import {
 	subscribeWebModelStatus,
 } from "../lib/web-runtime/web-model-status";
 import { useAppStore } from "../stores/app";
+import { SHOW_PUBLIC_CARD_ART } from "../apps/discover/CardGuestGallery";
 
-const pillStyle = (active = false, accent = false): React.CSSProperties => ({
+const pillStyle = (
+	active = false,
+	accent = false,
+	roomy = false,
+): React.CSSProperties => ({
 	display: "inline-flex",
 	alignItems: "center",
 	gap: 5,
-	height: 26,
-	padding: "0 9px",
+	height: roomy ? 44 : 26,
+	padding: roomy ? "0 14px" : "0 9px",
 	borderRadius: 999,
 	border: accent
 		? "1px solid rgba(129, 140, 248, 0.55)"
@@ -38,7 +43,7 @@ const pillStyle = (active = false, accent = false): React.CSSProperties => ({
 			? "rgba(14, 116, 144, 0.28)"
 			: "rgba(15, 23, 42, 0.72)",
 	color: "#e2e8f0",
-	fontSize: 11.5,
+	fontSize: roomy ? 13 : 11.5,
 	fontWeight: 600,
 	whiteSpace: "nowrap",
 	cursor: "pointer",
@@ -75,6 +80,11 @@ export async function toggleWebCharacterCard(): Promise<void> {
 	const storeUrl = `${NAIA_WEB_BASE_URL.replace(/\/$/u, "")}/${getLocale()}/apps/${CHARCARD_APP_ID}`;
 	try {
 		if (!isWebAppExplicitlyUninstalled(CHARCARD_APP_ID)) {
+			if (isWebMode() && !isKioskDemo() && window.location.protocol === "http:" &&
+				window.isSecureContext === false) {
+				window.dispatchEvent(new Event(SHOW_PUBLIC_CARD_ART));
+				return;
+			}
 			await loadInstalledApps();
 			if (appRegistry.get(CHARCARD_APP_ID)) {
 				setActiveApp(CHARCARD_APP_ID);
@@ -95,7 +105,7 @@ export async function toggleWebCharacterCard(): Promise<void> {
  * 3) Provides 1-click SillyTavern Character Card launcher
  * 4) Shows `[로그인 · 무료 200⚡]` chip for unauthenticated visitors (`SP-00` / `SP-04`)
  */
-export function WebRuntimeHarnessBar() {
+export function WebRuntimeHarnessBar({ roomy = false }: { roomy?: boolean } = {}) {
 	const enabled = isWebMode() && !isKioskDemo();
 	const modelStatus = useSyncExternalStore(
 		subscribeWebModelStatus,
@@ -176,7 +186,7 @@ export function WebRuntimeHarnessBar() {
 			<button
 				type="button"
 				data-testid="web-brain-status-badge"
-				style={pillStyle(usingWebLlm && modelStatus.phase === "ready")}
+				style={pillStyle(usingWebLlm && modelStatus.phase === "ready", false, roomy)}
 				title={brainTitle}
 				onClick={() => {
 					if (
@@ -196,7 +206,7 @@ export function WebRuntimeHarnessBar() {
 			<button
 				type="button"
 				data-testid="web-open-harness-btn"
-				style={pillStyle(activeApp === "workspace")}
+				style={pillStyle(activeApp === "workspace", false, roomy)}
 				title={t("harnessBar.openHarnessTitle")}
 				onClick={handleToggleHarness}
 			>
@@ -207,7 +217,7 @@ export function WebRuntimeHarnessBar() {
 				type="button"
 				data-testid="web-character-card-quick-btn"
 				data-installed={charcardInstalled ? "true" : "false"}
-				style={pillStyle(activeApp === CHARCARD_APP_ID)}
+				style={pillStyle(activeApp === CHARCARD_APP_ID, false, roomy)}
 				title={t("harnessBar.charCardTitle")}
 				onClick={() => void toggleWebCharacterCard()}
 			>
@@ -226,7 +236,7 @@ export function WebRuntimeHarnessBar() {
 					<button
 						type="button"
 						data-testid="web-login-free-credits-btn"
-						style={pillStyle(false, true)}
+						style={pillStyle(false, true, roomy)}
 						title={t("webCredit.signupHint")}
 						aria-describedby={
 							activeApp === null ? "web-login-credit-hint" : undefined

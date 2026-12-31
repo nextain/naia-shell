@@ -5,18 +5,37 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+	SHELL_TOOLS_PROTOCOL_VERSION,
+	type ShellToolDiscoveryResponse,
+	type ShellToolInvokeRequest,
+	type ShellToolResultEnvelope,
+	type TurnTokenCapability,
+} from "./shell-tools-contract.js";
+import {
 	CliAdapterRegistry,
 	type CliInvocationOptions,
 	createBuiltinCliPresets,
 } from "./adapter-registry.js";
+import {
+	normalizeReasoningEffort,
+	type ReasoningEffort,
+} from "./master-state-contract.js";
 import type { BridgeApprovalCoordinator } from "./approval.js";
 import { redactSecretString } from "./audit-log.js";
+import { isLlamaCppEndpoint } from "./local-llm.js";
 import {
 	AGY_FALLBACK_MODELS,
 	CLAUDE_FALLBACK_MODELS,
 	CODEX_FALLBACK_MODELS,
+	GROK_FALLBACK_MODELS,
 	LOCAL_OPENAI_FALLBACK_MODELS,
+	MUSE_FALLBACK_MODELS,
+	resolveEffectiveLocalModel,
 } from "./model-defaults.js";
+import {
+	ReasoningStreamState,
+	stripReasoningFromCompletionPayload,
+} from "./reasoning-strip.js";
 import {
 	buildClaudePermissionHelperCommand,
 	buildClaudePermissionSettings,
@@ -30,7 +49,7 @@ import {
 	validateWorkspaceCwd,
 } from "./security.js";
 
-export type BuiltinCliAdapterId = "agy" | "claude" | "codex" | "opencode";
+export type BuiltinCliAdapterId = "agy" | "claude" | "codex" | "grok" | "muse" | "opencode";
 export type CliAdapterId = BuiltinCliAdapterId | (string & {});
 export type AdapterId = CliAdapterId | "local-openai" | "ssh";
 
@@ -49,12 +68,23 @@ export interface AdapterDescriptor {
 	stdinMode?: string;
 	outputFormat?: string;
 	builtin?: boolean;
+	defaultModel?: string;
+	models?: string[];
+	supportedEfforts?: ReasoningEffort[];
 	candidates?: LocalOpenAiCandidate[];
 }
 
 export interface ChatMessage {
 	role: string;
 	content: string;
+}
+
+export interface ShellToolBridge {
+	getCatalog: () => ShellToolDiscoveryResponse | null;
+	invoke: (
+		req: ShellToolInvokeRequest,
+		signal: AbortSignal,
+	) => Promise<ShellToolResultEnvelope>;
 }
 
 export interface ChatTurnRequest {
@@ -65,9 +95,13 @@ export interface ChatTurnRequest {
 	model?: string;
 	target?: string;
 	endpoint?: string;
+	provider?: string;
+	reasoning_effort?: string;
 	cwd?: string;
 	sessionId?: string;
 	autoApprove?: boolean;
+	hasShellTools?: boolean;
+	shellToolBridge?: ShellToolBridge;
 }
 
 export interface TurnCallbacks {
@@ -97,6 +131,7 @@ export interface SpawnInvocation {
 }
 
 export interface ExecutionManagerOptions {
+	getDefaultModel?: () => string | undefined;
 	workspaceAllow?: string[];
 	sshAllow?: string[];
 	allowLanOpenAi?: boolean;
@@ -192,7 +227,9 @@ function getBuiltinPresetMap() {
 
 export function buildCliArgv(
 	adapter: CliAdapterId,
-	req: Pick<ChatTurnRequest, "model" | "sessionId" | "autoApprove">,
+	req: Pick<ChatTurnRequest, "model" | "sessionId" | "autoApprove" | "reasoning_effort"> & {
+		reasoningEffort?: ReasoningEffort;
+	},
 	options: CliInvocationOptions = {},
 ): string[] {
 	const preset = getBuiltinPresetMap().get(adapter);
@@ -400,7 +437,16 @@ export async function detectAdapters(options?: {
 
 	return [
 		...cliDescriptors,
-		{ id: "local-openai", label: "Local OpenAI", kind: "openai", available: true, candidates },
+		{
+			id: "local-openai",
+			label: "Local OpenAI",
+			kind: "openai",
+			available: true,
+			defaultModel: LOCAL_OPENAI_FALLBACK_MODELS[0]?.id,
+			models: LOCAL_OPENAI_FALLBACK_MODELS.map((m) => m.id),
+			supportedEfforts: ["low", "medium", "high"],
+			candidates,
+		},
 		{
 			id: "ssh",
 			label: "SSH",
@@ -408,6 +454,42 @@ export async function detectAdapters(options?: {
 			available: hasSsh && (options?.sshAllow?.length ?? 0) > 0,
 		},
 	];
+}
+
+/**
+ * Injects a concise, factual runtime model identity note into local-openai
+ * system messages (without exposing filesystem paths or secrets) so local
+ * models accurately identify themselves when asked "what model are you?".
+ */
+export function injectLocalOpenAiModelIdentity(
+	messages: ChatMessage[],
+	modelName: string,
+): ChatMessage[] {
+	const trimmed = modelName.trim();
+	if (!trimmed || trimmed === "default") return messages;
+	const safeModel = sanitizeTelemetryText(trimmed, 128);
+	if (!safeModel) return messages;
+	const runtimeNote = `[Runtime Info] You are currently running as local model "${safeModel}" via local-openai.`;
+	const alreadyPresent = messages.some(
+		(m) =>
+			m.role === "system" &&
+			typeof m.content === "string" &&
+			(m.content.includes("[Runtime Info]") ||
+				m.content.includes(`"${safeModel}" via local-openai`)),
+	);
+	if (alreadyPresent) return messages;
+	if (messages.length > 0 && messages[0].role === "system") {
+		let insertAt = 1;
+		while (insertAt < messages.length && messages[insertAt].role === "system") {
+			insertAt += 1;
+		}
+		return [
+			...messages.slice(0, insertAt),
+			{ role: "system", content: runtimeNote },
+			...messages.slice(insertAt),
+		];
+	}
+	return [{ role: "system", content: runtimeNote }, ...messages];
 }
 
 function buildPromptText(req: ChatTurnRequest): string {
@@ -612,28 +694,291 @@ function createAssistantOnlyJsonlParser(
 export function createCodexJsonlLineParser(
 	callbacks: Pick<TurnCallbacks, "onDelta" | "onStatus">,
 ): JsonlLineParser {
+	const seenItemIds = new Set<string>();
+	let lastIdlessEmittedText: string | null = null;
 	return createAssistantOnlyJsonlParser(callbacks, (frame) => {
-		if (frame.type !== "item.completed" || !isPlainObject(frame.item)) return [];
+		if (
+			frame.type !== "item.completed" ||
+			!isPlainObject(frame.item) ||
+			frame.item.type !== "agent_message"
+		) {
+			lastIdlessEmittedText = null;
+			return [];
+		}
 		const item = frame.item;
-		return item.type === "agent_message" && typeof item.text === "string"
-			? [item.text]
-			: [];
+		if (typeof item.text !== "string") return [];
+		const itemId =
+			typeof item.id === "string" && item.id.trim().length > 0
+				? item.id.trim()
+				: null;
+		if (itemId !== null) {
+			if (seenItemIds.has(itemId)) return [];
+			seenItemIds.add(itemId);
+			lastIdlessEmittedText = null;
+			return [item.text];
+		}
+		const trimmed = item.text.trim();
+		if (
+			lastIdlessEmittedText !== null &&
+			trimmed.length > 0 &&
+			trimmed === lastIdlessEmittedText.trim()
+		) {
+			return [];
+		}
+		lastIdlessEmittedText = item.text;
+		return [item.text];
 	});
 }
 
 export function createOpencodeJsonlLineParser(
 	callbacks: Pick<TurnCallbacks, "onDelta" | "onStatus">,
 ): JsonlLineParser {
+	let streamedDeltaText = "";
 	return createAssistantOnlyJsonlParser(callbacks, (frame) => {
 		const type = typeof frame.type === "string" ? frame.type : "";
 		if (type === "text-delta" || type === "text.delta") {
 			const delta = typeof frame.delta === "string" ? frame.delta : frame.text;
-			return typeof delta === "string" ? [delta] : [];
+			if (typeof delta === "string") {
+				streamedDeltaText += delta;
+				return [delta];
+			}
+			return [];
 		}
-		if (type !== "text") return [];
-		if (isPlainObject(frame.part) && frame.part.type === "text" && typeof frame.part.text === "string") return [frame.part.text];
-		return typeof frame.text === "string" ? [frame.text] : [];
+		if (type !== "text") {
+			streamedDeltaText = "";
+			return [];
+		}
+		const previousDeltaText = streamedDeltaText;
+		streamedDeltaText = "";
+		const text =
+			isPlainObject(frame.part) &&
+			frame.part.type === "text" &&
+			typeof frame.part.text === "string"
+				? frame.part.text
+				: typeof frame.text === "string"
+					? frame.text
+					: null;
+		if (text === null) return [];
+		if (
+			previousDeltaText.length > 0 &&
+			text.trim().length > 0 &&
+			text.trim() === previousDeltaText.trim()
+		) {
+			return [];
+		}
+		return [text];
 	});
+}
+
+/** Parse one JSONL line; reports a parse warning and returns null when unusable. */
+function parseJsonlFrame(
+	line: string,
+	callbacks: Pick<TurnCallbacks, "onStatus">,
+): Record<string, unknown> | null {
+	const trimmed = line.trim();
+	if (!trimmed) return null;
+	if (!trimmed.startsWith("{")) {
+		callbacks.onStatus?.("parse_warning", "CLI 비-JSON 출력 무시");
+		return null;
+	}
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(trimmed);
+	} catch {
+		callbacks.onStatus?.("parse_warning", "불완전한 CLI JSON 출력 무시");
+		return null;
+	}
+	return isPlainObject(parsed) ? parsed : null;
+}
+
+/**
+ * `muse exec --json` records: `{ payload_type, payload: { kind, text, ... } }`.
+ * Answer text streams as `run.output.delta`; the `run.terminal.completed`
+ * record repeats the whole answer, so it is emitted only when no delta was.
+ * Any other terminal state is a protocol error.
+ */
+export function createMuseJsonlLineParser(
+	callbacks: Pick<TurnCallbacks, "onDelta" | "onStatus">,
+): JsonlLineParser {
+	let emittedDelta = false;
+	let lastProtocolError: string | null = null;
+	return {
+		feedLine(line: string, _hasNewline: boolean): void {
+			const frame = parseJsonlFrame(line, callbacks);
+			if (!frame || !isPlainObject(frame.payload)) return;
+			const payload = frame.payload;
+			const payloadType = typeof frame.payload_type === "string" ? frame.payload_type : "";
+			const kind = typeof payload.kind === "string" ? payload.kind : "";
+
+			if (payloadType === "run.output.delta" || kind === "run_output_delta") {
+				if (typeof payload.text === "string" && payload.text.length > 0) {
+					emittedDelta = true;
+					callbacks.onDelta(payload.text);
+				}
+				return;
+			}
+
+			if (payloadType.startsWith("run.terminal.") || kind === "run_terminal") {
+				const terminal =
+					typeof payload.terminal === "string" && payload.terminal
+						? payload.terminal
+						: payloadType.startsWith("run.terminal.")
+							? payloadType.slice("run.terminal.".length)
+							: "";
+				if (terminal === "completed") {
+					if (!emittedDelta && typeof payload.text === "string" && payload.text.length > 0) {
+						emittedDelta = true;
+						callbacks.onDelta(payload.text);
+					}
+					return;
+				}
+				const reason =
+					typeof payload.reason === "string" ? sanitizeTelemetryText(payload.reason, 300) : "";
+				lastProtocolError =
+					reason || `Muse run ended: ${sanitizeTelemetryText(terminal || "unknown", 60)}`;
+				return;
+			}
+
+			if (payloadType === "task.lifecycle.proposed" && isPlainObject(payload.event)) {
+				const taskKind =
+					typeof payload.event.task_kind === "string" ? payload.event.task_kind : "";
+				if (taskKind.startsWith("tool.")) {
+					const name = sanitizeTelemetryText(taskKind.slice("tool.".length), 60) || "tool";
+					callbacks.onStatus?.("tool", `도구 실행: ${name}`);
+				}
+				return;
+			}
+
+			if (payloadType === "tool.result" || kind === "tool_result") {
+				const facts = isPlainObject(payload.correlation_facts) ? payload.correlation_facts : {};
+				const name =
+					typeof facts.tool_name === "string" ? sanitizeTelemetryText(facts.tool_name, 60) : "";
+				callbacks.onStatus?.("tool_done", name ? `도구 완료: ${name}` : "도구 결과");
+			}
+		},
+		getError: () => lastProtocolError,
+	};
+}
+
+const GROK_DELTA_FRAME_TYPES = new Set([
+	"text",
+	"text_delta",
+	"text-delta",
+	"delta",
+	"content",
+	"content_delta",
+]);
+
+function firstString(...values: unknown[]): string {
+	for (const value of values) {
+		if (typeof value === "string" && value.length > 0) return value;
+	}
+	return "";
+}
+
+/** Text of a `message.content` value: a plain string or `[{ type: "text", text }]` parts. */
+function extractMessageContentText(content: unknown): string {
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return "";
+	let out = "";
+	for (const part of content) {
+		if (
+			isPlainObject(part) &&
+			(part.type === undefined || part.type === "text") &&
+			typeof part.text === "string"
+		) {
+			out += part.text;
+		}
+	}
+	return out;
+}
+
+/**
+ * Grok Build `--output-format streaming-json` events: `{ type: "text", data }`
+ * deltas, `thought`, `tool_call`, `end` and `error { message }`. Whole-message
+ * frames (`message.content`) and final `result` text are emitted only when the
+ * same text has not already streamed as deltas.
+ */
+export function createGrokJsonlLineParser(
+	callbacks: Pick<TurnCallbacks, "onDelta" | "onStatus">,
+): JsonlLineParser {
+	let sawDelta = false;
+	let emittedAny = false;
+	let emittedThinkingStatus = false;
+	let lastProtocolError: string | null = null;
+	return {
+		feedLine(line: string, _hasNewline: boolean): void {
+			const frame = parseJsonlFrame(line, callbacks);
+			if (!frame) return;
+			const type = typeof frame.type === "string" ? frame.type : "";
+
+			if (type === "error") {
+				const detail =
+					extractErrorMessage(frame.message) ||
+					extractErrorMessage(frame.error) ||
+					extractErrorMessage(frame.data);
+				lastProtocolError = sanitizeTelemetryText(detail, 300) || "Grok CLI error";
+				return;
+			}
+
+			if (type === "thought" || type === "thinking") {
+				if (!emittedThinkingStatus) {
+					emittedThinkingStatus = true;
+					callbacks.onStatus?.("thinking", "생각 중...");
+				}
+				return;
+			}
+
+			if (type === "tool_call") {
+				const name = sanitizeTelemetryText(firstString(frame.toolName, frame.title), 60) || "tool";
+				callbacks.onStatus?.("tool", `도구 실행: ${name}`);
+				return;
+			}
+
+			if (GROK_DELTA_FRAME_TYPES.has(type) || (!type && typeof frame.delta === "string")) {
+				const text = firstString(frame.data, frame.delta, frame.text, frame.content);
+				if (text) {
+					sawDelta = true;
+					emittedAny = true;
+					callbacks.onDelta(text);
+				}
+				return;
+			}
+
+			if (type === "assistant" || type === "message") {
+				if (sawDelta) return;
+				if (isPlainObject(frame.message)) {
+					const role = frame.message.role;
+					if (role !== undefined && role !== "assistant") return;
+				}
+				const text = isPlainObject(frame.message)
+					? extractMessageContentText(frame.message.content)
+					: extractMessageContentText(frame.content);
+				if (text) {
+					emittedAny = true;
+					callbacks.onDelta(text);
+				}
+				return;
+			}
+
+			if (type === "result" || type === "end") {
+				if (frame.is_error === true) {
+					const detail = extractErrorMessage(frame.error) || firstString(frame.result);
+					lastProtocolError = sanitizeTelemetryText(detail, 300) || "Grok CLI error";
+					return;
+				}
+				if (emittedAny) return;
+				const text =
+					firstString(frame.result, frame.text) ||
+					(isPlainObject(frame.message) ? extractMessageContentText(frame.message.content) : "");
+				if (text) {
+					emittedAny = true;
+					callbacks.onDelta(text);
+				}
+			}
+		},
+		getError: () => lastProtocolError,
+	};
 }
 
 export function createAgyJsonlLineParser(
@@ -642,6 +987,7 @@ export function createAgyJsonlLineParser(
 	},
 ): JsonlLineParser {
 	let emittedAssistantText = false;
+	let accumulatedStepText = "";
 	let emittedThinkingStatus = false;
 	let lastProtocolError: string | null = null;
 
@@ -675,6 +1021,7 @@ export function createAgyJsonlLineParser(
 			const eventName = parsed.event;
 			if (eventName === "init") {
 				emittedThinkingStatus = false;
+				accumulatedStepText = "";
 				const initObj = isPlainObject(parsed.init) ? parsed.init : null;
 				const cwd =
 					typeof initObj?.cwd === "string" && initObj.cwd.trim().length > 0
@@ -701,6 +1048,7 @@ export function createAgyJsonlLineParser(
 				const stepType = rawStepType.trim().toLowerCase();
 
 				if (stepType === "thought" || stepType === "thinking" || stepType === "reasoning") {
+					accumulatedStepText = "";
 					if (
 						!emittedThinkingStatus &&
 						typeof step.text_delta === "string" &&
@@ -718,6 +1066,7 @@ export function createAgyJsonlLineParser(
 
 				if (stepType === "tool") {
 					emittedThinkingStatus = false;
+					accumulatedStepText = "";
 					const toolInfo = isPlainObject(step.tool_info) ? step.tool_info : null;
 					const rawToolName =
 						typeof step.tool_name === "string" && step.tool_name.trim().length > 0
@@ -747,7 +1096,36 @@ export function createAgyJsonlLineParser(
 
 				if (typeof step.text_delta === "string" && step.text_delta.length > 0) {
 					emittedThinkingStatus = false;
+					const stepState =
+						typeof step.state === "string" ? step.state.trim().toUpperCase() : "";
+					const isTerminalStep =
+						stepState === "DONE" ||
+						stepState === "COMPLETED" ||
+						step.is_final === true;
+					if (isTerminalStep && accumulatedStepText.length > 0) {
+						if (
+							step.text_delta === accumulatedStepText ||
+							step.text_delta.trim() === accumulatedStepText.trim()
+						) {
+							accumulatedStepText = "";
+							return;
+						}
+						if (step.text_delta.startsWith(accumulatedStepText)) {
+							const suffix = step.text_delta.slice(accumulatedStepText.length);
+							if (suffix.length > 0) {
+								emittedAssistantText = true;
+								callbacks.onDelta(suffix);
+							}
+							accumulatedStepText = "";
+							return;
+						}
+					}
 					emittedAssistantText = true;
+					if (isTerminalStep) {
+						accumulatedStepText = "";
+					} else {
+						accumulatedStepText += step.text_delta;
+					}
 					callbacks.onDelta(step.text_delta);
 					return;
 				}
@@ -756,6 +1134,7 @@ export function createAgyJsonlLineParser(
 
 			if (eventName === "result") {
 				emittedThinkingStatus = false;
+				accumulatedStepText = "";
 				const resObj = isPlainObject(parsed.result) ? parsed.result : parsed;
 				const responseText =
 					typeof resObj.response === "string"
@@ -864,6 +1243,7 @@ export function createClaudeStreamJsonLineParser(
 	let sawResult = false;
 	let emittedAssistantText = false;
 	let parseWarnings = 0;
+	const emittedByMessageId = new Map<string, string>();
 
 	const warnThrottled = (summary: string) => {
 		if (parseWarnings >= MAX_CLAUDE_PARSE_WARNINGS) return;
@@ -871,25 +1251,51 @@ export function createClaudeStreamJsonLineParser(
 		callbacks.onStatus?.("parse_warning", summary);
 	};
 
-	const emitAssistantContent = (content: unknown) => {
+	const emitAssistantContent = (content: unknown, messageId: string | null) => {
 		// The result frame ends the turn; ignore anything streamed after it.
 		if (sawResult) return;
-		if (typeof content === "string") {
-			if (content.length > 0) {
+		const emitTextForMessage = (text: string) => {
+			if (text.length === 0) return;
+			if (messageId === null) {
 				emittedAssistantText = true;
-				callbacks.onDelta(content);
+				callbacks.onDelta(text);
+				return;
 			}
+			const prev = emittedByMessageId.get(messageId) ?? "";
+			if (prev.length > 0 && text === prev) {
+				return;
+			}
+			if (prev.length > 0 && text.startsWith(prev)) {
+				const suffix = text.slice(prev.length);
+				emittedByMessageId.set(messageId, text);
+				if (suffix.length > 0) {
+					emittedAssistantText = true;
+					callbacks.onDelta(suffix);
+				}
+				return;
+			}
+			emittedByMessageId.set(messageId, prev + text);
+			emittedAssistantText = true;
+			callbacks.onDelta(text);
+		};
+		if (typeof content === "string") {
+			emitTextForMessage(content);
 			return;
 		}
 		if (!Array.isArray(content)) return;
+		let combinedText = "";
 		for (const block of content) {
 			if (!isPlainObject(block)) continue;
 			const kind = typeof block["type"] === "string" ? (block["type"] as string) : "";
 			if (kind === "text") {
 				const text = typeof block["text"] === "string" ? (block["text"] as string) : "";
 				if (text.length > 0) {
-					emittedAssistantText = true;
-					callbacks.onDelta(text);
+					if (messageId !== null) {
+						combinedText += text;
+					} else {
+						emittedAssistantText = true;
+						callbacks.onDelta(text);
+					}
 				}
 			} else if (kind === "tool_use") {
 				const rawName = typeof block["name"] === "string" ? block["name"] : "";
@@ -898,6 +1304,9 @@ export function createClaudeStreamJsonLineParser(
 			} else if (kind === "tool_result") {
 				callbacks.onStatus?.("tool_done", "도구 결과");
 			}
+		}
+		if (messageId !== null && combinedText.length > 0) {
+			emitTextForMessage(combinedText);
 		}
 	};
 
@@ -971,7 +1380,16 @@ export function createClaudeStreamJsonLineParser(
 					return;
 				}
 				const message = parsed["message"];
-				emitAssistantContent(isPlainObject(message) ? message["content"] : undefined);
+				const messageId =
+					isPlainObject(message) &&
+					typeof message["id"] === "string" &&
+					message["id"].trim().length > 0
+						? message["id"].trim()
+						: null;
+				emitAssistantContent(
+					isPlainObject(message) ? message["content"] : undefined,
+					messageId,
+				);
 				return;
 			}
 			if (frameType === "result") {
@@ -1054,6 +1472,7 @@ function killProcessGroup(child: ChildProcess, graceMs: number): void {
 }
 
 export class ExecutionManager {
+	private readonly getDefaultModel?: () => string | undefined;
 	private readonly workspaceAllow: string[];
 	private readonly sshAllow: string[];
 	private readonly allowLanOpenAi: boolean;
@@ -1079,7 +1498,7 @@ export class ExecutionManager {
 	private readonly claudePermissionHelperPath?: string;
 	private readonly permissionHookTimeoutMs: number;
 	private loopbackBaseUrl: string | null = null;
-	private readonly permissionTokens = new Map<string, { requestId: string; expiresAt: number }>();
+	private readonly permissionTokens = new Map<string, { requestId: string; capabilities: TurnTokenCapability[]; expiresAt: number }>();
 	private readonly approvalListeners = new Map<string, (payload: ClaudeApprovalEventPayload) => void>();
 	private readonly pendingPermissionApprovals = new Map<string, Set<string>>();
 
@@ -1105,6 +1524,7 @@ export class ExecutionManager {
 	}
 
 	constructor(options: ExecutionManagerOptions = {}) {
+		this.getDefaultModel = options.getDefaultModel;
 		this.workspaceAllow = options.workspaceAllow ?? [];
 		this.sshAllow = options.sshAllow ?? [];
 		this.allowLanOpenAi = options.allowLanOpenAi ?? false;
@@ -1156,26 +1576,30 @@ export class ExecutionManager {
 	}
 
 	/** Mint a per-turn permission token (loopback + single turn binding). */
-	mintPermissionToken(requestId: string): string {
+	mintTurnToken(requestId: string, capabilities: TurnTokenCapability[]): string {
 		this.prunePermissionTokens();
-		const token = crypto.randomUUID();
+		const token = crypto.randomBytes(32).toString("hex");
 		this.permissionTokens.set(token, {
 			requestId,
+			capabilities: [...capabilities],
 			expiresAt: Date.now() + this.turnTimeoutMs + this.killGraceMs,
 		});
 		return token;
 	}
 
 	/** Resolve a per-turn permission token without consuming it (multi-tool turns). */
-	resolvePermissionToken(token: string): string | null {
+	resolveTurnToken(token: string, requiredCapability?: TurnTokenCapability): { requestId: string; capabilities: TurnTokenCapability[] } | null {
 		const entry = this.permissionTokens.get(token);
 		if (!entry) return null;
 		if (Date.now() >= entry.expiresAt) {
 			this.permissionTokens.delete(token);
 			return null;
 		}
-		return entry.requestId;
+		if (requiredCapability && !entry.capabilities.includes(requiredCapability)) return null;
+		return { requestId: entry.requestId, capabilities: [...entry.capabilities] };
 	}
+	mintPermissionToken(requestId: string): string { return this.mintTurnToken(requestId, ["permission_hook"]); }
+	resolvePermissionToken(token: string): string | null { return this.resolveTurnToken(token, "permission_hook")?.requestId ?? null; }
 
 	private prunePermissionTokens(): void {
 		const now = Date.now();
@@ -1463,7 +1887,8 @@ export class ExecutionManager {
 			invocationOpts.allowBrowser = true;
 		}
 
-		// [H4] Fixed safe argv only; user prompt is always delivered via stdin (never argv)
+		// [H4] Fixed safe argv only; the user prompt goes through stdin or a 0600
+		// prompt file — the prompt text itself is never an argv element.
 		const argv = adapter.buildInvocation(req, invocationOpts);
 
 		const promptText = buildPromptText(req);
@@ -1488,6 +1913,10 @@ export class ExecutionManager {
 				childEnv.NAIA_BRIDGE_CDP_URL = this.browserCdpUrl;
 			}
 		}
+		if (req.hasShellTools && this.loopbackBaseUrl) {
+			childEnv.NAIA_TURN_TOKEN = this.mintTurnToken(req.requestId, ["shell_tools_read", "shell_tools_invoke"]);
+			childEnv.NAIA_BRIDGE_URL = this.loopbackBaseUrl;
+		}
 		const extraEnv = Object.keys(childEnv).length > 0 ? childEnv : undefined;
 
 		const jsonlParser =
@@ -1499,15 +1928,40 @@ export class ExecutionManager {
 						? createClaudeStreamJsonLineParser(callbacks)
 						: adapter.id === "codex"
 							? createCodexJsonlLineParser(callbacks)
-							: adapter.id === "opencode"
-								? createOpencodeJsonlLineParser(callbacks)
-								: undefined;
+							: adapter.id === "grok"
+								? createGrokJsonlLineParser(callbacks)
+								: adapter.id === "muse"
+									? createMuseJsonlLineParser(callbacks)
+									: adapter.id === "opencode"
+										? createOpencodeJsonlLineParser(callbacks)
+										: undefined;
 		const claudeParser =
 			jsonlParser !== undefined && adapter.id === "claude"
 				? (jsonlParser as ClaudeJsonlLineParser)
 				: undefined;
 
+		let tmpPromptFilePath: string | null = null;
 		try {
+			if (adapter.promptFileFlag) {
+				// CLIs without a stdin prompt mode read the prompt from a private
+				// file. `wx` refuses a pre-existing path (no symlink follow).
+				const promptFilePath = path.join(
+					os.tmpdir(),
+					`naia-prompt-${process.pid}-${crypto.randomUUID()}.txt`,
+				);
+				try {
+					await fs.writeFile(promptFilePath, promptText, {
+						encoding: "utf8",
+						mode: 0o600,
+						flag: "wx",
+					});
+				} catch {
+					callbacks.onError("prompt_file_failed", "Failed to prepare the CLI prompt file");
+					return;
+				}
+				tmpPromptFilePath = promptFilePath;
+				argv.push(adapter.promptFileFlag, promptFilePath);
+			}
 			await this.spawnAndStream(resolvedBin, argv, stdinPayload, cwd, callbacks, signal, {
 				extractSessionId: adapter.extractSessionId,
 				onJsonlLine: jsonlParser ? (line, hasNewline) => jsonlParser.feedLine(line, hasNewline) : undefined,
@@ -1522,6 +1976,9 @@ export class ExecutionManager {
 			}
 			if (tmpPermissionSettingsPath) {
 				await fs.unlink(tmpPermissionSettingsPath).catch(() => {});
+			}
+			if (tmpPromptFilePath) {
+				await fs.unlink(tmpPromptFilePath).catch(() => {});
 			}
 		}
 	}
@@ -1885,6 +2342,8 @@ export class ExecutionManager {
 		callbacks: TurnCallbacks,
 		signal: AbortSignal,
 	): Promise<void> {
+		const MAX_LOCAL_OPENAI_TOOL_ROUNDS = 6;
+		const MAX_TOOL_OUTPUT_CHARS_FOR_LLM = 24 * 1024;
 		const rawEndpoint = req.endpoint ?? "http://127.0.0.1:11434";
 		const validated = await validateOpenAiEndpoint(rawEndpoint, {
 			allowLanOpenAi: this.allowLanOpenAi,
@@ -1896,117 +2355,428 @@ export class ExecutionManager {
 		}
 
 		const targetUrl = new URL("/v1/chat/completions", validated.url);
-		const modelName = req.model ?? "default";
+		const modelName = resolveEffectiveLocalModel(req.model, this.getDefaultModel?.());
 		callbacks.onStatus?.(
 			"upstream_connect",
 			`로컬 OpenAI 서버 요청 (${modelName})`,
 			targetUrl.toString(),
 		);
-		const messages =
+		const baseMessages: ChatMessage[] =
 			Array.isArray(req.messages) && req.messages.length > 0
-				? req.messages
+				? req.messages.map((m) => ({ role: m.role, content: m.content }))
 				: [{ role: "user", content: buildPromptText(req) }];
+		const workingMessages: Array<Record<string, unknown>> =
+			injectLocalOpenAiModelIdentity(baseMessages, modelName).map((m) => ({
+				role: m.role,
+				content: m.content,
+			}));
 
-		let res: Response;
-		try {
-			res = await this.fetchImpl(targetUrl.toString(), {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({
-					model: modelName,
-					messages,
-					stream: true,
-				}),
-				redirect: "manual",
-				signal,
-			});
-		} catch (err) {
-			if (signal.aborted) {
-				callbacks.onError("aborted", "Turn aborted");
-				return;
-			}
-			callbacks.onError(
-				"upstream_error",
-				err instanceof Error ? err.message : String(err),
-			);
-			return;
-		}
+		const catalogTools = req.shellToolBridge?.getCatalog()?.tools ?? [];
+		const openAiTools = catalogTools.map((t) => ({
+			type: "function" as const,
+			function: {
+				name: t.name,
+				description: t.description,
+				parameters: t.parameters,
+			},
+		}));
 
-		// [H5] Explicitly block HTTP redirects to prevent SSRF bypass
-		if (res.status >= 300 && res.status < 400) {
-			callbacks.onError("redirect_blocked", "HTTP redirects are blocked for local-openai");
-			return;
-		}
+		const normalizedEffort = normalizeReasoningEffort(req.reasoning_effort);
+		const effectiveEffort =
+			normalizedEffort ??
+			(req.provider === "llama.cpp" || isLlamaCppEndpoint(rawEndpoint, this.env)
+				? "low"
+				: undefined);
 
-		if (!res.ok) {
-			callbacks.onError("upstream_http_error", `Upstream returned HTTP ${res.status}`);
-			return;
-		}
-
-		callbacks.onStatus?.(
-			"upstream_connected",
-			`로컬 LLM 스트림 시작 (HTTP ${res.status})`,
-		);
-
-		if (!res.body) {
-			callbacks.onDone();
-			return;
-		}
-
-		const reader = res.body.getReader();
-		const decoder = new TextDecoder();
-		let buffer = "";
+		let round = 0;
+		let toolsDisabledForTurn = false;
 		let totalBytes = 0;
+		let previousRoundsText = "";
 
-		try {
-			while (true) {
-				const { done, value } = await reader.read();
-				if (done) break;
-				totalBytes += value.byteLength;
-				if (totalBytes > this.maxOutputBytes) {
-					await reader.cancel();
-					callbacks.onError(
-						"output_limit_exceeded",
-						`Turn output exceeded ${this.maxOutputBytes} byte limit`,
-					);
+		while (round < MAX_LOCAL_OPENAI_TOOL_ROUNDS) {
+			const isFinalRound = round === MAX_LOCAL_OPENAI_TOOL_ROUNDS - 1;
+			const attachTools =
+				!toolsDisabledForTurn && !isFinalRound && openAiTools.length > 0;
+
+			const requestPayload: Record<string, unknown> = {
+				model: modelName,
+				messages: workingMessages,
+				stream: true,
+			};
+			if (attachTools) {
+				requestPayload.tools = openAiTools;
+				requestPayload.tool_choice = "auto";
+			}
+			if (effectiveEffort) {
+				requestPayload.reasoning_effort = effectiveEffort;
+			}
+
+			let res: Response;
+			try {
+				res = await this.fetchImpl(targetUrl.toString(), {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify(requestPayload),
+					redirect: "manual",
+					signal,
+				});
+			} catch (err) {
+				if (signal.aborted) {
+					callbacks.onError("aborted", "Turn aborted");
 					return;
 				}
-				buffer += decoder.decode(value, { stream: true });
-				const lines = buffer.split(/\r?\n/);
-				buffer = lines.pop() ?? "";
-
-				for (const line of lines) {
-					const trimmed = line.trim();
-					if (!trimmed.startsWith("data:")) continue;
-					const dataStr = trimmed.slice(5).trim();
-					if (dataStr === "[DONE]") {
-						callbacks.onDone();
-						return;
-					}
-					try {
-						const parsed = JSON.parse(dataStr) as {
-							choices?: Array<{ delta?: { content?: unknown } }>;
-						};
-						const content = parsed.choices?.[0]?.delta?.content;
-						if (typeof content === "string" && content.length > 0) {
-							callbacks.onDelta(content);
-						}
-					} catch {
-						// ignore non-JSON SSE comments/heartbeats
-					}
-				}
-			}
-			callbacks.onDone();
-		} catch (err) {
-			if (signal.aborted) {
-				callbacks.onError("aborted", "Turn aborted");
+				callbacks.onError(
+					"upstream_error",
+					err instanceof Error ? err.message : String(err),
+				);
 				return;
 			}
-			callbacks.onError(
-				"stream_read_error",
-				err instanceof Error ? err.message : String(err),
-			);
+
+			// [H5] Explicitly block HTTP redirects to prevent SSRF bypass
+			if (res.status >= 300 && res.status < 400) {
+				callbacks.onError(
+					"redirect_blocked",
+					"HTTP redirects are blocked for local-openai",
+				);
+				return;
+			}
+
+			// Fallback once without `tools` if upstream server lacks `--jinja`/tool template support.
+			if (
+				round === 0 &&
+				attachTools &&
+				(res.status === 400 || res.status === 422)
+			) {
+				try {
+					await res.body?.cancel();
+				} catch {
+					// ignore
+				}
+				toolsDisabledForTurn = true;
+				callbacks.onStatus?.(
+					"tool_fallback",
+					`로컬 LLM 서버가 도구 호출(HTTP ${res.status})을 지원하지 않아 일반 모드로 재시도합니다`,
+				);
+				continue;
+			}
+
+			if (!res.ok) {
+				callbacks.onError(
+					"upstream_http_error",
+					`Upstream returned HTTP ${res.status}`,
+				);
+				return;
+			}
+
+			if (round === 0) {
+				callbacks.onStatus?.(
+					"upstream_connected",
+					`로컬 LLM 스트림 시작 (HTTP ${res.status})`,
+				);
+			}
+
+			if (!res.body) {
+				callbacks.onDone();
+				return;
+			}
+
+			const reader = res.body.getReader();
+			const decoder = new TextDecoder();
+			const streamState = new ReasoningStreamState();
+			let buffer = "";
+			let roundAssistantText = "";
+			let emittedInRound = false;
+			const toolCallsByIndex = new Map<
+				number,
+				{
+					id: string;
+					type: "function";
+					function: { name: string; arguments: string };
+				}
+			>();
+
+			const emitRoundDelta = (
+				content: string,
+				opts?: { isTerminal?: boolean },
+			): void => {
+				if (content.length === 0) return;
+				const isTerminal = opts?.isTerminal === true;
+				const trimmed = content.trim();
+				if (
+					isTerminal &&
+					trimmed.length > 0 &&
+					roundAssistantText.trim().length > 0 &&
+					trimmed === roundAssistantText.trim()
+				) {
+					return;
+				}
+				if (
+					isTerminal &&
+					round > 0 &&
+					!emittedInRound &&
+					trimmed.length > 0 &&
+					previousRoundsText.trim().length > 0 &&
+					trimmed === previousRoundsText.trim()
+				) {
+					return;
+				}
+				const sep =
+					round > 0 &&
+					!emittedInRound &&
+					previousRoundsText.length > 0 &&
+					!previousRoundsText.endsWith("\n") &&
+					!content.startsWith("\n")
+						? "\n\n"
+						: "";
+				emittedInRound = true;
+				roundAssistantText += content;
+				callbacks.onDelta(sep ? `${sep}${content}` : content);
+			};
+
+			const flushRemaining = (): void => {
+				for (const item of streamState.flushAll()) {
+					if (item.content.length > 0) {
+						emitRoundDelta(item.content);
+					}
+				}
+			};
+
+			const handleSseLine = (line: string): boolean => {
+				const trimmed = line.trim();
+				if (!trimmed.startsWith("data:")) return false;
+				const dataStr = trimmed.slice(5).trim();
+				if (dataStr === "[DONE]") {
+					flushRemaining();
+					return true;
+				}
+				try {
+					const parsed = JSON.parse(dataStr) as {
+						choices?: Array<{
+							finish_reason?: unknown;
+							delta?: {
+								content?: unknown;
+								tool_calls?: Array<{
+									index?: unknown;
+									id?: unknown;
+									type?: unknown;
+									function?: { name?: unknown; arguments?: unknown };
+								}>;
+							};
+						}>;
+					};
+					const isTerminal = Boolean(parsed.choices?.[0]?.finish_reason);
+					const rawDelta = parsed.choices?.[0]?.delta;
+					if (Array.isArray(rawDelta?.tool_calls)) {
+						for (const tc of rawDelta.tool_calls) {
+							if (!tc || typeof tc !== "object") continue;
+							const idx =
+								typeof tc.index === "number" && Number.isInteger(tc.index) && tc.index >= 0
+									? tc.index
+									: toolCallsByIndex.size;
+							let entry = toolCallsByIndex.get(idx);
+							if (!entry) {
+								entry = {
+									id: typeof tc.id === "string" && tc.id.trim() ? tc.id.trim() : "",
+									type: "function",
+									function: { name: "", arguments: "" },
+								};
+								toolCallsByIndex.set(idx, entry);
+							}
+							if (typeof tc.id === "string" && tc.id.trim()) {
+								entry.id = tc.id.trim();
+							}
+							if (tc.function && typeof tc.function === "object") {
+								if (typeof tc.function.name === "string" && tc.function.name.length > 0) {
+									entry.function.name += tc.function.name;
+								}
+								if (typeof tc.function.arguments === "string" && tc.function.arguments.length > 0) {
+									entry.function.arguments += tc.function.arguments;
+								}
+							}
+						}
+					}
+					const cleaned = stripReasoningFromCompletionPayload(parsed, streamState) as {
+						choices?: Array<{ delta?: { content?: unknown } }>;
+					};
+					const content = cleaned.choices?.[0]?.delta?.content;
+					if (typeof content === "string" && content.length > 0) {
+						emitRoundDelta(content, { isTerminal });
+					}
+				} catch {
+					// fail closed: ignore non-JSON / malformed SSE lines
+				}
+				return false;
+			};
+
+			try {
+				let sawDone = false;
+				while (true) {
+					const { done, value } = await reader.read();
+					if (done) break;
+					totalBytes += value.byteLength;
+					if (totalBytes > this.maxOutputBytes) {
+						await reader.cancel();
+						callbacks.onError(
+							"output_limit_exceeded",
+							`Turn output exceeded ${this.maxOutputBytes} byte limit`,
+						);
+						return;
+					}
+					buffer += decoder.decode(value, { stream: true });
+					const lines = buffer.split(/\r?\n/);
+					buffer = lines.pop() ?? "";
+
+					for (const line of lines) {
+						if (handleSseLine(line)) {
+							sawDone = true;
+							break;
+						}
+					}
+					if (sawDone) break;
+				}
+				if (!sawDone) {
+					buffer += decoder.decode();
+					if (buffer.length > 0) {
+						sawDone = handleSseLine(buffer);
+					}
+					if (!sawDone) {
+						flushRemaining();
+					}
+				}
+			} catch (err) {
+				if (signal.aborted) {
+					callbacks.onError("aborted", "Turn aborted");
+					return;
+				}
+				callbacks.onError(
+					"stream_read_error",
+					err instanceof Error ? err.message : String(err),
+				);
+				return;
+			}
+
+			const accumulatedToolCalls = [...toolCallsByIndex.entries()]
+				.sort(([a], [b]) => a - b)
+				.map(([, tc], order) => ({
+					id: tc.id || `call_${round}_${order}`,
+					type: "function" as const,
+					function: {
+						name: tc.function.name.trim(),
+						arguments: tc.function.arguments,
+					},
+				}))
+				.filter((tc) => tc.function.name.length > 0);
+
+			if (
+				accumulatedToolCalls.length === 0 ||
+				!req.shellToolBridge ||
+				isFinalRound
+			) {
+				callbacks.onDone();
+				return;
+			}
+
+			if (roundAssistantText.trim().length > 0) {
+				previousRoundsText = roundAssistantText;
+			}
+			workingMessages.push({
+				role: "assistant",
+				content: roundAssistantText.length > 0 ? roundAssistantText : null,
+				tool_calls: accumulatedToolCalls,
+			});
+
+			for (const tc of accumulatedToolCalls) {
+				if (signal.aborted) {
+					callbacks.onError("aborted", "Turn aborted");
+					return;
+				}
+				const toolName = tc.function.name;
+				callbacks.onStatus?.("tool_call", `도구 실행: ${toolName}`, toolName);
+
+				let parsedArgs: Record<string, unknown> | null = null;
+				const rawArgs = tc.function.arguments.trim();
+				if (!rawArgs) {
+					parsedArgs = {};
+				} else {
+					try {
+						const candidate = JSON.parse(rawArgs) as unknown;
+						if (isPlainObject(candidate)) {
+							parsedArgs = candidate;
+						}
+					} catch {
+						parsedArgs = null;
+					}
+				}
+
+				let toolContent: string;
+				let isError = false;
+				if (!parsedArgs) {
+					isError = true;
+					toolContent = JSON.stringify({
+						ok: false,
+						error: {
+							code: "invalid_request",
+							message: "Tool arguments must be a valid JSON object.",
+							retryable: false,
+						},
+					});
+				} else {
+					const envelope = await req.shellToolBridge.invoke(
+						{
+							protocolVersion: SHELL_TOOLS_PROTOCOL_VERSION,
+							tool: toolName,
+							args: parsedArgs,
+							idempotencyKey: tc.id,
+						},
+						signal,
+					);
+					if (signal.aborted) {
+						callbacks.onError("aborted", "Turn aborted");
+						return;
+					}
+					isError = !envelope.ok || envelope.isError;
+					if (!isError) {
+						toolContent =
+							envelope.output.length > 0
+								? envelope.output
+								: envelope.data !== undefined
+									? JSON.stringify(envelope.data)
+									: "ok";
+					} else {
+						toolContent =
+							envelope.output.length > 0
+								? envelope.output
+								: JSON.stringify({
+										ok: false,
+										error: envelope.error ?? {
+											code: "tool_execution_error",
+											message: "Tool execution failed",
+											retryable: false,
+										},
+									});
+					}
+				}
+
+				if (toolContent.length > MAX_TOOL_OUTPUT_CHARS_FOR_LLM) {
+					toolContent = `${toolContent.slice(0, MAX_TOOL_OUTPUT_CHARS_FOR_LLM)}\n...[truncated]`;
+				}
+				callbacks.onStatus?.(
+					"tool_result",
+					`도구 완료: ${toolName}`,
+					isError ? "error" : "ok",
+				);
+				workingMessages.push({
+					role: "tool",
+					tool_call_id: tc.id,
+					name: toolName,
+					content: toolContent,
+				});
+			}
+
+			round += 1;
 		}
+
+		callbacks.onDone();
 	}
 }
 
@@ -2043,6 +2813,61 @@ export function parseAgyModelsOutput(raw: string): AdapterModelOption[] {
 	return result;
 }
 
+const MUSE_MODEL_LINE_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
+const MAX_LISTED_CLI_MODELS = 64;
+const MAX_MODEL_LIST_OUTPUT_CHARS = 256 * 1024;
+
+function museModelLabel(id: string): string {
+	return id
+		.split("-")
+		.map((part) => (/^[a-z]/.test(part) ? part[0].toUpperCase() + part.slice(1) : part))
+		.join(" ");
+}
+
+/** `muse exec --list-models` prints one model id per stdout line. */
+export function parseMuseModelsOutput(raw: string): AdapterModelOption[] {
+	const cleaned = raw.replace(ANSI_ESCAPE_RE, "");
+	const result: AdapterModelOption[] = [];
+	const seen = new Set<string>();
+	for (const rawLine of cleaned.split(/\r?\n/)) {
+		const segments = rawLine.split("\r");
+		const id = (segments[segments.length - 1] ?? "").trim();
+		if (!MUSE_MODEL_LINE_RE.test(id) || !validateModelName(id) || seen.has(id)) continue;
+		seen.add(id);
+		result.push({ id, label: museModelLabel(id) });
+		if (result.length >= MAX_LISTED_CLI_MODELS) break;
+	}
+	return result;
+}
+
+/** Run a fixed model-list command and collect bounded stdout; never rejects. */
+function runModelListCommand(bin: string, args: string[], timeoutMs: number): Promise<string> {
+	const invocation = buildSpawnInvocation(bin, args);
+	return new Promise<string>((resolve) => {
+		let out = "";
+		const child = spawn(invocation.command, invocation.args, {
+			shell: false,
+			windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+			stdio: ["ignore", "pipe", "ignore"],
+		});
+		const timer = setTimeout(() => {
+			killProcessGroup(child, 500);
+			resolve(out);
+		}, timeoutMs);
+		child.stdout?.on("data", (chunk: Buffer) => {
+			if (out.length < MAX_MODEL_LIST_OUTPUT_CHARS) out += chunk.toString("utf8");
+		});
+		child.on("error", () => {
+			clearTimeout(timer);
+			resolve(out);
+		});
+		child.on("close", () => {
+			clearTimeout(timer);
+			resolve(out);
+		});
+	});
+}
+
 export async function listAdapterModels(
 	opts: ListAdapterModelsOptions,
 ): Promise<{ models: AdapterModelOption[]; source: "live" | "fallback" }> {
@@ -2053,30 +2878,7 @@ export async function listAdapterModels(
 			: await findExecutableInPath("agy");
 		if (bin) {
 			try {
-				const invocation = buildSpawnInvocation(bin, ["models"]);
-				const stdout = await new Promise<string>((resolve) => {
-					let out = "";
-					const child = spawn(invocation.command, invocation.args, {
-						shell: false,
-						windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-						stdio: ["ignore", "pipe", "ignore"],
-					});
-					const timer = setTimeout(() => {
-						killProcessGroup(child, 500);
-						resolve(out);
-					}, timeoutMs);
-					child.stdout?.on("data", (chunk: Buffer) => {
-						out += chunk.toString("utf8");
-					});
-					child.on("error", () => {
-						clearTimeout(timer);
-						resolve(out);
-					});
-					child.on("close", () => {
-						clearTimeout(timer);
-						resolve(out);
-					});
-				});
+				const stdout = await runModelListCommand(bin, ["models"], timeoutMs);
 				const parsed = parseAgyModelsOutput(stdout);
 				if (parsed.length > 0) {
 					return { models: parsed, source: "live" };
@@ -2222,6 +3024,35 @@ export async function listAdapterModels(
 		return {
 			source: "fallback",
 			models: [...CODEX_FALLBACK_MODELS],
+		};
+	}
+
+	if (opts.adapter === "muse") {
+		const bin = opts.resolveCliBin
+			? opts.resolveCliBin("muse")
+			: await findExecutableInPath("muse");
+		if (bin) {
+			try {
+				const stdout = await runModelListCommand(bin, ["exec", "--list-models"], timeoutMs);
+				const parsed = parseMuseModelsOutput(stdout);
+				if (parsed.length > 0) {
+					return { models: parsed, source: "live" };
+				}
+			} catch {
+				// fall through to fallback
+			}
+		}
+		return {
+			source: "fallback",
+			models: [...MUSE_FALLBACK_MODELS],
+		};
+	}
+
+	if (opts.adapter === "grok") {
+		// No verified machine-readable model listing for the Grok CLI.
+		return {
+			source: "fallback",
+			models: [...GROK_FALLBACK_MODELS],
 		};
 	}
 

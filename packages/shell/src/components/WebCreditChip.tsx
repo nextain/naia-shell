@@ -1,4 +1,6 @@
+import { ActionArt } from "./ActionArt";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ShellIcon } from "./ShellIcon";
 import {
 	LAB_GATEWAY_URL,
 	NAIA_WEB_BASE_URL,
@@ -10,6 +12,10 @@ import { formatWebCredits } from "../lib/credits";
 import { usePaymentLinksHidden } from "../lib/distribution";
 import { getLocale, t } from "../lib/i18n";
 import { isKioskDemo } from "../lib/kiosk-demo/flag";
+import {
+	DEFAULT_PULIP_VOICE,
+	isPulipVoiceSelector,
+} from "../lib/tts/pulip-tts";
 import {
 	fetchLabBalancePayload,
 	isLabBalanceUnauthorized,
@@ -260,7 +266,10 @@ export function WebCreditChip() {
 					...(existing ?? { apiKey: "" }),
 					provider: "webllm",
 					model: WEB_LLM_MODEL_ID,
-					ttsProvider: "browser",
+					ttsProvider: "pulip",
+					ttsVoice: isPulipVoiceSelector(existing?.ttsVoice)
+						? existing?.ttsVoice
+						: DEFAULT_PULIP_VOICE,
 					ttsEnabled: existing?.ttsEnabled ?? true,
 					llmRoles: {
 						...(existing?.llmRoles ?? {}),
@@ -300,7 +309,7 @@ export function WebCreditChip() {
 				title={t("webCredit.title")}
 				aria-label={`${t("webCredit.title")}: ${formatWebCredits(balance)}`}
 			>
-				<span aria-hidden="true">⚡</span>
+				<ActionArt name="credit" size={26}><ShellIcon name="bolt" size={14} /></ActionArt>
 				{formatWebCredits(balance)}
 				{creditDelta !== null && creditDelta > 0 && (
 					<span

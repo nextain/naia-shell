@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
+import { ShellIcon } from "./ShellIcon";
 import { Logger } from "../lib/logger";
 import {
 	loadInstalledApps,
@@ -185,7 +186,7 @@ export function AppInstallDialog({ onClose, request }: AppInstallDialogProps) {
 						{request ? "Naia Apps" : t("hardkoG1a.install.addApp")}
 					</span>
 					<button type="button" data-usage-event="app-install-dialog.on-close-3.click" className="app-install-close" aria-label={t("apps.close")} onClick={onClose}>
-						✕
+						<ShellIcon name="close" size={18} />
 					</button>
 				</div>
 

@@ -56,6 +56,35 @@ export function scaledFontSize(px: number): string {
 	return `calc(${px}px * var(${UI_FONT_SCALE_CSS_VAR}, 1))`;
 }
 
+/** Inline controls keep their desktop fallback outside the touch shell. */
+export function controlFontSize(desktopPx: number): string {
+	return "var(--ui-action-type, " + scaledFontSize(desktopPx) + ")";
+}
+
+/**
+ * 인라인 스타일용 rem 글자 크기. rem 은 루트 글자 크기를 따라가서 배율 변수를
+ * 곱하지 않으면 무시되므로, px 와 같은 식으로 변수와 함께 움직인다.
+ * 부모가 이미 배율된 글자에 em/% 로 상대 지정된 경우는 덧곱이 되니
+ * 이 함수를 쓰지 말고 em/% 그대로 둔다.
+ */
+export function scaledFontRem(rem: number): string {
+	return `calc(${rem}rem * var(${UI_FONT_SCALE_CSS_VAR}, 1))`;
+}
+
+/**
+ * 캔버스에 직접 그리는 글자(xterm 등)는 CSS 변수를 못 쓰므로 숫자로 환산한다.
+ * 루트에 applyUiFontScale 이 적어 둔 id 를 읽어 같은 배율을 쓴다.
+ * 터미널은 생성 시점 크기로 고정되고, 설정 변경 후에는 다음 열기에 반영된다.
+ */
+export function terminalFontSize(
+	px: number,
+	root: HTMLElement | null = typeof document === "undefined"
+		? null
+		: document.documentElement,
+): number {
+	return Math.round(px * uiFontScaleFactor(root?.dataset.uiFontScale));
+}
+
 /** Sets the scale on the document root. Returns the normalized id that was applied. */
 export function applyUiFontScale(
 	value: unknown,

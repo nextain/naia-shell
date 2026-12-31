@@ -754,6 +754,64 @@ describe("chat-service", () => {
 			).resolves.toBeUndefined();
 		});
 
+		it("sendAppSkills awaitAck resolves true in web mode (direct via event-bus ACK & vivari-codex immediate) and preserves desktop fail-closed timeout", async () => {
+			const { setWebAssetsModeForTests } = await import("../web-runtime/web-assets");
+			const { setWebChatEngine } = await import("../web-runtime/web-engine-select");
+			const { emitWebEvent } = await import("../web-runtime/event-bus");
+			const { sendAppSkills } = await import("../chat-service");
+
+			const store = new Map<string, string>();
+			vi.stubGlobal("localStorage", {
+				getItem: (k: string) => store.get(k) ?? null,
+				setItem: (k: string, v: string) => { store.set(k, String(v)); },
+				removeItem: (k: string) => { store.delete(k); },
+				clear: () => { store.clear(); },
+			});
+			try {
+				// 1. Web mode + vivari-codex: resolves true immediately without Tauri invoke
+				setWebAssetsModeForTests(true);
+				setWebChatEngine("vivari-codex");
+				mockInvoke.mockClear();
+				await expect(
+					sendAppSkills("land.naia.llm-atlas", [], { awaitAck: true, timeoutMs: 200 }),
+				).resolves.toBe(true);
+				expect(mockInvoke).not.toHaveBeenCalled();
+
+				// 2. Web mode + direct: receives app_skills_result from event-bus and resolves true
+				setWebChatEngine("direct");
+				mockInvoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+					if (cmd === "send_to_agent_command" && typeof args?.message === "string") {
+						const payload = JSON.parse(args.message) as { requestId?: string };
+						queueMicrotask(() => {
+							emitWebEvent(
+								"agent_response",
+								JSON.stringify({
+									type: "app_skills_result",
+									requestId: payload.requestId,
+									ok: true,
+								}),
+							);
+						});
+					}
+					return null;
+				});
+				await expect(
+					sendAppSkills("land.naia.llm-atlas", [], { awaitAck: true, timeoutMs: 500 }),
+				).resolves.toBe(true);
+
+				// 3. Desktop mode: fail-closed timeout when Rust does not reply app_skills_result
+				setWebAssetsModeForTests(false);
+				mockInvoke.mockResolvedValue(null);
+				await expect(
+					sendAppSkills("land.naia.llm-atlas", [], { awaitAck: true, timeoutMs: 40 }),
+				).resolves.toBe(false);
+			} finally {
+				setWebChatEngine("direct");
+				setWebAssetsModeForTests(null);
+				vi.unstubAllGlobals();
+			}
+		});
+
 		it("cancelChat naia-agent 없어도 throw 안 함 (별 cancel_stream 명령도 swallow)", async () => {
 			mockInvoke.mockRejectedValue(new Error("agent-core died"));
 			const { cancelChat } = await import("../chat-service");

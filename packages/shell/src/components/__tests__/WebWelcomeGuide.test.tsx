@@ -57,6 +57,11 @@ describe("WebWelcomeGuide", () => {
 		}
 	});
 
+	it("leaves dismissal to the hosting help dialog when embedded", () => {
+		render(<WebWelcomeGuide webAuthenticated={false} />);
+		expect(screen.queryByTestId("web-welcome-guide-close")).toBeNull();
+	});
+
 	it("uses English copy and /en/manual/demo when locale is en, and hides login CTA when authenticated", async () => {
 		await setLocale("en");
 		render(

@@ -24,10 +24,11 @@ import {
 	speechBundlePaths,
 } from "./vendor/speech-bundle.js";
 import { SpeechPlayer } from "./vendor/speech-player.js";
+import { wholeHeadCanvas } from "./whole-head-canvas";
 import { RangeSpeechPlayer, isHttpRangeAtlasUrl } from "./range-speech-player";
 import { localMediaUrlApi } from "../../local-media-url";
 import { Logger } from "../../logger";
-import { isWebMode } from "../../web-runtime/web-assets";
+import { isWebMode, usesWebAgentCore } from "../../web-runtime/web-assets";
 import { NvaStackedAlphaGL } from "../nva-stacked-alpha-gl";
 
 export interface CanonicalSpeechStageConfig {
@@ -154,7 +155,7 @@ export class CanonicalSpeechStage {
 			// Linux webm clips past ~2 MB only decode through MediaSource on WebKitGTK.
 			...(isWebMode() ? {} : { urlApi: localMediaUrlApi }),
 			audio,
-			canvas: this.playerCanvas(),
+			canvas: wholeHeadCanvas(this.playerCanvas(), config.manifest),
 			bodyVideo: video(),
 			speechVideos: [video(), video()] as [HTMLVideoElement, HTMLVideoElement],
 		};
@@ -392,7 +393,7 @@ export class CanonicalSpeechStage {
 
 	private shouldUseRangeAtlas(): boolean {
 		return Boolean(
-			isWebMode() && this.config.resolveAssetUrl && this.atlasPath(),
+			usesWebAgentCore() && this.config.resolveAssetUrl && this.atlasPath(),
 		);
 	}
 

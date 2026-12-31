@@ -1,5 +1,4 @@
-import { KioskDemoGate } from "./components/KioskDemoGate";
-import { StrictMode } from "react";
+import { StrictMode, Suspense, lazy } from "react";
 import { createRoot } from "react-dom/client";
 import { setCodingWorkersAdapterFactory } from "./apps/workspace/coding-workers-adapter";
 import { tauriCodingWorkersAdapter } from "./apps/workspace/coding-workers-tauri";
@@ -11,16 +10,72 @@ import { isKioskDemo } from "./lib/kiosk-demo/flag";
 import { Logger } from "./lib/logger";
 import {
 	getWebBasePath,
-	isMasWebCore,
+	isDesktopWebCore,
+	isNarrowPortraitScreen,
 	isWebMode,
 	syncWebModeRootAttribute,
+	usesWebAgentCore,
 } from "./lib/web-runtime/web-assets";
+import {
+	getPulipAudioDebugState,
+	installPulipFirstGestureUnlock,
+} from "./lib/tts/pulip-audio-bootstrap";
+import { useCascadeAvatarStore } from "./stores/cascade-avatar";
 import { bootstrapLocalBridgeHashDiscovery } from "./lib/web-runtime/local-bridge-hash";
 import { readVisualAgentSlugFromLocation } from "./lib/web-runtime/visual-agent-slug";
 import "./styles/global.css";
 import "./styles/web-mode.css";
+import "./styles/web-controls.css";
+
+const LazyKioskDemoGate = lazy(() =>
+	import("./components/KioskDemoGate").then((m) => ({
+		default: m.KioskDemoGate,
+	})),
+);
 
 syncWebModeRootAttribute();
+// Apply the same controls to the shell and dialogs portaled to document.body.
+if (usesWebAgentCore() && !isKioskDemo()) {
+	document.documentElement.dataset.naiaControls = "touch";
+}
+if (usesWebAgentCore()) {
+	installPulipFirstGestureUnlock();
+}
+if (typeof window !== "undefined") {
+	(
+		window as unknown as {
+			__NAIA_RUNTIME_DIAG__?: {
+				getPulipAudioState: () => ReturnType<typeof getPulipAudioDebugState>;
+				getAvatarRendererState: () => {
+					isNarrowPortrait: boolean;
+					canPlaySpeechPlans: boolean;
+					hasSpeechStage: boolean;
+					mode: "prebaked" | "vrm" | "none";
+				};
+			};
+		}
+	).__NAIA_RUNTIME_DIAG__ = Object.freeze({
+		getPulipAudioState: () => getPulipAudioDebugState(),
+		getAvatarRendererState: () => {
+			const renderer = useCascadeAvatarStore.getState().renderer as
+				| (NonNullable<ReturnType<typeof useCascadeAvatarStore.getState>["renderer"]> & {
+						hasSpeechStage?: () => boolean;
+				  })
+				| null;
+			const mode: "prebaked" | "vrm" | "none" = renderer
+				? "prebaked"
+				: document.querySelector(".vrm-canvas, canvas[data-vrm]")
+					? "vrm"
+					: "none";
+			return {
+				isNarrowPortrait: isNarrowPortraitScreen(),
+				canPlaySpeechPlans: Boolean(renderer?.canPlaySpeechPlans?.()),
+				hasSpeechStage: Boolean(renderer?.hasSpeechStage?.()),
+				mode,
+			};
+		},
+	});
+}
 // [R19-M1 / R18-M2] Scrub #relay/#bridge/#code= from location.hash before any network requests or worker boot.
 bootstrapLocalBridgeHashDiscovery();
 
@@ -122,7 +177,7 @@ async function bootstrap() {
 					void consumeWebAuthCallbackFromUrl(url);
 				});
 				installWebRuntime();
-			} else if (isMasWebCore() && !isKioskDemo()) {
+			} else if (isDesktopWebCore() && !isKioskDemo()) {
 				const [autoInstall, { registerMobileAppUrlOpenHandler }, { consumeWebAuthCallbackFromUrl }] =
 					await Promise.all([
 						import("./lib/web-runtime/auto-install"),
@@ -140,7 +195,7 @@ async function bootstrap() {
 				await webAutoInstall.bootWebRuntimeAndModel({
 					installRuntime: () => {},
 				});
-			} else if (isMasWebCore() && !isKioskDemo() && webAutoInstall) {
+			} else if (isDesktopWebCore() && !isKioskDemo() && webAutoInstall) {
 				await webAutoInstall.ensureMasAgentWorkerStarted();
 			}
 		},
@@ -151,15 +206,30 @@ async function bootstrap() {
 			createRoot(document.getElementById("root")!).render(
 				<StrictMode>
 					<UsageConsentGate>
-						<KioskDemoGate>
+						{isKioskDemo() ? (
+							<Suspense fallback={null}>
+								<LazyKioskDemoGate>
+									<App />
+								</LazyKioskDemoGate>
+							</Suspense>
+						) : (
 							<App />
-						</KioskDemoGate>
+						)}
 					</UsageConsentGate>
 				</StrictMode>,
 			);
 		},
 		afterRender: () => {
 			void import("./studio-nva-apply-root");
+			void import("./lib/mobile/embedded-boot")
+				.then(({ initOfflineFirstBoot }) => initOfflineFirstBoot())
+				.catch((error: unknown) => {
+					Logger.warn(
+						"EmbeddedBoot",
+						"Offline-first embedded boot plan failed",
+						{ error: String(error) },
+					);
+				});
 			// UI를 먼저 그린 뒤 부팅 진단을 실행해 capability probe가 첫 화면을 막지 않게 한다.
 			requestAnimationFrame(() => {
 				void import("./lib/avatar/nva-capability")

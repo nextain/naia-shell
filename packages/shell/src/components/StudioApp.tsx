@@ -1,3 +1,4 @@
+import { t as trUi } from "../lib/i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { loadWebThemeBackgroundUrl } from "../lib/character-theme";
 import { loadConfig, saveConfig } from "../lib/config";
@@ -22,6 +23,7 @@ import {
 	setActiveStudioVoiceRefDraft,
 } from "../lib/voice/zero-shot-clone-router";
 import { StudioVoiceRefPanel } from "./StudioVoiceRefPanel";
+import { controlFontSize } from "../lib/ui-font-scale";
 
 export interface StudioAppProps {
 	environment?: StudioNvaApplyEnvironment;
@@ -78,7 +80,7 @@ export function StudioApp({
 	const [voicePanelOpen, setVoicePanelOpen] = useState(initialVoicePanelOpen);
 	const [banner, setBanner] = useState<StudioBannerState>({
 		tone: "idle",
-		text: "나이아 스튜디오 준비됨",
+		text: trUi("shellUi.studioReady"),
 	});
 
 	applyDepsRef.current = applyDeps;
@@ -92,8 +94,8 @@ export function StudioApp({
 			setBanner({
 				tone: "success",
 				text: draft.includeVoiceRef
-					? "제로샷 레퍼런스 음성 준비됨 (.nct 외부 공유 옵트인)"
-					: "제로샷 레퍼런스 음성 준비됨 (.nct 외부 공유 기본 제외)",
+					? trUi("shellUi.voiceShare")
+					: trUi("shellUi.voicePrivate"),
 			});
 		}
 		onVoiceRefDraftChangeRef.current?.(draft);
@@ -146,7 +148,7 @@ export function StudioApp({
 				const label = parsed.displayName ?? parsed.avatarId;
 				setBanner({
 					tone: "working",
-					text: `${label} 적용 중...`,
+					text: trUi("shellUi.applying", {name: label}),
 				});
 				void dispatchStudioEmbeddedApply(parsed, applyDepsRef.current).then(
 					(result) => {
@@ -154,7 +156,7 @@ export function StudioApp({
 						if (result.ok) {
 							setBanner({
 								tone: "success",
-								text: `${label} 아바타 적용 요청을 처리했습니다.`,
+								text: trUi("shellUi.avatarApplied", {name: label}),
 							});
 						} else {
 							setBanner({
@@ -177,7 +179,7 @@ export function StudioApp({
 					const requestSeq = ++activeRequestSeqRef.current;
 					setBanner({
 						tone: "working",
-						text: `${label} (.naia) 적용 중...`,
+						text: trUi("shellUi.themeApplying", {name: label}),
 					});
 					void dispatchStudioEmbeddedApplyNct(parsed, {
 						applyWebTheme: async ({
@@ -211,7 +213,7 @@ export function StudioApp({
 						if (result.ok) {
 							setBanner({
 								tone: "success",
-								text: `${label} (.naia) 캐릭터·배경 적용을 완료했습니다.`,
+								text: trUi("shellUi.themeApplied", {name: label}),
 							});
 						} else {
 							setBanner({
@@ -223,7 +225,7 @@ export function StudioApp({
 				} else {
 					setBanner({
 						tone: "success",
-						text: `${label} (.naia) 내보내기 요청을 수신했습니다.`,
+						text: trUi("shellUi.exportReceived", {name: label}),
 					});
 				}
 				onExportNctRequestedRef.current?.(parsed);
@@ -261,7 +263,7 @@ export function StudioApp({
 					padding: "8px 16px",
 				}}
 			>
-				<button
+				<button data-track-id="web.studio-app.studio-voice-ref-toggle"
 					type="button"
 					data-testid="studio-voice-ref-toggle"
 					aria-expanded={voicePanelOpen}
@@ -274,11 +276,11 @@ export function StudioApp({
 							? "rgba(30, 58, 138, 0.65)"
 							: "rgba(30, 41, 59, 0.8)",
 						color: "#e2e8f0",
-						fontSize: "12px",
+						fontSize: controlFontSize(15),
 						cursor: "pointer",
 					}}
 				>
-					🎙️ 레퍼런스 음성
+					{trUi("shellUi.voiceRef")}
 				</button>
 				<output
 					data-testid="studio-app-status"
@@ -312,7 +314,7 @@ export function StudioApp({
 				<iframe
 					ref={iframeRef}
 					src={embedUrl}
-					title="Naia Studio"
+					title="Avatars & Themes"
 					sandbox={STUDIO_SANDBOX_ATTR}
 					referrerPolicy="strict-origin-when-cross-origin"
 					className="h-full w-full flex-1 border-0"
@@ -327,7 +329,7 @@ export function StudioApp({
 				/>
 			) : (
 				<div className="flex flex-1 items-center justify-center p-6 text-sm text-red-400">
-					허용되지 않은 스튜디오 출처입니다.
+					{trUi("shellUi.badOrigin")}
 				</div>
 			)}
 		</section>

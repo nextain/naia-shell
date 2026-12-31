@@ -1,5 +1,6 @@
 import { loadConfig } from "../config";
 import { getLocale } from "../i18n";
+import { usage } from "../usage-runtime";
 import {
 	containsPii,
 	getOrCreateTelemetrySessionId,
@@ -206,6 +207,14 @@ function postFunnelEvent(
 	}
 }
 
+function isUsageTelemetryDeclined(): boolean {
+	try {
+		return usage.choice()?.enabled === false;
+	} catch {
+		return false;
+	}
+}
+
 export function trackFunnelEvent(
 	eventName: FunnelEventName,
 	params?: Record<string, unknown>,
@@ -213,6 +222,7 @@ export function trackFunnelEvent(
 ): void {
 	try {
 		if (!FUNNEL_EVENT_SET.has(eventName)) return;
+		if (isUsageTelemetryDeclined()) return;
 		if (
 			options.oncePerSessionKey !== undefined &&
 			!claimOnce(

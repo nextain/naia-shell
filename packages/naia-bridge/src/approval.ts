@@ -369,6 +369,12 @@ export class BridgeApprovalCoordinator {
 		this.maxRecords = options.maxRecords ?? 500;
 	}
 
+	pendingCount(): number {
+		let count = 0;
+		for (const record of this.records.values()) { this.refreshExpiration(record); if (record.status === "pending") count++; }
+		return count;
+	}
+
 	private refreshExpiration(record: ApprovalRecord): void {
 		if (record.status === "pending" && this.now() >= record.expiresAt) {
 			record.status = "expired";
@@ -427,6 +433,22 @@ export class BridgeApprovalCoordinator {
 		if (!record) return null;
 		this.refreshExpiration(record);
 		return { ...record };
+	}
+
+	getApprovedToken(approvalId: string): string | null {
+		const record = this.records.get(approvalId);
+		if (!record) return null;
+		this.refreshExpiration(record);
+		if (record.status !== "approved") return null;
+		const token = this.tokenByApprovalId.get(approvalId);
+		if (!token) return null;
+		const entry = this.approvalTokens.get(token);
+		if (!entry || entry.used || this.now() >= entry.expiresAt) {
+			if (entry) this.approvalTokens.delete(token);
+			this.tokenByApprovalId.delete(approvalId);
+			return null;
+		}
+		return token;
 	}
 
 	decide(approvalId: string, input: ApprovalDecisionInput): ApprovalDecisionResult {

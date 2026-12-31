@@ -41,7 +41,8 @@ export function registerChatAreaCases07() {
 		render(<ChatArea />);
 		const btn = screen.getByTitle(/새 대화|New Chat/);
 		expect(btn).toBeDefined();
-		expect(btn.textContent).toBe("+");
+		expect(btn.getAttribute("title")).toMatch(/새 대화|New Chat/);
+		expect(btn.querySelector("img[data-action-art=new-chat], svg")).toBeTruthy();
 	});
 
 	it("new conversation resets messages", async () => {

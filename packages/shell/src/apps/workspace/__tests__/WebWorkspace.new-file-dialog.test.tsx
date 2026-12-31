@@ -153,8 +153,8 @@ function makeDirNode(name: string): MockDirNode {
 describe("WebWorkspace explorer icon bar + 새 파일 dialog", () => {
 	const originalStorage = navigator.storage;
 
-	beforeEach(() => {
-		setLocale("ko");
+	beforeEach(async () => {
+		await setLocale("ko");
 		setWebAssetsModeForTests(true);
 		editorRenderSpy.mockClear();
 	});
@@ -193,6 +193,36 @@ describe("WebWorkspace explorer icon bar + 새 파일 dialog", () => {
 		});
 		return { opfsRoot, work };
 	}
+
+	it("copies, refuses a collision, and cuts only after pasting to a different folder", async () => {
+		const { work } = seedFs();
+		const archive = makeDirNode("archive");
+		work.children.set("archive", archive);
+		render(<WebWorkspace />);
+		const folder = await screen.findByText("work", { selector: "summary" });
+		if (!folder.closest("details")?.open) fireEvent.click(folder);
+		const select = async (action: string, title: string) => {
+			const target = await screen.findByTitle(title, {}, { timeout: 4000 });
+			fireEvent.contextMenu(target);
+			const item = screen.getByTestId("web-workspace-context-" + action);
+			expect(item).not.toBeDisabled();
+			fireEvent.click(item);
+		};
+		await select("copy", "work/note.md");
+		await select("paste", "work/archive");
+		await waitFor(() => expect(archive.children.has("note.md")).toBe(true));
+		expect(work.children.has("note.md")).toBe(true);
+		const saved = archive.children.get("note.md");
+		await select("cut", "work/note.md");
+		await select("paste", "work/archive");
+		expect((await screen.findByRole("alert")).textContent).toContain("같은 이름");
+		expect(archive.children.get("note.md")).toBe(saved);
+		expect(work.children.has("note.md")).toBe(true);
+		archive.children.delete("note.md");
+		await select("paste", "work/archive");
+		await waitFor(() => expect(work.children.has("note.md")).toBe(false));
+		expect(archive.children.has("note.md")).toBe(true);
+	});
 
 	it("icon bar exposes the 새 파일 button with svg, title, aria-label, and sr-only label", async () => {
 		seedFs();
@@ -286,7 +316,7 @@ describe("WebWorkspace explorer icon bar + 새 파일 dialog", () => {
 		expect(screen.queryByTestId("web-workspace-new-folder-dialog")).toBeNull();
 
 		// move dialog via file context menu (expand work first)
-		const workSummary = await screen.findByText(/📁\s*work/);
+		const workSummary = await screen.findByText("work", { selector: "summary" });
 		fireEvent.click(workSummary);
 		const noteBtn = await screen.findByRole("button", { name: /note\.md/ });
 		fireEvent.contextMenu(noteBtn, { clientX: 100, clientY: 100 });
@@ -325,10 +355,10 @@ describe("WebWorkspace explorer icon bar + 새 파일 dialog", () => {
 		).toBeTruthy();
 	});
 
-	it("folder context menu exposes 새 파일 and 이 폴더 페이지 게시", async () => {
+	it("folder context menu exposes 새 파일 and 이 폴더 배포", async () => {
 		seedFs();
 		render(<WebWorkspace />);
-		const workFolder = await screen.findByText(/📁\s*work/);
+		const workFolder = await screen.findByText("work", { selector: "summary" });
 		fireEvent.contextMenu(workFolder, { clientX: 100, clientY: 100 });
 
 		const newFileItem = await screen.findByTestId(
@@ -338,7 +368,7 @@ describe("WebWorkspace explorer icon bar + 새 파일 dialog", () => {
 		const publishItem = screen.getByTestId(
 			"web-workspace-context-publish-folder",
 		);
-		expect(publishItem.textContent).toBe("이 폴더 페이지 게시");
+		expect(publishItem.textContent).toBe("이 폴더 배포");
 
 		fireEvent.click(newFileItem);
 		await screen.findByTestId("web-workspace-new-file-dialog");

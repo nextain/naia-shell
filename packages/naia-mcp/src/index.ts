@@ -1,4 +1,14 @@
 export {
+	type AxFileLockContext,
+	type AxFileLockOptions,
+	AxLockError,
+	type CanonicalAxJsonMatch,
+	isCanonicalAxJsonPath,
+	validateAxDocPath,
+	withAxFileLock,
+	writeAxFileAtomic,
+} from "./ax-lock.js";
+export {
 	type AxScheduleItem,
 	AxStore,
 	type AxStoreOptions,

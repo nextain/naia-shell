@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getAdkPath, readLocalBlob, toLocalBlobUrl } from "../lib/adk-store";
+import { DEFAULT_NVA_MODEL } from "../lib/avatar-presets";
 import { selectAmbientIdle } from "../lib/avatar/ambient-idle";
 import {
 	avatarSmoothingQuality,
@@ -34,6 +35,7 @@ import {
 } from "../lib/broadcast-audio-bridge";
 import { getLocale, t } from "../lib/i18n";
 import { isKioskDemo } from "../lib/kiosk-demo/flag";
+import { Logger } from "../lib/logger";
 import {
 	type NvaManifest,
 	collectNvaManifestClipPaths,
@@ -47,12 +49,19 @@ import {
 	useUiPreference,
 } from "../lib/ui-preferences";
 import {
+	isDesktopWebCore,
 	isNarrowPortraitScreen,
 	isWebMode,
 	resolveWebPublicAssetUrl,
+	usesWebAgentCore,
 } from "../lib/web-runtime/web-assets";
 import {
 	type LoadedWebNvaArchive,
+	WEB_NVA_RETRY_EVENT,
+	extractShowcaseNvaId,
+	hydrateShowcaseWebNvaArchive,
+	isAbortError,
+	isCustomUploadedNvaFileName,
 	loadWebUploadedNvaArchive,
 } from "../lib/web-runtime/web-nva-archive";
 import { hasParentDirectorySegment } from "../lib/web-runtime/web-adk-policy";
@@ -60,11 +69,28 @@ import { subscribeLocalBridgeWebFs } from "../lib/web-runtime/web-fs";
 import { WEB_SETTINGS_ASSETS_CHANGED_EVENT } from "../lib/web-runtime/web-nva-archive";
 import { useAvatarStore } from "../stores/avatar";
 import { useCascadeAvatarStore } from "../stores/cascade-avatar";
+import type { EmotionName } from "../lib/vrm/expression";
+import { scaledFontSize } from "../lib/ui-font-scale";
 
 interface VideoAvatarCanvasProps {
 	nvaModel?: string;
 }
 type Mode = "loading" | "prebaked" | "error";
+interface LoadedAvatarSource {
+	modelId: string | undefined;
+	manifest: NvaManifest;
+	bundleDir: string;
+	webArchive: LoadedWebNvaArchive | null;
+}
+interface RendererSession {
+	source: LoadedAvatarSource;
+	renderer: PrebakedAvatarRenderer;
+	video: HTMLVideoElement;
+	ownedVideo: boolean;
+	urls: Map<string, string>;
+	promoted: boolean;
+	disposed: boolean;
+}
 export interface NvaPan {
 	x: number;
 	y: number;
@@ -73,18 +99,18 @@ const DEFAULT_NVA_PAN: NvaPan = { x: 0, y: 0 };
 const WEB_DEFAULT_NVA_ZOOM = 0.78;
 const WEB_DEFAULT_NVA_PAN: NvaPan = { x: 0, y: -8 };
 
-export function getDefaultNvaZoom(webMode = isWebMode()): number {
+export function getDefaultNvaZoom(webMode = usesWebAgentCore()): number {
 	return webMode ? WEB_DEFAULT_NVA_ZOOM : 1;
 }
 
-export function getDefaultNvaPan(webMode = isWebMode()): NvaPan {
+export function getDefaultNvaPan(webMode = usesWebAgentCore()): NvaPan {
 	return webMode ? { ...WEB_DEFAULT_NVA_PAN } : { ...DEFAULT_NVA_PAN };
 }
 
 function videoTransform(pan: NvaPan, zoom = 1): string {
 	const base = `translate(calc(var(--nva-center-offset, var(--naia-width, 320px) / 2 - calc(var(--naia-vw, 1vw) * 50)) + ${pan.x}px), ${pan.y}px)`;
 	// Web renders zoom via canvas buffer sizing instead of CSS scale.
-	return isWebMode() ? base : `${base} scale(${zoom})`;
+	return usesWebAgentCore() ? base : `${base} scale(${zoom})`;
 }
 const MIN_NVA_ZOOM = 0.5;
 const MAX_NVA_ZOOM = 3;
@@ -162,6 +188,18 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 	// FS 전환·에셋 변경에도 같은 모델명을 다시 읽는다(단일 ADK 루트).
 	const [fsReload, setFsReload] = useState(0);
 	useEffect(() => {
+		if (!usesWebAgentCore()) return;
+		const retry = (event: Event) => {
+			if ((event as CustomEvent<string>).detail !== nvaModel) return;
+			const store = useCascadeAvatarStore.getState();
+			if (!store.nvaLoadError) return;
+			store.setNvaLoadError(null);
+			setFsReload((n) => n + 1);
+		};
+		window.addEventListener(WEB_NVA_RETRY_EVENT, retry);
+		return () => window.removeEventListener(WEB_NVA_RETRY_EVENT, retry);
+	}, [nvaModel]);
+	useEffect(() => {
 		const bump = (): void => setFsReload((n) => n + 1);
 		const unsubscribe = subscribeLocalBridgeWebFs(bump);
 		window.addEventListener(WEB_SETTINGS_ASSETS_CHANGED_EVENT, bump);
@@ -174,18 +212,65 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 	const [mode, setMode] = useState<Mode>("loading");
 	const [error, setError] = useState("");
 	// Foreground/touch auto-recovery while mode === "error": at most 2 remounts.
-	const [recoveryTick, setRecoveryTick] = useState(0);
 	const recoveryAttemptRef = useRef(0);
-	const [manifest, setManifest] = useState<NvaManifest | null>(null);
-	const [bundleDir, setBundleDir] = useState("");
-	const [webArchive, setWebArchive] = useState<LoadedWebNvaArchive | null>(
+	const [mountAttempt, setMountAttempt] = useState<{
+		source: LoadedAvatarSource;
+		recoveryTick: number;
+	} | null>(null);
+	const [activeSource, setActiveSource] = useState<LoadedAvatarSource | null>(
 		null,
 	);
+	const activeSourceRef = useRef<LoadedAvatarSource | null>(null);
+	activeSourceRef.current = activeSource;
+	const lastCommittedSourceRef = useRef<LoadedAvatarSource | null>(null);
+	const manifest = activeSource?.manifest ?? null;
 	const [video, setVideo] = useState<HTMLVideoElement | null>(null);
 	const [canvas, setCanvas] = useState<HTMLCanvasElement | null>(null);
 	const avatarAreaRef = useRef<HTMLDivElement>(null);
 	const rendererRef = useRef<PrebakedAvatarRenderer | null>(null);
-	const webMode = isWebMode();
+	const activeSessionRef = useRef<RendererSession | null>(null);
+	const stagingSessionRef = useRef<RendererSession | null>(null);
+	const mountedRef = useRef(true);
+	const disposeSession = (session: RendererSession | null) => {
+		if (!session || session.disposed) return;
+		session.disposed = true;
+		session.renderer.stop();
+		if (rendererRef.current === session.renderer) {
+			rendererRef.current = null;
+		}
+		if (useCascadeAvatarStore.getState().renderer === session.renderer) {
+			useCascadeAvatarStore.getState().setRenderer(null);
+		}
+		try {
+			session.video.pause();
+			session.video.removeAttribute("src");
+			if (typeof session.video.load === "function") session.video.load();
+			if (session.ownedVideo) session.video.remove();
+		} catch {
+			// Ignore teardown errors (e.g. jsdom).
+		}
+		for (const url of session.urls.values()) {
+			if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+		}
+		session.urls.clear();
+	};
+	const cancelStagingSession = () => {
+		const staging = stagingSessionRef.current;
+		stagingSessionRef.current = null;
+		disposeSession(staging);
+	};
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+			lastCommittedSourceRef.current = null;
+			cancelStagingSession();
+			const active = activeSessionRef.current;
+			activeSessionRef.current = null;
+			disposeSession(active);
+		};
+	}, []);
+	const webMode = usesWebAgentCore();
 	const defaultZoom = getDefaultNvaZoom(webMode);
 	const defaultPan = useMemo(() => getDefaultNvaPan(webMode), [webMode]);
 	const persistedPan = useUiPreference<NvaPan>(
@@ -348,13 +433,24 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 
 	useEffect(() => {
 		let disposed = false;
-		setMode("loading");
-		setError("");
-		setManifest(null);
-		setWebArchive(null);
-		setLoaded(false);
-		useCascadeAvatarStore.getState().setNvaLoadError(null);
-		if (isWebMode()) {
+		// Cancel any unpromoted staging candidate whenever a new load begins so
+		// an older slow candidate can never overwrite the live avatar if the new
+		// request fails preflight.
+		cancelStagingSession();
+		setMountAttempt(null);
+		const preserveActive =
+			activeSessionRef.current !== null ||
+			(usesWebAgentCore() && lastCommittedSourceRef.current !== null);
+		if (!preserveActive) {
+			lastCommittedSourceRef.current = null;
+			setMode("loading");
+			setError("");
+			setActiveSource(null);
+			setLoaded(false);
+			useCascadeAvatarStore.getState().setNvaLoadError(null);
+		}
+		if (usesWebAgentCore()) {
+			const abortController = new AbortController();
 			const trimmedModel = nvaModel?.trim() ?? "";
 			const isTrustedStudioRemoteDir =
 				!hasParentDirectorySegment(trimmedModel) &&
@@ -362,42 +458,134 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 					/^https:\/\/([a-z0-9-]+\.)?naia\.land\/[A-Za-z0-9/_-]+$/i.test(
 						trimmedModel,
 					));
+			const reportWebLoadError = (message: string) => {
+				if (disposed || abortController.signal.aborted) return;
+				setError(message);
+				useCascadeAvatarStore.getState().setNvaLoadError(message);
+				if (!activeSessionRef.current && !activeSourceRef.current) {
+					setMode("error");
+					setLoaded(false);
+				}
+			};
 			void (async () => {
+				let fellBackToDefaultStock = false;
 				if (!isTrustedStudioRemoteDir) {
-					const uploaded = await loadWebUploadedNvaArchive(trimmedModel);
+					const uploaded = await loadWebUploadedNvaArchive(trimmedModel, {
+						signal: abortController.signal,
+					});
+					if (disposed || abortController.signal.aborted) return;
 					if (uploaded) {
-						if (!disposed) {
-							setWebArchive(uploaded);
-							setBundleDir(uploaded.bundleDir);
-							setManifest(uploaded.manifest);
+						if (!preserveActive) {
+							setError("");
+							useCascadeAvatarStore.getState().setNvaLoadError(null);
 						}
+						setMountAttempt({
+							source: {
+								modelId: nvaModel,
+								manifest: uploaded.manifest,
+								bundleDir: uploaded.bundleDir,
+								webArchive: uploaded,
+							},
+							recoveryTick: 0,
+						});
 						return;
+					}
+					if (extractShowcaseNvaId(trimmedModel)) {
+						try {
+							const hydrated = await hydrateShowcaseWebNvaArchive(
+								trimmedModel,
+								{ signal: abortController.signal },
+							);
+							if (disposed || abortController.signal.aborted) return;
+							if (hydrated) {
+								if (!preserveActive) {
+									setError("");
+									useCascadeAvatarStore.getState().setNvaLoadError(null);
+								}
+								setMountAttempt({
+									source: {
+										modelId: nvaModel,
+										manifest: hydrated.manifest,
+										bundleDir: hydrated.bundleDir,
+										webArchive: hydrated,
+									},
+									recoveryTick: 0,
+								});
+								return;
+							}
+						} catch (hydrateErr) {
+							if (
+								disposed ||
+								abortController.signal.aborted ||
+								isAbortError(hydrateErr)
+							) {
+								return;
+							}
+							Logger.warn(
+								"VideoAvatarCanvas",
+								"Showcase NVA auto-hydrate failed; falling back to built-in naia",
+								{
+									nvaModel: trimmedModel,
+									error:
+										hydrateErr instanceof Error
+											? hydrateErr.message
+											: String(hydrateErr),
+								},
+							);
+						}
+						Logger.warn(
+							"VideoAvatarCanvas",
+							"Showcase NVA unavailable; falling back to built-in naia",
+							{ nvaModel: trimmedModel },
+						);
+						fellBackToDefaultStock = true;
+					} else if (isCustomUploadedNvaFileName(trimmedModel)) {
+						Logger.warn(
+							"VideoAvatarCanvas",
+							"Custom NVA archive missing locally; falling back to built-in naia",
+							{ nvaModel: trimmedModel },
+						);
+						fellBackToDefaultStock = true;
 					}
 				}
 				let directory: string;
-				if (isTrustedStudioRemoteDir) {
+				if (fellBackToDefaultStock) {
+					directory = resolveWebPublicAssetUrl(`/nva/${DEFAULT_NVA_MODEL}`);
+				} else if (isTrustedStudioRemoteDir) {
 					directory = trimmedModel
 						.replace(/\/manifest\.json$/i, "")
 						.replace(/\/+$/, "");
 				} else {
 					const segments = trimmedModel.split(/[/\\]/).filter(Boolean);
 					const bundleName = segments.at(-1) ?? "";
-					if (
-						!bundleName ||
-						segments.includes("..") ||
-						!/^[a-z0-9-]+$/.test(bundleName)
-					) {
-						const err = !bundleName ? "missing-nva-model" : "invalid-nva-model";
-						if (!disposed) {
-							setError(err);
-							setMode("error");
-							useCascadeAvatarStore.getState().setNvaLoadError(err);
-						}
+					if (!bundleName || segments.includes("..")) {
+						reportWebLoadError(
+							!bundleName ? "missing-nva-model" : "invalid-nva-model",
+						);
 						return;
 					}
-					directory = resolveWebPublicAssetUrl(`/nva/${bundleName}`);
+					if (!/^[a-z0-9-]+$/.test(bundleName)) {
+						if (
+							/^[\p{L}\p{N}._\- ]+$/u.test(bundleName) &&
+							!bundleName.includes("..")
+						) {
+							Logger.warn(
+								"VideoAvatarCanvas",
+								"Non-stock custom NVA identifier unavailable; falling back to built-in naia",
+								{ nvaModel: trimmedModel },
+							);
+							directory = resolveWebPublicAssetUrl(`/nva/${DEFAULT_NVA_MODEL}`);
+						} else {
+							reportWebLoadError("invalid-nva-model");
+							return;
+						}
+					} else {
+						directory = resolveWebPublicAssetUrl(`/nva/${bundleName}`);
+					}
 				}
-				const res = await fetch(`${directory}/manifest.json`);
+				const res = await fetch(`${directory}/manifest.json`, {
+					signal: abortController.signal,
+				});
 				if (!res.ok) {
 					throw new Error(`HTTP ${res.status}`);
 				}
@@ -405,33 +593,50 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 					typeof res.text === "function"
 						? await res.text()
 						: JSON.stringify(await res.json());
+				if (disposed || abortController.signal.aborted) return;
 				const parsed = parseNvaManifest(raw);
 				if (!isPrebakedNvaManifest(parsed))
 					throw new Error("NVA requires vrm_slots prebaked WebM assets");
 				for (const clipPath of collectNvaManifestClipPaths(parsed)) {
 					resolveNvaAssetPath(directory, clipPath);
 				}
-				if (!disposed) {
-					setWebArchive(null);
-					setBundleDir(directory);
-					setManifest(parsed);
+				if (!disposed && !abortController.signal.aborted) {
+					if (!preserveActive) {
+						setError("");
+						useCascadeAvatarStore.getState().setNvaLoadError(null);
+					}
+					setMountAttempt({
+						source: {
+							modelId: nvaModel,
+							manifest: parsed,
+							bundleDir: directory,
+							webArchive: null,
+						},
+						recoveryTick: 0,
+					});
 				}
 			})().catch((cause) => {
-				if (!disposed) {
-					setError(String(cause));
-					setMode("error");
-					useCascadeAvatarStore.getState().setNvaLoadError(String(cause));
+				if (
+					disposed ||
+					abortController.signal.aborted ||
+					isAbortError(cause)
+				) {
+					return;
 				}
+				reportWebLoadError(String(cause));
 			});
 			return () => {
 				disposed = true;
+				abortController.abort();
 			};
 		}
 		const adkPath = getAdkPath();
 		if (!adkPath || !nvaModel) {
 			setError("missing-nva-model");
-			setMode("error");
 			useCascadeAvatarStore.getState().setNvaLoadError("missing-nva-model");
+			if (!activeSessionRef.current) {
+				setMode("error");
+			}
 			return;
 		}
 		const bundleName =
@@ -455,15 +660,24 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 					resolveNvaAssetPath(directory, clipPath);
 				}
 				if (!disposed) {
-					setBundleDir(directory);
-					setManifest(parsed);
+					setMountAttempt({
+						source: {
+							modelId: nvaModel,
+							manifest: parsed,
+							bundleDir: directory,
+							webArchive: null,
+						},
+						recoveryTick: 0,
+					});
 				}
 			})
 			.catch((cause) => {
 				if (!disposed) {
 					setError(String(cause));
-					setMode("error");
 					useCascadeAvatarStore.getState().setNvaLoadError(String(cause));
+					if (!activeSessionRef.current) {
+						setMode("error");
+					}
 				}
 			});
 		return () => {
@@ -474,6 +688,18 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 	// Broadcast / BGM ambient idle (keyboard-idle, singing-keyboard) when the bundle has it.
 	const broadcastActive = isBroadcastActive(useBroadcastBridge().state);
 	const bgmPlaying = useAvatarStore((s) => s.bgmPlaying);
+	const currentEmotion = useAvatarStore((s) => s.currentEmotion);
+	const isSpeaking = useAvatarStore((s) => s.isSpeaking);
+	const applyEmotionToRenderer = (
+		target: PrebakedAvatarRenderer | null,
+		emotion: EmotionName,
+	) => {
+		(
+			target as {
+				setEmotion?: (emotion: EmotionName, intensity?: number) => void;
+			} | null
+		)?.setEmotion?.(emotion, emotion === "neutral" ? 0 : 1);
+	};
 	const ambientIdle = manifest
 		? selectAmbientIdle({ broadcastActive, bgmPlaying }, manifest)
 		: null;
@@ -482,6 +708,10 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 	useEffect(() => {
 		rendererRef.current?.setIdleOverride(ambientIdle);
 	}, [ambientIdle]);
+	useEffect(() => {
+		if (isSpeaking) return;
+		applyEmotionToRenderer(rendererRef.current, currentEmotion);
+	}, [currentEmotion, isSpeaking]);
 
 	useEffect(() => {
 		rendererRef.current?.setZoom(zoom);
@@ -513,7 +743,7 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 
 	useEffect(() => {
 		recoveryAttemptRef.current = 0;
-	}, [nvaModel, manifest]);
+	}, [activeSource]);
 
 	// Successful playback clears the recovery budget: only a renderer that
 	// stays healthy past the stability window earns fresh retries, so the
@@ -527,24 +757,63 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 	}, [mode]);
 
 	useEffect(() => {
-		if (!video || !canvas || !manifest || !bundleDir) return;
-		syncAvatarCanvasBufferSize(canvas, manifest, zoomRef.current);
+		if (!video || !canvas || !mountAttempt) return;
+		const { source: pendingSource, recoveryTick: attemptRecoveryTick } =
+			mountAttempt;
+		if (
+			attemptRecoveryTick > 0 &&
+			pendingSource !== lastCommittedSourceRef.current
+		) {
+			return;
+		}
+		const {
+			modelId: activeModelId,
+			manifest: nextManifest,
+			bundleDir,
+			webArchive,
+		} = pendingSource;
+		const hasLiveActive =
+			activeSessionRef.current !== null && !activeSessionRef.current.disposed;
+		const isStaging = hasLiveActive;
+		if (isStaging) {
+			cancelStagingSession();
+		} else {
+			syncAvatarCanvasBufferSize(canvas, nextManifest, zoomRef.current);
+		}
 		const urls = new Map<string, string>();
-		// Web mode serves bundled /nva/... and OPFS archives over fetch/blob URLs:
-	// never touch the desktop ADK path (or its Tauri invoke) on that path.
-	const adkPath = isWebMode() ? "" : (getAdkPath() ?? "");
+		// Web mode and Desktop WebCore serve bundled /nva/... and OPFS archives over fetch/blob URLs:
+		// never touch the desktop ADK path (or its Tauri invoke) on that path.
+		const unifiedWebCore = usesWebAgentCore();
+		const desktopBundledOnly =
+			isDesktopWebCore() && !isWebMode() && !webArchive;
+		const adkPath = unifiedWebCore ? "" : (getAdkPath() ?? "");
 		const bundleName =
 			bundleDir.split(/[/\\]/).filter(Boolean).pop() ??
-			nvaModel?.split(/[/\\]/).filter(Boolean).pop() ??
+			activeModelId?.split(/[/\\]/).filter(Boolean).pop() ??
 			"";
-		const preferStacked = shouldUseStackedAlpha();
-		const webmUnsupported = isWebKitWithoutVp9Alpha();
+		const preferStacked = desktopBundledOnly ? true : shouldUseStackedAlpha();
+		const webmUnsupported = desktopBundledOnly
+			? true
+			: isWebKitWithoutVp9Alpha();
 
 		const resolveDirectLocalUrl = async (
 			relativePath: string,
 		): Promise<string> => {
 			const cached = urls.get(relativePath);
 			if (cached) return cached;
+			if (unifiedWebCore && webArchive) {
+				const url = await webArchive.resolveAssetUrl(
+					relativePath,
+					preferStacked,
+				);
+				urls.set(relativePath, url);
+				return url;
+			}
+			if (unifiedWebCore) {
+				const url = resolveNvaAssetPath(bundleDir, relativePath);
+				urls.set(relativePath, url);
+				return url;
+			}
 			const url = await toLocalBlobUrl(
 				resolveNvaAssetPath(bundleDir, relativePath),
 			);
@@ -585,7 +854,7 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 		};
 
 		const loadAssetBlob = createDesktopNvaAssetBlobLoader({
-			manifest,
+			manifest: nextManifest,
 			bundleName,
 			readLocalAssetBlob: (relativePath) =>
 				readLocalBlob(resolveNvaAssetPath(bundleDir, relativePath), adkPath),
@@ -593,27 +862,59 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 			webmUnsupported,
 		});
 
+		const ownedVideo = isStaging;
+		const sessionVideo = isStaging ? document.createElement("video") : video;
+		if (ownedVideo) {
+			sessionVideo.autoplay = true;
+			sessionVideo.muted = true;
+			sessionVideo.playsInline = true;
+			sessionVideo.dataset.videoAvatarStaging = "true";
+			sessionVideo.style.position = "absolute";
+			sessionVideo.style.width = "16px";
+			sessionVideo.style.height = "16px";
+			sessionVideo.style.opacity = "0.01";
+			sessionVideo.style.zIndex = "-1";
+			sessionVideo.style.pointerEvents = "none";
+			(avatarAreaRef.current ?? video.parentElement)?.appendChild(sessionVideo);
+		}
+		const sessionCanvas = isStaging ? document.createElement("canvas") : canvas;
+		if (isStaging) {
+			syncAvatarCanvasBufferSize(sessionCanvas, nextManifest, zoomRef.current);
+		}
+
+		const idleGestureIntervalMs = isKioskDemo() ? 0 : 18_000;
+		const session: RendererSession = {
+			source: pendingSource,
+			renderer: null as unknown as PrebakedAvatarRenderer,
+			video: sessionVideo,
+			ownedVideo,
+			urls,
+			promoted: !isStaging,
+			disposed: false,
+		};
+
 		const renderer = new PrebakedAvatarRenderer({
-			modelId: nvaModel,
-			manifest,
+			modelId: activeModelId,
+			manifest: nextManifest,
 			locale: getLocale(),
+			deferDisplay: isStaging,
 			resolveAssetUrl: async (relativePath) => {
 				const cached = urls.get(relativePath);
 				if (cached) return cached;
-				if (isWebMode() && webArchive) {
+				if (unifiedWebCore && webArchive) {
 					const url = await webArchive.resolveAssetUrl(
 						relativePath,
-						shouldUseStackedAlpha(),
+						preferStacked,
 					);
 					urls.set(relativePath, url);
 					return url;
 				}
-				if (isWebMode()) {
+				if (unifiedWebCore) {
 					const url = resolveWebNvaAssetUrl(
 						bundleDir,
-						manifest,
+						nextManifest,
 						relativePath,
-						shouldUseStackedAlpha(),
+						preferStacked,
 						resolveNvaAssetPath,
 					);
 					urls.set(relativePath, url);
@@ -628,13 +929,14 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 			resolveClipCandidates: async (
 				relativePath: string,
 			): Promise<ResolvedNvaClipSource[]> => {
-				const candidates = resolveNvaClipCandidates(manifest, relativePath, {
+				const candidates = resolveNvaClipCandidates(nextManifest, relativePath, {
 					preferStackedAlpha: preferStacked,
 					webmUnsupported,
 				});
 				const resolved: ResolvedNvaClipSource[] = [];
 				for (const candidate of candidates) {
 					if (candidate.inferredFallback) {
+						if (desktopBundledOnly && resolved.length > 0) continue;
 						// Only probe inferred `.stacked.mp4` / `.mp4` eagerly when VP9+Alpha WebM
 						// is unsupported (macOS WKWebView / Safari) or after primary failure.
 						if (!webmUnsupported) continue;
@@ -648,6 +950,13 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 								resolvedPath: candidate.path,
 							});
 						}
+						continue;
+					}
+					if (
+						desktopBundledOnly &&
+						/\.webm$/i.test(candidate.path) &&
+						resolved.length > 0
+					) {
 						continue;
 					}
 					// Declared in `manifest.stacked_alpha.clips` or primary clip path.
@@ -683,55 +992,133 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 			},
 			// Read bytes directly: a Linux webm URL is MediaSource-backed and not fetch()able;
 			// OPFS-uploaded web `.nva` archives also supply clip and speech blobs from memory.
-			loadAssetBlob: isWebMode()
+			loadAssetBlob: unifiedWebCore
 				? webArchive
 					? (relativePath) =>
-							webArchive.loadAssetBlob(relativePath, shouldUseStackedAlpha())
+							webArchive.loadAssetBlob(relativePath, preferStacked)
 					: undefined
 				: loadAssetBlob,
-			onSpeaking: (speaking) => useAvatarStore.getState().setSpeaking(speaking),
+			onSpeaking: (speaking) => {
+				if (activeSessionRef.current === session && !session.disposed) {
+					useAvatarStore.getState().setSpeaking(speaking);
+				}
+			},
 			// 시연에서는 기다리는 동안 몸짓을 틀지 않는다(대표님 11/13 "대기중에 지나가 모션이 나오는데 이거 빼줘").
-			idleGestureIntervalMs: isKioskDemo() ? 0 : 18_000,
+			idleGestureIntervalMs,
+			onInitialPlaybackReady: isStaging
+				? () => {
+						if (
+							!mountedRef.current ||
+							session.disposed ||
+							stagingSessionRef.current !== session
+						) {
+							return;
+						}
+						stagingSessionRef.current = null;
+						const prev = activeSessionRef.current;
+						session.promoted = true;
+						if (session.ownedVideo) {
+							session.video.dataset.videoAvatarStaging = "false";
+						}
+						activeSessionRef.current = session;
+						lastCommittedSourceRef.current = pendingSource;
+						rendererRef.current = renderer;
+						useCascadeAvatarStore.getState().setRenderer(renderer);
+						useCascadeAvatarStore.getState().setNvaLoadError(null);
+						// Dispose prior active renderer immediately so no background
+						// duplicate remains once the new renderer takes the display canvas.
+						disposeSession(prev);
+						syncAvatarCanvasBufferSize(canvas, nextManifest, zoomRef.current);
+						renderer.setIdleOverride(ambientIdleRef.current);
+						renderer.setZoom(zoomRef.current);
+						if (!useAvatarStore.getState().isSpeaking) {
+							applyEmotionToRenderer(
+								renderer,
+								useAvatarStore.getState().currentEmotion,
+							);
+						}
+						renderer.activateDisplay(canvas, { idleGestureIntervalMs });
+						setError("");
+						setActiveSource(pendingSource);
+						setMountAttempt((cur) => (cur === mountAttempt ? null : cur));
+						setMode("prebaked");
+						setLoaded(true);
+					}
+				: undefined,
 			onPlaybackFailure: (reason) => {
+				if (!mountedRef.current || session.disposed) return;
+				if (!session.promoted) {
+					// Staging replacement failed before first viable playback:
+					// dispose the failed candidate and preserve the live avatar.
+					if (stagingSessionRef.current === session) {
+						stagingSessionRef.current = null;
+					}
+					disposeSession(session);
+					setMountAttempt((cur) => (cur === mountAttempt ? null : cur));
+					setError(reason);
+					useCascadeAvatarStore.getState().setNvaLoadError(reason);
+					return;
+				}
+				if (activeSessionRef.current === session) {
+					activeSessionRef.current = null;
+				}
+				disposeSession(session);
 				setError(reason);
 				setMode("error");
 				setLoaded(false);
 				useCascadeAvatarStore.getState().setNvaLoadError(reason);
-				if (useCascadeAvatarStore.getState().renderer === renderer) {
-					useCascadeAvatarStore.getState().setRenderer(null);
-				}
 			},
 		});
+		session.renderer = renderer;
 		renderer.setIdleOverride(ambientIdleRef.current);
 		renderer.setZoom(zoomRef.current);
-		renderer.start(video, canvas);
-		rendererRef.current = renderer;
-		useCascadeAvatarStore.getState().setRenderer(renderer);
-		useCascadeAvatarStore.getState().setNvaLoadError(null);
-		setMode("prebaked");
-		setLoaded(true);
+		if (!isStaging && !useAvatarStore.getState().isSpeaking) {
+			applyEmotionToRenderer(
+				renderer,
+				useAvatarStore.getState().currentEmotion,
+			);
+		}
+		renderer.start(sessionVideo, sessionCanvas);
+		if (isStaging) {
+			stagingSessionRef.current = session;
+		} else {
+			activeSessionRef.current = session;
+			lastCommittedSourceRef.current = pendingSource;
+			rendererRef.current = renderer;
+			useCascadeAvatarStore.getState().setRenderer(renderer);
+			useCascadeAvatarStore.getState().setNvaLoadError(null);
+			setError("");
+			setActiveSource(pendingSource);
+			setMountAttempt((cur) => (cur === mountAttempt ? null : cur));
+			setMode("prebaked");
+			setLoaded(true);
+		}
 		return () => {
-			renderer.stop();
-			if (rendererRef.current === renderer) rendererRef.current = null;
-			if (useCascadeAvatarStore.getState().renderer === renderer)
-				useCascadeAvatarStore.getState().setRenderer(null);
-			for (const url of urls.values())
-				if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+			if (!session.promoted && stagingSessionRef.current === session) {
+				stagingSessionRef.current = null;
+				disposeSession(session);
+			}
 		};
-	}, [video, canvas, manifest, bundleDir, webArchive, nvaModel, setLoaded, recoveryTick]);
+	}, [video, canvas, mountAttempt, setLoaded]);
 
 	// While playback failed (mode === "error"), a foreground return or user
-	// gesture retries the renderer by remounting — at most twice, so a truly
-	// broken bundle cannot loop forever.
+	// gesture retries ONLY the last committed renderer — never a canceled or
+	// unpromoted staging candidate — at most twice, so a truly broken bundle
+	// cannot loop forever.
 	useEffect(() => {
 		if (mode !== "error") return;
 		let triggered = false;
 		const tryRecover = () => {
 			if (triggered) return;
+			const target = lastCommittedSourceRef.current;
+			if (!target) return;
 			triggered = true;
 			if (recoveryAttemptRef.current >= 2) return;
 			recoveryAttemptRef.current += 1;
-			setRecoveryTick((n) => n + 1);
+			setMountAttempt({
+				source: target,
+				recoveryTick: recoveryAttemptRef.current,
+			});
 		};
 		const onForeground = () => {
 			if (typeof document !== "undefined" && !document.hidden) tryRecover();
@@ -754,8 +1141,12 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 	useEffect(() => {
 		if (!video) return;
 		const resumeOnGesture = () => {
-			if (video.paused && Boolean(video.src)) {
-				void video.play()?.catch(() => {});
+			const activeVideo =
+				activeSessionRef.current?.renderer.getActiveVideo() ??
+				rendererRef.current?.getActiveVideo() ??
+				video;
+			if (activeVideo && activeVideo.paused && Boolean(activeVideo.src)) {
+				void activeVideo.play()?.catch(() => {});
 			}
 		};
 		document.addEventListener("pointerdown", resumeOnGesture, {
@@ -780,7 +1171,7 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 		<div
 			ref={avatarAreaRef}
 			data-video-avatar
-			data-nva-model={nvaModel ?? ""}
+			data-nva-model={activeSource?.modelId ?? nvaModel ?? ""}
 			data-video-avatar-mode={mode}
 			data-video-avatar-loaded={mode === "prebaked" ? "true" : "false"}
 			data-video-avatar-speech-tier={speechTier}
@@ -834,12 +1225,12 @@ export function VideoAvatarCanvas({ nvaModel }: VideoAvatarCanvasProps) {
 					data-video-avatar-speech-tier-badge={speechTier}
 					style={{
 						position: "absolute",
-						top: 10,
-						right: 10,
+						top: webMode ? "calc(62px + env(safe-area-inset-top, 0px))" : 10,
+						right: webMode ? "calc(14px + env(safe-area-inset-right, 0px))" : 10,
 						zIndex: 2,
 						padding: "3px 8px",
 						borderRadius: 999,
-						fontSize: 11,
+						fontSize: scaledFontSize(11),
 						fontWeight: 600,
 						lineHeight: 1.3,
 						background: "rgba(15, 23, 42, 0.78)",

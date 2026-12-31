@@ -126,8 +126,8 @@ describe("web workspace path", () => {
 		await installImportStorage({});
 		const { getWebFs } = await import("../../../lib/web-runtime/web-fs");
 		render(<WebWorkspace />);
-		fireEvent.click(await screen.findByText("📁 naia-settings"));
-		fireEvent.click(await screen.findByText("📁 bgm-musics"));
+		fireEvent.click(await screen.findByText("naia-settings", { selector: "summary" }));
+		fireEvent.click(await screen.findByText("bgm-musics", { selector: "summary" }));
 		expect(await screen.findByText(/아직 음악이 없습니다/)).toBeVisible();
 
 		await getWebFs().writeBytes("naia-adk/naia-settings/bgm-musics/새 노래.wav", "audio");
@@ -232,7 +232,7 @@ describe("web workspace path", () => {
 		expect(screen.queryByRole("button", { name: "업로드" })).toBeNull();
 		expect(
 			screen.getByTestId("web-workspace-tab-offline"),
-		).toHaveTextContent("브라우저 안 오프라인 공간");
+		).toHaveTextContent("OPFS");
 		expect(screen.queryByText(/온라인/)).toBeNull();
 
 		// 지식은 knowledge 폴더 하나로만 보인다: 탐색기에 따로 둔 "지식" 탭은 없다.

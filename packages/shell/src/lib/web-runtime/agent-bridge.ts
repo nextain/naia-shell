@@ -7,7 +7,7 @@ import { Logger } from "../logger";
 import { emitModelDownloadEvent } from "../telemetry/ui-click-tracker";
 import { emitWebEvent } from "./event-bus";
 import { registerOpfsAccountSessionHandler } from "./opfs-account-session-bus";
-import { isMasWebCore, isNarrowPortraitScreen } from "./web-assets";
+import { isDesktopWebCore, isNarrowPortraitScreen } from "./web-assets";
 import { type WebFs, getWebFs, registerMasAdkWebFsRuntime } from "./web-fs";
 import {
 	errorKindFromEngineErrorName,
@@ -18,6 +18,7 @@ import {
 	appendWebConversationMessages,
 	resolveWebConversationsDir,
 } from "./web-workspace-commands";
+import "./local-bridge-shell-tools";
 import {
 	type WebRadioDj,
 	createWebRadioDj,
@@ -43,6 +44,7 @@ import {
 	createDefaultBridgeApprovalHandler,
 	createLocalBridgeAgent,
 	decideLocalBridgeApproval,
+	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
 	loadLocalBridgeConfig,
 	onLocalBridgeTokenCleared,
@@ -191,6 +193,13 @@ function isUnauthorizedErrorChunk(chunk: {
 	return false;
 }
 
+export interface WorkerStagedTurnAttachmentItem {
+	readonly localRef: string;
+	readonly mimeType: "image/png" | "image/jpeg" | "image/webp";
+	readonly dataBase64: string;
+	readonly name?: string;
+}
+
 export interface WorkerLike {
 	postMessage(message: unknown, transfer?: Transferable[]): void;
 	terminate?(): void;
@@ -209,6 +218,11 @@ export interface WorkerLike {
 	setLocalBridgeConfig?(
 		config: WorkerLocalBridgeConfig | null,
 	): void;
+	stageTurnAttachments?(
+		requestId: string,
+		items: readonly WorkerStagedTurnAttachmentItem[],
+	): void;
+	clearTurnAttachments?(requestId: string): void;
 }
 
 export interface WorkerLocalBridgeConfig {
@@ -236,6 +250,85 @@ let pendingAccountSession: { accountId: string; secret: string } | null = null;
 let pendingBridgeConfig: WorkerLocalBridgeConfig | null | undefined =
 	undefined;
 let pendingAdkSnapshot: SerializedAdkSnapshot | null | undefined = undefined;
+const pendingStagedTurnAttachments = new Map<
+	string,
+	readonly WorkerStagedTurnAttachmentItem[]
+>();
+const MAX_PENDING_STAGED_TURNS = 8;
+
+function pushStagedTurnAttachmentsToWorker(
+	targetWorker: WorkerLike,
+	requestId: string,
+	items: readonly WorkerStagedTurnAttachmentItem[],
+): void {
+	try {
+		if (typeof targetWorker.stageTurnAttachments === "function") {
+			targetWorker.stageTurnAttachments(requestId, items);
+		} else {
+			targetWorker.postMessage({
+				kind: "stage_turn_attachments",
+				requestId,
+				items,
+			});
+		}
+	} catch {
+		// best-effort
+	}
+}
+
+function clearStagedTurnAttachmentsOnWorker(
+	targetWorker: WorkerLike,
+	requestId: string,
+): void {
+	try {
+		if (typeof targetWorker.clearTurnAttachments === "function") {
+			targetWorker.clearTurnAttachments(requestId);
+		} else {
+			targetWorker.postMessage({
+				kind: "clear_turn_attachments",
+				requestId,
+			});
+		}
+	} catch {
+		// best-effort
+	}
+}
+
+/**
+ * Stage prepared inline images out-of-band on the active agent worker so
+ * `chat_request` JSON remains free of raw base64 while vision models still
+ * receive full `image_url` data parts.
+ */
+export function stageTurnAttachments(
+	requestId: string,
+	items: readonly WorkerStagedTurnAttachmentItem[],
+): void {
+	const normalizedId = typeof requestId === "string" ? requestId.trim() : "";
+	if (!normalizedId || !Array.isArray(items) || items.length === 0) return;
+	if (activeAccountSessionWorkers.size === 0) {
+		pendingStagedTurnAttachments.delete(normalizedId);
+		pendingStagedTurnAttachments.set(normalizedId, items);
+		while (pendingStagedTurnAttachments.size > MAX_PENDING_STAGED_TURNS) {
+			const oldest = pendingStagedTurnAttachments.keys().next().value;
+			if (oldest === undefined) break;
+			pendingStagedTurnAttachments.delete(oldest);
+		}
+		return;
+	}
+	for (const targetWorker of activeAccountSessionWorkers) {
+		pushStagedTurnAttachmentsToWorker(targetWorker, normalizedId, items);
+	}
+}
+
+/** Clear staged inline images for a cancelled or failed turn. */
+export function clearTurnAttachments(requestId: string): void {
+	const normalizedId = typeof requestId === "string" ? requestId.trim() : "";
+	if (!normalizedId) return;
+	pendingStagedTurnAttachments.delete(normalizedId);
+	for (const targetWorker of activeAccountSessionWorkers) {
+		clearStagedTurnAttachmentsOnWorker(targetWorker, normalizedId);
+	}
+}
 
 const MAS_ADK_RPC_ALLOWED_METHODS = new Set([
 	"memory_save_fact",
@@ -253,7 +346,7 @@ const MAS_ADK_RPC_ALLOWED_METHODS = new Set([
 ]);
 
 registerMasAdkWebFsRuntime({
-	isMasWebCore,
+	isMasWebCore: isDesktopWebCore,
 	getAdkPath,
 });
 
@@ -265,7 +358,7 @@ function pushAdkSnapshotToWorker(
 		targetWorker.postMessage({
 			kind: "naia-agent-adk-snapshot",
 			snapshot,
-			masNativeAdk: isMasWebCore(),
+			masNativeAdk: isDesktopWebCore(),
 		});
 	} catch {
 		// best-effort
@@ -339,7 +432,7 @@ export async function readNativeMasAdkSnapshot(
 export async function syncMasAdkSnapshotToWorker(
 	adkPathOverride?: string | null,
 ): Promise<SerializedAdkSnapshot | null> {
-	if (!isMasWebCore()) return null;
+	if (!isDesktopWebCore()) return null;
 	const adkPath = (adkPathOverride ?? getAdkPath())?.trim() ?? "";
 	if (!adkPath) return null;
 	const snapshot = await readNativeMasAdkSnapshot(adkPath);
@@ -391,9 +484,9 @@ function pushLocalBridgeConfigToWorker(
 
 function readStoredLocalBridgeWorkerConfig(): WorkerLocalBridgeConfig | null {
 	if (isKioskDemo()) return null;
-	const token = getLocalBridgeToken();
-	if (!token) return null;
 	const cfg = loadLocalBridgeConfig();
+	const token = getLocalBridgeToken(getLocalBridgeTargetKey(cfg));
+	if (!token) return null;
 	const baseUrl = cfg.baseUrl?.trim();
 	if (!baseUrl) return null;
 	const llmGpuIndex =
@@ -629,6 +722,7 @@ export function resetAgentWorkerAccountSessionForTests(): void {
 	activeAccountSessionWorkers.clear();
 	pendingAccountSession = null;
 	pendingBridgeConfig = undefined;
+	pendingStagedTurnAttachments.clear();
 }
 
 registerOpfsAccountSessionHandler({
@@ -752,7 +846,14 @@ export function createAgentBridge(deps: {
 					(isNarrowPortraitScreen() && useAvatarStore.getState().isSpeaking),
 			}));
 	function ackSpeechProfileLine(line: string): boolean {
-		let parsed: { type?: unknown; requestId?: unknown; profile?: unknown };
+		let parsed: {
+			type?: unknown;
+			requestId?: unknown;
+			profile?: unknown;
+			idleMs?: unknown;
+			djIntervalMs?: unknown;
+			intervalMs?: unknown;
+		};
 		try {
 			parsed = JSON.parse(line);
 		} catch {
@@ -777,7 +878,29 @@ export function createAgentBridge(deps: {
 					: undefined;
 		if (profileKind === "personal_radio_dj") {
 			radioDj ??= makeRadioDj();
-			radioDj.start({ subscriptionEpoch });
+			const profileObj =
+				profile && typeof profile === "object"
+					? (profile as {
+							idleMs?: unknown;
+							djIntervalMs?: unknown;
+							intervalMs?: unknown;
+						})
+					: null;
+			const rawIdleMs = profileObj?.idleMs ?? parsed.idleMs;
+			const rawIntervalMs =
+				profileObj?.djIntervalMs ??
+				profileObj?.intervalMs ??
+				parsed.djIntervalMs ??
+				parsed.intervalMs;
+			const idleMs =
+				typeof rawIdleMs === "number" && Number.isFinite(rawIdleMs)
+					? rawIdleMs
+					: undefined;
+			const intervalMs =
+				typeof rawIntervalMs === "number" && Number.isFinite(rawIntervalMs)
+					? rawIntervalMs
+					: undefined;
+			radioDj.start({ subscriptionEpoch, idleMs, intervalMs });
 		} else {
 			radioDj?.stop();
 		}
@@ -1452,7 +1575,7 @@ export function createAgentBridge(deps: {
 								}, persistTimeoutMs);
 								void Promise.resolve()
 									.then(async () => {
-										const masAdkPath = isMasWebCore()
+										const masAdkPath = isDesktopWebCore()
 											? getAdkPath()?.trim() ?? ""
 											: "";
 										if (masAdkPath) {
@@ -1612,7 +1735,7 @@ export function createAgentBridge(deps: {
 				...(opts.contextWindow !== undefined
 					? { contextWindow: opts.contextWindow }
 					: {}),
-				...(isMasWebCore() ? { masNativeAdk: true } : {}),
+				...(isDesktopWebCore() ? { masNativeAdk: true } : {}),
 			},
 			[channel.port2],
 		);
@@ -1647,7 +1770,7 @@ export function createAgentBridge(deps: {
 			}
 		}
 
-		if (isMasWebCore()) {
+		if (isDesktopWebCore()) {
 			if (pendingAdkSnapshot !== undefined) {
 				pushAdkSnapshotToWorker(currentWorker, pendingAdkSnapshot);
 			}
@@ -1658,6 +1781,13 @@ export function createAgentBridge(deps: {
 			for (const credsLine of pendingCredsByProvider.values()) {
 				channelPort.postMessage(credsLine);
 			}
+		}
+
+		if (pendingStagedTurnAttachments.size > 0) {
+			for (const [reqId, items] of pendingStagedTurnAttachments.entries()) {
+				pushStagedTurnAttachmentsToWorker(currentWorker, reqId, items);
+			}
+			pendingStagedTurnAttachments.clear();
 		}
 
 		while (pendingLines.length > 0) {
@@ -1739,7 +1869,8 @@ export function restartAgentBridgeSession(
 export function hydrateLocalBridgeRuntime(
 	emit: (event: string, payload: string) => void = emitWebEvent,
 ): boolean {
-	const token = getLocalBridgeToken();
+	const cfg = loadLocalBridgeConfig();
+	const token = getLocalBridgeToken(getLocalBridgeTargetKey(cfg));
 	if (!token) {
 		syncAgentWorkerBridgeConfig(null);
 		return false;
@@ -1748,7 +1879,6 @@ export function hydrateLocalBridgeRuntime(
 		setLocalBridgeAgent(
 			createLocalBridgeAgent({
 				getConfig: loadLocalBridgeConfig,
-				getToken: getLocalBridgeToken,
 				emit,
 				onApprovalRequired: createDefaultBridgeApprovalHandler(),
 			}),
@@ -1756,12 +1886,10 @@ export function hydrateLocalBridgeRuntime(
 		setLocalBridgeWebFs(
 			createLocalBridgeWebFs({
 				baseUrl: () => loadLocalBridgeConfig().baseUrl,
-				getToken: getLocalBridgeToken,
 			}),
 		);
 		void refreshAdkSpaceOnFsSwitch("bridge").catch(() => {});
 	}
-	const cfg = loadLocalBridgeConfig();
 	const llmGpuIndex =
 		typeof cfg.llmGpuIndex === "number" &&
 		Number.isInteger(cfg.llmGpuIndex) &&

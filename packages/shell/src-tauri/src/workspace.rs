@@ -1420,7 +1420,7 @@ mod agent_open_file_tests {
 
     #[test]
     fn sensitive_path_detection() {
-        assert!(is_agent_sensitive_path(Path::new("D:/alpha-adk/data-private/persona.md")));
+        assert!(is_agent_sensitive_path(Path::new("D:/naia-workspace/data-private/persona.md")));
         assert!(is_agent_sensitive_path(Path::new("/home/u/.ssh/id_rsa")));
         assert!(is_agent_sensitive_path(Path::new("/w/.env.local")));
         assert!(is_agent_sensitive_path(Path::new("/w/naia-settings/.keys/x.dpapi")));

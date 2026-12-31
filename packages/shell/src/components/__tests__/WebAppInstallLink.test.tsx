@@ -66,6 +66,7 @@ describe("web catalog install handoff", () => {
 	});
 
 	afterEach(() => {
+		appRegistry.unregister("land.naia.llm-atlas");
 		cleanup();
 		appRegistry.unregister(appId);
 		setPlatformAppStoreAdapterForTests(null);
@@ -104,6 +105,39 @@ describe("web catalog install handoff", () => {
 		act(() => setWebAdkStatus({ phase: "ready" }));
 		expect(await screen.findByTestId("web-app-install-accept")).toBeInTheDocument();
 		expect(adapter.installApp).not.toHaveBeenCalled();
+	});
+
+	it("allows paid store-only land.naia.llm-atlas handoff before workspace setup without any build flag or auto-purchase", async () => {
+		const id = "land.naia.llm-atlas";
+		const adapter = createAdapter({
+			listCatalog: vi.fn(async () => [{
+				appId: id,
+				priceCredits: 1500,
+				version: "0.2.0",
+				manifest: { id, name: "LLM Atlas", version: "0.2.0" },
+			}]),
+		});
+		window.history.replaceState(null, "", "/app/?installApp=" + id);
+		setWebAdkStatus({ phase: "needs-setup" });
+		appRegistry.register({ id, name: "LLM Atlas", paidArtifactOnly: true, center: () => null });
+		const accept = await showLink();
+		expect(adapter.checkEntitlement).not.toHaveBeenCalled();
+		fireEvent.click(accept);
+		await waitFor(() => expect(useAppStore.getState().activeApp).toBe(id));
+		expect(adapter.checkEntitlement).toHaveBeenCalledExactlyOnceWith(id, { requireExplicit: true });
+		expect(adapter.purchaseApp).not.toHaveBeenCalled();
+	});
+
+	it("fails closed for paid land.naia.llm-atlas when gateway catalog omits it or user is not entitled", async () => {
+		const id = "land.naia.llm-atlas";
+		createAdapter({
+			listCatalog: vi.fn(async () => []),
+		});
+		window.history.replaceState(null, "", "/app/?installApp=" + id);
+		setWebAdkStatus({ phase: "installing" });
+		render(<WebAppInstallLink ready />);
+		expect(await screen.findByTestId("web-app-install-error")).toHaveTextContent("unavailable");
+		expect(screen.queryByTestId("web-app-install-accept")).not.toBeInTheDocument();
 	});
 
 	it("opens an installed app only after a strict entitlement check", async () => {

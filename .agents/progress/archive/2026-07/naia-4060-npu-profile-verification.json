@@ -36,8 +36,8 @@
     },
     {
       "target": "actual cascade smoke",
-      "command": "python -m loader launch --gpu 8 --manifest D:\\alpha-adk\\projects\\naia-adk\\naia-settings\\slots-manifest.json --quality low --adk-root D:\\alpha-adk\\projects\\naia-adk --ready-timeout 180",
-      "result": "health ok, TTS true, avatar true, output D:\\alpha-adk\\tmp\\naia-cascade-smoke-coord-20260720-031108.webm, duration 4.308s, size 1428123 bytes"
+      "command": "python -m loader launch --gpu 8 --manifest <workspace-root>\\projects\\naia-adk\\naia-settings\\slots-manifest.json --quality low --adk-root <workspace-root>\\projects\\naia-adk --ready-timeout 180",
+      "result": "health ok, TTS true, avatar true, output <workspace-root>\\tmp\\naia-cascade-smoke-coord-20260720-031108.webm, duration 4.308s, size 1428123 bytes"
     },
     {
       "target": "Windows distribution build",

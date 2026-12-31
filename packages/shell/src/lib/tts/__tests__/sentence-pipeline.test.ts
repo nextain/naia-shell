@@ -390,7 +390,7 @@ describe("sentence TTS pipeline (FR-VOICE.16 Phase 2b)", () => {
 		const { deps, queue, reveal } = makeDeps({
 			getVoiceConfig: () => ({
 				ttsProvider: "naia-local-voice",
-				vllmTtsHost: "https://bc250-0-voice.nextain.io",
+				vllmTtsHost: "https://voice.example.test",
 				voice: "naia-default",
 			}),
 			getRenderer: () => ({
@@ -1213,6 +1213,8 @@ describe("sentence TTS pipeline — canonical NVA plan ports (naia-shell#760, So
 		expect(renderer.playSpeechTiming).toHaveBeenCalledWith({
 			plan: expect.objectContaining({ quality_mode: "aligned" }),
 			clock,
+			emotion: "neutral",
+			intensity: 0,
 		});
 	});
 
@@ -1304,6 +1306,7 @@ describe("sentence TTS pipeline — canonical NVA plan ports (naia-shell#760, So
 		// Loaded before the sound: nothing left to wait for at the first sound.
 		expect(renderer.prepareSpeechTiming).toHaveBeenCalledWith(
 			expect.objectContaining({ quality_mode: "aligned" }),
+			{ emotion: "neutral", intensity: 0 },
 		);
 		expect(play).not.toHaveBeenCalled();
 		const clock = () => 0;
@@ -1427,10 +1430,13 @@ describe("sentence TTS pipeline — canonical NVA plan ports (naia-shell#760, So
 		expect(renderer.playSpeechTiming).toHaveBeenCalledWith({
 			plan: expect.objectContaining({ quality_mode: "browser-timed" }),
 			clock: expect.any(Function),
+			emotion: "neutral",
+			intensity: 0,
 		});
 		utter.onboundary?.({ charIndex: 6 });
 		expect(session.boundary).toHaveBeenCalledWith(6, expect.any(Number));
-		expect(renderer.updateSpeechPlan).toHaveBeenCalledTimes(1);
+		// Once when session.ready refines the 0-RTT local G2P plan, plus once on boundary.
+		expect(renderer.updateSpeechPlan).toHaveBeenCalledTimes(2);
 		utter.onend?.();
 		expect(session.end).toHaveBeenCalled();
 		expect(renderer.setSpeakingVisual).toHaveBeenLastCalledWith(false);
@@ -1465,7 +1471,12 @@ describe("sentence TTS pipeline — canonical NVA plan ports (naia-shell#760, So
 		createSentenceTtsPipeline(deps).sendSentence("문장.");
 		utterances[0].onstart?.();
 		await flush();
-		expect(renderer.playSpeechTiming).not.toHaveBeenCalled();
+		// 0-RTT local browser-timed plan may start immediately, but the refused "aligned" plan
+		// from the browser port must never be played or applied via updateSpeechPlan.
+		for (const call of renderer.playSpeechTiming.mock.calls as unknown as Array<[{ plan?: { quality_mode?: string } }]>) {
+			expect(call[0]?.plan?.quality_mode).not.toBe("aligned");
+		}
+		expect(renderer.updateSpeechPlan).not.toHaveBeenCalled();
 	});
 });
 

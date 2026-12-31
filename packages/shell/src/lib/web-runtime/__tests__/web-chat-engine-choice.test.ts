@@ -1,17 +1,24 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
-import { setVivariCodexBridge } from "../web-engine-select";
 import {
 	forgetInstalledChatEngineForTests,
 	selectWebChatEngine,
 	startWebChatEngineSync,
+	syncWebChatEngineWithAuth,
 	syncWebChatEngineWithStoredChoice,
 } from "../web-chat-engine-choice";
+import {
+	getLocalBridgeAgent,
+	setLocalBridgeAgent,
+	setVivariCodexBridge,
+} from "../web-engine-select";
 import { getWebChatEngine, setWebChatEngine } from "../web-engine-select";
 
 function reset(): void {
 	localStorage.clear();
+	sessionStorage.clear();
 	setVivariCodexBridge(null);
+	setLocalBridgeAgent(null);
 	forgetInstalledChatEngineForTests();
 }
 
@@ -20,7 +27,9 @@ describe("selectWebChatEngine", () => {
 		reset();
 		const dispose = vi.fn();
 		const install = vi.fn(async () => ({ dispose }));
-		expect(await selectWebChatEngine("vivari-codex", { install })).toBe("ready");
+		expect(await selectWebChatEngine("vivari-codex", { install })).toBe(
+			"ready",
+		);
 		expect(getWebChatEngine()).toBe("vivari-codex");
 		expect(await selectWebChatEngine("direct")).toBe("ready");
 		expect(getWebChatEngine()).toBe("direct");
@@ -32,7 +41,9 @@ describe("selectWebChatEngine", () => {
 		reset();
 		const dispose = vi.fn();
 		const install = vi.fn(async () => ({ dispose }));
-		expect(await selectWebChatEngine("vivari-codex", { install })).toBe("ready");
+		expect(await selectWebChatEngine("vivari-codex", { install })).toBe(
+			"ready",
+		);
 		expect(install).toHaveBeenCalledTimes(1);
 		expect(getWebChatEngine()).toBe("vivari-codex");
 		reset();
@@ -50,15 +61,15 @@ describe("selectWebChatEngine", () => {
 		reset();
 	});
 
-	it("keeps the choice and rethrows unexpected install failures", async () => {
+	it("falls back to direct on unexpected install failures", async () => {
 		reset();
 		const install = vi.fn(async () => {
 			throw new Error("boom");
 		});
-		await expect(selectWebChatEngine("vivari-codex", { install })).rejects.toThrow(
-			/boom/,
+		expect(await selectWebChatEngine("vivari-codex", { install })).toBe(
+			"unavailable",
 		);
-		expect(getWebChatEngine()).toBe("vivari-codex");
+		expect(getWebChatEngine()).toBe("direct");
 		reset();
 	});
 });
@@ -185,6 +196,67 @@ describe("syncWebChatEngineWithAuth (P1-2 auto-routing)", () => {
 		reset();
 	});
 
+	it("persists Vivari after successful auto-install from direct (B1)", async () => {
+		reset();
+		setWebChatEngine("direct");
+		const install = vi.fn(async () => ({ dispose: vi.fn() }));
+		expect(
+			await syncWebChatEngineWithAuth({
+				install,
+				resolveEngine: () => "vivari-codex",
+				isMobile: () => false,
+			}),
+		).toBe("ready");
+		expect(getWebChatEngine()).toBe("vivari-codex");
+		reset();
+	});
+
+	it("replaces stale offline local-bridge with Vivari after successful auto-install (B2)", async () => {
+		reset();
+		setWebChatEngine("local-bridge");
+		const install = vi.fn(async () => ({ dispose: vi.fn() }));
+		expect(
+			await syncWebChatEngineWithAuth({
+				install,
+				resolveEngine: () => "vivari-codex",
+				isMobile: () => false,
+				hasLocalBridgeToken: () => false,
+			}),
+		).toBe("ready");
+		expect(getLocalBridgeAgent()).toBeNull();
+		expect(getWebChatEngine()).toBe("vivari-codex");
+		reset();
+	});
+
+	it("keeps a newly paired local bridge when an earlier Vivari install rejects (B3)", async () => {
+		reset();
+		let rejectInstall!: (error: Error) => void;
+		const install = vi.fn(
+			() =>
+				new Promise<{ dispose: () => void }>((_resolve, reject) => {
+					rejectInstall = reject;
+				}),
+		);
+		const pending = syncWebChatEngineWithAuth({
+			install,
+			resolveEngine: () => "vivari-codex",
+			isMobile: () => false,
+		});
+		const { activateLocalBridgeEngine } = await import(
+			"../local-bridge-lifecycle"
+		);
+		activateLocalBridgeEngine({
+			fetchImpl: vi.fn() as unknown as typeof fetch,
+		});
+		const activeAgent = getLocalBridgeAgent();
+		expect(activeAgent).not.toBeNull();
+		rejectInstall(new Error("Failed to fetch"));
+		expect(await pending).toBe("ready");
+		expect(getWebChatEngine()).toBe("local-bridge");
+		expect(getLocalBridgeAgent()).toBe(activeAgent);
+		reset();
+	});
+
 	it("silently falls back to direct when vivari assets are missing or non-isolated", async () => {
 		reset();
 		const mod = await import("../web-chat-engine-choice");
@@ -197,6 +269,22 @@ describe("syncWebChatEngineWithAuth (P1-2 auto-routing)", () => {
 				resolveEngine: () => "vivari-codex",
 			}),
 		).toBe("unavailable");
+		expect(getWebChatEngine()).toBe("direct");
+		reset();
+	});
+
+	it("falls back to direct when automatic Vivari installation throws an arbitrary fetch error", async () => {
+		reset();
+		const mod = await import("../web-chat-engine-choice");
+		const install = vi.fn(async () => {
+			throw new Error("Failed to fetch vivari wasm");
+		});
+		const status = await mod.syncWebChatEngineWithAuth({
+			install,
+			resolveEngine: () => "vivari-codex",
+			isMobile: () => false,
+		});
+		expect(status).toBe("unavailable");
 		expect(getWebChatEngine()).toBe("direct");
 		reset();
 	});
@@ -298,6 +386,7 @@ describe("mobile vivari gate and in-flight install dedup lock", () => {
 	});
 
 	it("preserves local-bridge across page navigation and hydrates local bridge agent when token exists", async () => {
+		reset();
 		const mod = await import("../web-chat-engine-choice");
 		setWebChatEngine("local-bridge");
 		const restoreLocalBridge = vi.fn(async () => {});
@@ -308,6 +397,7 @@ describe("mobile vivari gate and in-flight install dedup lock", () => {
 			resolveEngine: () => "direct",
 			isMobile: () => false,
 			hasLocalBridgeToken: () => true,
+			activateLocalBridge: () => setLocalBridgeAgent({ sendLine: () => {} }),
 			restoreLocalBridge: async () => {
 				await restoreLocalBridge();
 				return true;
@@ -320,7 +410,31 @@ describe("mobile vivari gate and in-flight install dedup lock", () => {
 		expect(install).not.toHaveBeenCalled();
 	});
 
+	it("preserves a just-activated local bridge through immediate naia-config-changed sync", async () => {
+		reset();
+		const mod = await import("../web-chat-engine-choice");
+		const { activateLocalBridgeEngine } = await import(
+			"../local-bridge-lifecycle"
+		);
+		activateLocalBridgeEngine({
+			fetchImpl: vi.fn() as unknown as typeof fetch,
+		});
+		localStorage.setItem("naia-local-bridge-token", "active-token");
+		const activeAgent = getLocalBridgeAgent();
+		expect(activeAgent).not.toBeNull();
+		const status = await mod.syncWebChatEngineWithAuth({
+			install: vi.fn(async () => ({ dispose: vi.fn() })),
+			resolveEngine: () => "vivari-codex",
+			isMobile: () => false,
+			hasLocalBridgeToken: () => false,
+		});
+		expect(status).toBe("ready");
+		expect(getWebChatEngine()).toBe("local-bridge");
+		expect(getLocalBridgeAgent()).toBe(activeAgent);
+	});
+
 	it("falls back to direct when the persisted bridge is offline (restore false)", async () => {
+		reset();
 		const mod = await import("../web-chat-engine-choice");
 		setWebChatEngine("local-bridge");
 		const restoreLocalBridge = vi.fn(async () => false);
@@ -341,6 +455,7 @@ describe("mobile vivari gate and in-flight install dedup lock", () => {
 	});
 
 	it("falls back to direct when no token is stored (no probe)", async () => {
+		reset();
 		const mod = await import("../web-chat-engine-choice");
 		setWebChatEngine("local-bridge");
 		const restoreLocalBridge = vi.fn(async () => true);
@@ -357,5 +472,127 @@ describe("mobile vivari gate and in-flight install dedup lock", () => {
 		expect(status).toBe("direct");
 		expect(restoreLocalBridge).not.toHaveBeenCalled();
 		expect(install).not.toHaveBeenCalled();
+	});
+
+	it("R18 Fable NB2: incomplete relay config binds fast token check to http|<baseUrl> (never relay||) and isolates tokens on baseUrl change", async () => {
+		reset();
+		const mod = await import("../web-chat-engine-choice");
+		setWebChatEngine("local-bridge");
+
+		// Incomplete relay config (transportMode: "relay" with empty relayUrl/bridgeId)
+		localStorage.setItem(
+			"naia-local-bridge-config",
+			JSON.stringify({
+				transportMode: "relay",
+				baseUrl: "http://127.0.0.1:45101/",
+				relayUrl: "",
+				bridgeId: "",
+				persistToken: true,
+			}),
+		);
+		localStorage.setItem("naia-local-bridge-token", "tok-bridge-a");
+		localStorage.setItem(
+			"naia-local-bridge-token-target",
+			"http|http://127.0.0.1:45101",
+		);
+
+		const restoreA = vi.fn(async () => true);
+		const statusA = await mod.syncWebChatEngineWithAuth({
+			install: vi.fn(async () => ({ dispose: vi.fn() })),
+			resolveEngine: () => "direct",
+			isMobile: () => false,
+			canAutoStartDesktopBridge: () => false,
+			activateLocalBridge: () => setLocalBridgeAgent({ sendLine: () => {} }),
+			restoreLocalBridge: restoreA,
+		});
+		expect(statusA).toBe("ready");
+		expect(restoreA).toHaveBeenCalledTimes(1);
+
+		// Change baseUrl -> stored token for 45101 must be isolated (not treated as matching)
+		setLocalBridgeAgent(null);
+		setWebChatEngine("local-bridge");
+		localStorage.setItem(
+			"naia-local-bridge-config",
+			JSON.stringify({
+				transportMode: "relay",
+				baseUrl: "http://127.0.0.1:45102",
+				relayUrl: "",
+				bridgeId: "",
+				persistToken: true,
+			}),
+		);
+		const restoreB = vi.fn(async () => true);
+		const statusB = await mod.syncWebChatEngineWithAuth({
+			install: vi.fn(async () => ({ dispose: vi.fn() })),
+			resolveEngine: () => "direct",
+			isMobile: () => false,
+			canAutoStartDesktopBridge: () => false,
+			restoreLocalBridge: restoreB,
+		});
+		expect(statusB).toBe("direct");
+		expect(restoreB).not.toHaveBeenCalled();
+
+		// A degenerate "relay||" target key must NOT match incomplete relay config
+		setWebChatEngine("local-bridge");
+		localStorage.setItem("naia-local-bridge-token-target", "relay||");
+		const restoreDegenerate = vi.fn(async () => true);
+		const statusDegenerate = await mod.syncWebChatEngineWithAuth({
+			install: vi.fn(async () => ({ dispose: vi.fn() })),
+			resolveEngine: () => "direct",
+			isMobile: () => false,
+			canAutoStartDesktopBridge: () => false,
+			restoreLocalBridge: restoreDegenerate,
+		});
+		expect(statusDegenerate).toBe("direct");
+		expect(restoreDegenerate).not.toHaveBeenCalled();
+	});
+
+	it("R21 fix3: rejects trailing-dot FQDN loopback relay target key on mobile requireRemoteRelay (falls back to direct with zero restore calls)", async () => {
+		reset();
+		const win = window as unknown as {
+			Capacitor?: { isNativePlatform?: () => boolean };
+		};
+		const prevCapacitor = win.Capacitor;
+		win.Capacitor = { isNativePlatform: () => true };
+
+		try {
+			const mod = await import("../web-chat-engine-choice");
+			setWebChatEngine("local-bridge");
+			localStorage.setItem(
+				"naia-local-bridge-config",
+				JSON.stringify({
+					transportMode: "relay",
+					baseUrl: "http://127.0.0.1:3940",
+					relayUrl: "wss://localhost.:3940",
+					bridgeId: "br_1",
+					persistToken: true,
+				}),
+			);
+			localStorage.setItem("naia-local-bridge-token", "tok-bad-fqdn-relay");
+			localStorage.setItem(
+				"naia-local-bridge-token-target",
+				"relay|wss://localhost.:3940|br_1",
+			);
+
+			const restoreLocalBridge = vi.fn(async () => true);
+			const status = await mod.syncWebChatEngineWithAuth({
+				install: vi.fn(async () => ({ dispose: vi.fn() })),
+				resolveEngine: () => "direct",
+				isMobile: () => true,
+				canAutoStartDesktopBridge: () => false,
+				restoreLocalBridge,
+			});
+
+			expect(status).toBe("direct");
+			expect(getWebChatEngine()).toBe("direct");
+			expect(restoreLocalBridge).not.toHaveBeenCalled();
+		} finally {
+			if (prevCapacitor === undefined) {
+				delete win.Capacitor;
+			} else {
+				win.Capacitor = prevCapacitor;
+			}
+			reset();
+		}
 	});
 });

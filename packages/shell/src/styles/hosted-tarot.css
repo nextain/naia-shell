@@ -1,0 +1,28 @@
+@import "./touch-targets.css";
+
+/* The web host supplies touch sizes only. Preserve the card table's art,
+   reading typography, layout of playable cards and app-specific palette. */
+:root .table-screen { grid-template-rows: var(--ui-tab-height) minmax(0, 1fr) 52px; }
+:root .table-screen:has(.summary) { grid-template-rows: var(--ui-tab-height) minmax(0, 1fr) 108px; }
+:root :is(.table-header,.story-buttons,.spotlight-nav,.book-toolbar,.library-reader-toolbar,
+	.library-reader-tools,.library-playback-controls,.library-playback-panel) :is(button,select),
+:root .library-reader-publisher-link {
+	min-width: var(--ui-hit);
+	min-height: var(--ui-hit);
+	font-size: var(--ui-body-type);
+}
+:root .table-header > div:first-child { min-width: 0; }
+:root .table-header-actions { flex: none; }
+:root :is(.library-font-size,.library-reader-tools,.library-playback-controls) {
+	min-height: var(--ui-hit);
+	max-width: 100%;
+}
+:root .library-reader-tools { overflow-x: auto; }
+:root .book-toolbar { overflow-x: auto; scrollbar-width: thin; }
+:root .book-toolbar button { flex: none; white-space: nowrap; }
+:root .book-layout .library-reader-spread { height: calc(100% - var(--ui-hit)); }
+:root .book-navigation { height: var(--ui-hit); }
+:root .book-navigation button {
+	min-width: var(--ui-hit);
+	min-height: var(--ui-hit);
+}

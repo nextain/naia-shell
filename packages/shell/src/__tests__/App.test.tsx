@@ -134,7 +134,15 @@ vi.mock("../lib/adk-store", async (importOriginal) => {
 			mockReadNaiaConfig.getMockImplementation()
 				? mockReadNaiaConfig()
 				: Promise.resolve({ onboardingComplete: true }),
+		readNaiaConfigUnlocked: () =>
+			mockReadNaiaConfig.getMockImplementation()
+				? mockReadNaiaConfig()
+				: Promise.resolve({ onboardingComplete: true }),
 		readNaiaUiConfig: () =>
+			mockReadNaiaUiConfig.getMockImplementation()
+				? mockReadNaiaUiConfig()
+				: Promise.resolve({}),
+		readNaiaUiConfigUnlocked: () =>
 			mockReadNaiaUiConfig.getMockImplementation()
 				? mockReadNaiaUiConfig()
 				: Promise.resolve({}),
@@ -143,10 +151,24 @@ vi.mock("../lib/adk-store", async (importOriginal) => {
 			mockToLocalBlobUrl.getMockImplementation()
 				? mockToLocalBlobUrl(p)
 				: actual.toLocalBlobUrl(p),
+		withWebConfigLock: <T,>(task: () => Promise<T>) => task(),
 		writeNaiaConfig: (...args: unknown[]) =>
 			mockWriteNaiaConfig.getMockImplementation()
 				? mockWriteNaiaConfig(...args)
 				: Promise.resolve(undefined),
+		writeNaiaConfigJsonOnlyUnlocked: (...args: unknown[]) =>
+			mockWriteNaiaConfig.getMockImplementation()
+				? mockWriteNaiaConfig(...args)
+				: Promise.resolve(null),
+		writeNaiaConfigPreservingUiPreferences: (
+			getConfig: () => Record<string, unknown> | null,
+		) => {
+			const cfg = getConfig();
+			if (!cfg) return Promise.resolve(undefined);
+			return mockWriteNaiaConfig.getMockImplementation()
+				? mockWriteNaiaConfig(cfg)
+				: Promise.resolve(undefined);
+		},
 		writeNaiaUiConfig: (...args: unknown[]) =>
 			mockWriteNaiaUiConfig.getMockImplementation()
 				? mockWriteNaiaUiConfig(...args)

@@ -85,3 +85,16 @@ describe("speech asset prewarm (kiosk entry screen)", () => {
 		expect(fetchSpy).not.toHaveBeenCalled();
 	});
 });
+
+it("selects the same stacked MP4 for a relative alias in preview and in prewarm", async () => {
+	const { resolveNvaClipCandidates } = await import("../../nva-stacked-alpha");
+	const src = JSON.parse(manifestText);
+	src.stacked_alpha = { ...src.stacked_alpha, clips: { "./clips/idle.webm": "./clips/idle.stacked.mp4" } };
+	const m = parseNvaManifest(JSON.stringify(src));
+	for (const rel of ["clips/idle.webm", "./clips/idle.webm"]) {
+		expect(resolveWebNvaAssetUrl("/nva/jina", m, rel, true, resolveNvaAssetPath))
+			.toBe("/nva/jina/clips/idle.stacked.mp4");
+		expect(resolveNvaClipCandidates(m, rel, { preferStackedAlpha: true })[0])
+			.toMatchObject({ path: "clips/idle.stacked.mp4", stackedAlpha: true });
+	}
+});

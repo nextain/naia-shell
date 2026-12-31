@@ -1,4 +1,4 @@
-import type { NvaManifest } from "../nva";
+import { type NvaManifest, resolveNvaStackedClip } from "../nva";
 
 export interface ShouldUseStackedAlphaInput {
 	search?: string;
@@ -162,9 +162,7 @@ export function resolveNvaClipCandidates(
 		candidates.push({ path: clean, stackedAlpha, inferredFallback });
 	};
 
-	const mappedStacked =
-		manifest.stacked_alpha?.clips?.[normalizedRel] ??
-		manifest.stacked_alpha?.clips?.[relativePath];
+	const mappedStacked = resolveNvaStackedClip(manifest, relativePath);
 
 	if (preferStacked && mappedStacked) {
 		push(mappedStacked, true, false);

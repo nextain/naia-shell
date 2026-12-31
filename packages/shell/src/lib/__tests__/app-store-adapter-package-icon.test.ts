@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { WebHttpAppStoreAdapter, readPackageIconSvg } from "../app-store-adapter";
+import {
+	WebHttpAppStoreAdapter,
+	readHostedPackageExtras,
+	readPackageIconSvg,
+} from "../app-store-adapter";
 import { setWebAssetsModeForTests } from "../web-runtime/web-assets";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => undefined) }));
@@ -93,5 +97,53 @@ describe("R6: web app icons use the package icon like desktop", () => {
 		expect(iconFetches()).toBe(1);
 		await adapter.listInstalledManifests();
 		expect(iconFetches()).toBe(1);
+	});
+
+	it("enforces 128 KB streaming cap on readHostedPackageExtras even when Content-Length is omitted or spoofed", async () => {
+		const chunk = new TextEncoder().encode("x".repeat(32 * 1024));
+		let chunksPulled = 0;
+		let cancelled = false;
+		const makeStreamingResponse = (spoofedContentLength?: string) => {
+			chunksPulled = 0;
+			cancelled = false;
+			const stream = new ReadableStream<Uint8Array>({
+				pull(controller) {
+					chunksPulled += 1;
+					if (chunksPulled > 100) {
+						controller.close();
+						return;
+					}
+					controller.enqueue(chunk);
+				},
+				cancel() {
+					cancelled = true;
+				},
+			});
+			const headers = new Headers();
+			if (spoofedContentLength) {
+				headers.set("content-length", spoofedContentLength);
+			}
+			return new Response(stream, { status: 200, headers });
+		};
+
+		// 1) Omitted Content-Length: cancels early once > 128 KB is read (well before 100 chunks)
+		const resOmitted = await readHostedPackageExtras(
+			vi.fn(async () => makeStreamingResponse()) as unknown as typeof fetch,
+			"https://dev.naia.land/hosted-apps/naia-word/index.html",
+			"land.naia.word",
+		);
+		expect(resOmitted).toEqual({});
+		expect(cancelled).toBe(true);
+		expect(chunksPulled).toBeLessThanOrEqual(6);
+
+		// 2) Spoofed small Content-Length: still stops via streaming chunk cap
+		const resSpoofed = await readHostedPackageExtras(
+			vi.fn(async () => makeStreamingResponse("64")) as unknown as typeof fetch,
+			"https://dev.naia.land/hosted-apps/naia-word/index.html",
+			"land.naia.word",
+		);
+		expect(resSpoofed).toEqual({});
+		expect(cancelled).toBe(true);
+		expect(chunksPulled).toBeLessThanOrEqual(6);
 	});
 });

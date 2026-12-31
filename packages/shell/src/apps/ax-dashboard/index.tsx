@@ -6,6 +6,7 @@ import {
 } from "../../lib/app-registry";
 import { isKioskDemo } from "../../lib/kiosk-demo/flag";
 import { AX_DASHBOARD_TOOLS } from "./ax-tool-specs";
+import { scaledFontSize } from "../../lib/ui-font-scale";
 
 const AxDashboardApp = lazy(() => import("./AxDashboardApp"));
 
@@ -17,7 +18,7 @@ export function DeferredAxDashboardCenterArea(props: AppCenterProps) {
 					style={{
 						padding: "16px",
 						color: "var(--text-secondary, #94a3b8)",
-						fontSize: "13px",
+						fontSize: scaledFontSize(13),
 					}}
 				>
 					AX 대시보드 불러오는 중...

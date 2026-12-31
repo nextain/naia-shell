@@ -14,6 +14,13 @@ export interface LocalBridgeWorkerConfig {
 	bridgeId?: string | null;
 }
 
+export interface StagedTurnAttachmentItem {
+	readonly localRef: string;
+	readonly mimeType: "image/png" | "image/jpeg" | "image/webp";
+	readonly dataBase64: string;
+	readonly name?: string;
+}
+
 export type AgentWorkerHandle = Worker & {
 	openAccountSession(
 		accountId: string,
@@ -22,6 +29,11 @@ export type AgentWorkerHandle = Worker & {
 	lockAccountSession(accountId?: string): Promise<AccountSessionReadyResponse>;
 	wipeAccountSession(accountId: string): Promise<AccountSessionReadyResponse>;
 	setLocalBridgeConfig(config: LocalBridgeWorkerConfig | null): void;
+	stageTurnAttachments(
+		requestId: string,
+		items: readonly StagedTurnAttachmentItem[],
+	): void;
+	clearTurnAttachments(requestId: string): void;
 };
 
 const ACCOUNT_SESSION_TIMEOUT_MS = 15_000;
@@ -128,6 +140,22 @@ export function attachAccountSessionControls(
 				transportMode: config?.transportMode ?? "http",
 				relayUrl: config?.relayUrl ?? null,
 				bridgeId: config?.bridgeId ?? null,
+			});
+		},
+		stageTurnAttachments(
+			requestId: string,
+			items: readonly StagedTurnAttachmentItem[],
+		) {
+			worker.postMessage({
+				kind: "stage_turn_attachments",
+				requestId,
+				items,
+			});
+		},
+		clearTurnAttachments(requestId: string) {
+			worker.postMessage({
+				kind: "clear_turn_attachments",
+				requestId,
 			});
 		},
 	});

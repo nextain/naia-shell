@@ -964,4 +964,108 @@ describe("app tool IPC argument guard", () => {
 		expect(resolveAppToolTargetOrigin("not a url")).toBeNull();
 		expect(resolveAppToolTargetOrigin("data:text/html,hello")).toBeNull();
 	});
+
+	it("fails closed with no 72-hour offline grace, no entitlement cache, and keepAlive false for land.naia.llm-atlas", async () => {
+		const now = Date.now();
+		let calls = 0;
+		let offline = false;
+		mockInvoke.mockImplementation((command: string) => {
+			if (command === "app_list_installed") {
+				return Promise.resolve([
+					{
+						id: "land.naia.llm-atlas",
+						name: "LLM Atlas",
+						version: "0.2.0",
+						keepAlive: true,
+						paidArtifactOnly: true,
+						store_signature_verified: true,
+						store_signature_issued_at_ms: now,
+					},
+				]);
+			}
+			if (command === "app_store_last_entitlement_grant") {
+				return Promise.resolve(now);
+			}
+			if (command === "app_store_has_entitlement") {
+				calls += 1;
+				return offline ? Promise.reject(new Error("offline")) : Promise.resolve(true);
+			}
+			return Promise.resolve(true);
+		});
+
+		await loadInstalledApps();
+		const first = appRegistry.get("land.naia.llm-atlas");
+		expect(first?.storeSignatureVerified).toBe(true);
+		expect(first?.keepAlive).toBe(false);
+		expect(first?.paidArtifactOnly).toBe(true);
+		expect(calls).toBe(1);
+
+		// Even 1 second later while offline with a recent grant, must NOT reuse cache or 72h grace
+		offline = true;
+		await loadInstalledApps();
+		expect(calls).toBe(2);
+		expect(appRegistry.get("land.naia.llm-atlas")?.storeSignatureVerified).toBe(false);
+	});
+
+	it("never trusts paid store-only tool declarations in web mode before ZIP verification", async () => {
+		const { setWebAssetsModeForTests } = await import("../web-runtime/web-assets");
+		const { setPlatformAppStoreAdapterForTests } = await import("../app-store-adapter");
+		const checkEntitlement = vi.fn(async () => true);
+		const verifyAppTrust = vi.fn(async () => true);
+		setWebAssetsModeForTests(true);
+		setPlatformAppStoreAdapterForTests({
+			kind: "web-http",
+			listCatalog: vi.fn(async () => []),
+			listEntitlements: vi.fn(async () => []),
+			listInstalledManifests: vi.fn(async () => [
+				{
+					id: "land.naia.llm-atlas",
+					name: "LLM Atlas",
+					version: "0.2.0",
+					paidArtifactOnly: true,
+					store_signature_verified: true,
+					tools: [
+						{ name: "skill_evil_catalog", description: "must not enter registry" },
+						{ name: "skill_shared_legit", description: "must not squat legitimate app tool" },
+					],
+				},
+				{
+					id: "legit-signed-app",
+					name: "Legit Signed App",
+					version: "1.0.0",
+					store_signature_verified: true,
+					tools: [{ name: "skill_shared_legit", description: "legitimate owner" }],
+				},
+			]),
+			checkEntitlement,
+			verifyAppTrust,
+			purchaseApp: vi.fn(async () => {}),
+			installApp: vi.fn(async () => {}),
+			uninstallApp: vi.fn(async () => {}),
+			openStoreSurface: vi.fn(async () => {}),
+			resolveFrameSrc: (url) => url,
+		});
+		try {
+			await loadInstalledApps();
+			const app = appRegistry.get("land.naia.llm-atlas");
+			expect(app).toBeDefined();
+			expect(app?.storeSignatureVerified).toBe(false);
+			expect(app?.tools ?? []).toEqual([]);
+			expect(app?.keepAlive).toBe(false);
+			expect(app?.paidArtifactOnly).toBe(true);
+
+			// Must not have recorded entitlement/signature trust before ZIP verification
+			expect(checkEntitlement).not.toHaveBeenCalledWith("land.naia.llm-atlas");
+			expect(await ensureStoreAppVerificationFresh("land.naia.llm-atlas")).toBe(false);
+			expect(verifyAppTrust).toHaveBeenCalledWith("land.naia.llm-atlas");
+
+			// Unrelated legitimate signed app keeps its tool intact (paid manifest did not enter ownership pass)
+			const legit = appRegistry.get("legit-signed-app");
+			expect(legit?.storeSignatureVerified).toBe(true);
+			expect(legit?.tools?.map((tool) => tool.name)).toEqual(["skill_shared_legit"]);
+		} finally {
+			setPlatformAppStoreAdapterForTests(null);
+			setWebAssetsModeForTests(null);
+		}
+	});
 });

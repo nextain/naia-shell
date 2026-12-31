@@ -7,6 +7,28 @@
 
 export const MAX_WSS_RPC_CHUNK_BYTES = 64 * 1024;
 export const MAX_WSS_RPC_PAYLOAD_BYTES = 16 * 1024 * 1024;
+export const MAX_WSS_P2P_SIGNALING_BYTES = 32 * 1024;
+
+export type WssP2pSignalingType =
+	| "p2p_candidates"
+	| "p2p_offer"
+	| "p2p_answer"
+	| "p2p_ice_candidate"
+	| "p2p_close";
+
+const WSS_P2P_SIGNALING_TYPES = new Set<string>([
+	"p2p_candidates",
+	"p2p_offer",
+	"p2p_answer",
+	"p2p_ice_candidate",
+	"p2p_close",
+]);
+
+export function isWssP2pSignalingType(
+	value: unknown,
+): value is WssP2pSignalingType {
+	return typeof value === "string" && WSS_P2P_SIGNALING_TYPES.has(value);
+}
 
 const BRIDGE_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
 const BASE64_STRICT_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
@@ -87,6 +109,9 @@ export type WssRpcStreamEventType =
 	| "stderr"
 	| "delta"
 	| "tool"
+	| "tool_call"
+	| "tool_cancel"
+	| "approval_request"
 	| "done"
 	| "error";
 
@@ -212,6 +237,7 @@ interface PendingPairWaiter {
 	reject: (err: Error) => void;
 	timer: ReturnType<typeof setTimeout>;
 	cleanupAbort?: () => void;
+	settled?: boolean;
 }
 
 interface PendingRpcResponse {
@@ -257,6 +283,9 @@ export class WssRelayTransport {
 	private connectPromise: Promise<void> | null = null;
 	private readonly pairWaiters: PendingPairWaiter[] = [];
 	private readonly pendingRpcs = new Map<string, PendingRpcResponse>();
+	private readonly p2pSignalListeners = new Set<
+		(frame: Record<string, unknown>) => void
+	>();
 
 	constructor(options: WssRelayTransportOptions) {
 		const urlCheck = validateWssRelayUrl(options.relayUrl);
@@ -334,21 +363,42 @@ export class WssRelayTransport {
 			const openTimer = setTimeout(() => {
 				if (settled) return;
 				settled = true;
+				const isCurrent = this.ws === socket;
+				if (isCurrent) {
+					this.ws = null;
+					this.stopHeartbeat();
+				}
 				try {
 					socket.close(4000, "connect_timeout");
 				} catch {
 					// ignore
+				}
+				if (isCurrent && !this.closed) {
+					if (this.autoReconnect) {
+						this.scheduleReconnect();
+					} else {
+						this.setState("disconnected");
+					}
 				}
 				reject(new WssRelayTransportError("timeout", "WebSocket connect timed out"));
 			}, timeoutMs);
 
 			socket.addEventListener("open", () => {
 				clearTimeout(openTimer);
-				if (this.closed) {
-					socket.close(1000, "Transport closed");
+				if (this.closed || this.ws !== socket) {
+					try {
+						socket.close(1000, this.closed ? "Transport closed" : "Stale socket");
+					} catch {
+						// ignore
+					}
 					if (!settled) {
 						settled = true;
-						reject(new WssRelayTransportError("connection_closed", "Transport is closed"));
+						reject(
+							new WssRelayTransportError(
+								"connection_closed",
+								this.closed ? "Transport is closed" : "WebSocket superseded",
+							),
+						);
 					}
 					return;
 				}
@@ -362,11 +412,25 @@ export class WssRelayTransport {
 			});
 
 			socket.addEventListener("message", (event) => {
+				if (this.ws !== socket) return;
 				const raw = typeof event.data === "string" ? event.data : String(event.data);
 				this.handleIncomingMessage(raw);
 			});
 
 			socket.addEventListener("error", () => {
+				if (this.ws !== socket) {
+					if (!settled) {
+						clearTimeout(openTimer);
+						settled = true;
+						reject(
+							new WssRelayTransportError(
+								"connection_closed",
+								"WebSocket connection error",
+							),
+						);
+					}
+					return;
+				}
 				if (!settled) {
 					clearTimeout(openTimer);
 					settled = true;
@@ -381,14 +445,19 @@ export class WssRelayTransport {
 
 			socket.addEventListener("close", (ev) => {
 				clearTimeout(openTimer);
-				this.stopHeartbeat();
-				if (this.ws === socket) {
-					this.ws = null;
-				}
 				const closeErr = new WssRelayTransportError(
 					ev.reason === "bridge_offline" ? "bridge_offline" : "connection_closed",
 					`WebSocket closed (code=${ev.code}${ev.reason ? `, reason=${ev.reason}` : ""})`,
 				);
+				if (this.ws !== socket) {
+					if (!settled) {
+						settled = true;
+						reject(closeErr);
+					}
+					return;
+				}
+				this.stopHeartbeat();
+				this.ws = null;
 				this.rejectAllPending(closeErr);
 
 				if (!settled) {
@@ -476,13 +545,35 @@ export class WssRelayTransport {
 		this.ws.send(JSON.stringify(payload));
 	}
 
+	private retireSocket(
+		socket: WebSocket | null,
+		err: Error,
+		closeReason: string,
+	): void {
+		if (!socket || this.ws !== socket) return;
+		this.ws = null;
+		this.stopHeartbeat();
+		this.clearReconnectTimer();
+		this.rejectAllPending(err);
+		if (!this.closed) {
+			this.setState("disconnected");
+		}
+		try {
+			socket.close(4002, closeReason);
+		} catch {
+			// ignore
+		}
+	}
+
 	private rejectAllPending(err: Error): void {
 		while (this.pairWaiters.length > 0) {
 			const waiter = this.pairWaiters.shift();
 			if (waiter) {
 				clearTimeout(waiter.timer);
 				waiter.cleanupAbort?.();
-				waiter.reject(err);
+				if (!waiter.settled) {
+					waiter.reject(err);
+				}
 			}
 		}
 		for (const [reqId, pending] of this.pendingRpcs.entries()) {
@@ -494,11 +585,12 @@ export class WssRelayTransport {
 	}
 
 	/**
-	 * Performs 6-digit pairing handshake over WSS relay and stores the issued bearer token.
+	 * Performs 6-digit pairing handshake over WSS relay and stores the issued bearer token
+	 * unless `options.autoSetBearerToken === false`.
 	 */
 	async pair(
 		code: string,
-		options?: WssRpcRequestOptions,
+		options?: WssRpcRequestOptions & { autoSetBearerToken?: boolean },
 	): Promise<WssRelayPairResult> {
 		if (options?.signal?.aborted) {
 			throw new WssRelayTransportError("aborted", "Pairing aborted");
@@ -506,37 +598,66 @@ export class WssRelayTransport {
 		if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
 			await this.connect();
 		}
+		if (options?.signal?.aborted) {
+			throw new WssRelayTransportError("aborted", "Pairing aborted");
+		}
 
 		const timeoutMs = options?.timeoutMs ?? 15_000;
 		return new Promise<WssRelayPairResult>((resolve, reject) => {
+			const activeSocket = this.ws;
 			const waiter: PendingPairWaiter = {
 				resolve: (res) => {
+					if (waiter.settled) return;
+					waiter.settled = true;
 					clearTimeout(waiter.timer);
 					waiter.cleanupAbort?.();
-					if (res.ok) {
+					if (
+						res.ok &&
+						!options?.signal?.aborted &&
+						options?.autoSetBearerToken !== false
+					) {
 						this.bearerToken = res.token;
 					}
 					resolve(res);
 				},
 				reject: (err) => {
+					if (waiter.settled) return;
+					waiter.settled = true;
 					clearTimeout(waiter.timer);
 					waiter.cleanupAbort?.();
 					reject(err);
 				},
 				timer: setTimeout(() => {
-					const idx = this.pairWaiters.indexOf(waiter);
-					if (idx !== -1) this.pairWaiters.splice(idx, 1);
+					if (waiter.settled) return;
+					waiter.settled = true;
 					waiter.cleanupAbort?.();
 					reject(new WssRelayTransportError("timeout", "Pairing timed out"));
+					this.retireSocket(
+						activeSocket,
+						new WssRelayTransportError(
+							"connection_closed",
+							"WebSocket reset after canceled pairing",
+						),
+						"pairing_timeout",
+					);
 				}, timeoutMs),
 			};
 
 			if (options?.signal) {
 				const onAbort = () => {
-					const idx = this.pairWaiters.indexOf(waiter);
-					if (idx !== -1) this.pairWaiters.splice(idx, 1);
+					if (waiter.settled) return;
+					waiter.settled = true;
 					clearTimeout(waiter.timer);
+					waiter.cleanupAbort?.();
 					reject(new WssRelayTransportError("aborted", "Pairing aborted"));
+					this.retireSocket(
+						activeSocket,
+						new WssRelayTransportError(
+							"connection_closed",
+							"WebSocket reset after canceled pairing",
+						),
+						"pairing_aborted",
+					);
 				};
 				options.signal.addEventListener("abort", onAbort, { once: true });
 				waiter.cleanupAbort = () =>
@@ -558,6 +679,167 @@ export class WssRelayTransport {
 				);
 			}
 		});
+	}
+
+	/**
+	 * Performs zero-code same-account pairing handshake over WSS relay using a verified
+	 * Naia account token, and stores the issued revocable bridge bearer token.
+	 */
+	async pairWithAccountToken(params: {
+		accountToken: string;
+		deviceName?: string;
+		platform?: "pc" | "mobile" | "web";
+		signal?: AbortSignal;
+		timeoutMs?: number;
+		autoSetBearerToken?: boolean;
+	}): Promise<WssRelayPairResult> {
+		if (params.signal?.aborted) {
+			throw new WssRelayTransportError("aborted", "Account pairing aborted");
+		}
+		if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+			await this.connect();
+		}
+		if (params.signal?.aborted) {
+			throw new WssRelayTransportError("aborted", "Account pairing aborted");
+		}
+
+		const timeoutMs = params.timeoutMs ?? 15_000;
+		return new Promise<WssRelayPairResult>((resolve, reject) => {
+			const activeSocket = this.ws;
+			const waiter: PendingPairWaiter = {
+				resolve: (res) => {
+					if (waiter.settled) return;
+					waiter.settled = true;
+					clearTimeout(waiter.timer);
+					waiter.cleanupAbort?.();
+					if (
+						res.ok &&
+						params.autoSetBearerToken !== false &&
+						!params.signal?.aborted
+					) {
+						this.bearerToken = res.token;
+					}
+					resolve(res);
+				},
+				reject: (err) => {
+					if (waiter.settled) return;
+					waiter.settled = true;
+					clearTimeout(waiter.timer);
+					waiter.cleanupAbort?.();
+					reject(err);
+				},
+				timer: setTimeout(() => {
+					if (waiter.settled) return;
+					waiter.settled = true;
+					waiter.cleanupAbort?.();
+					reject(new WssRelayTransportError("timeout", "Account pairing timed out"));
+					this.retireSocket(
+						activeSocket,
+						new WssRelayTransportError(
+							"connection_closed",
+							"WebSocket reset after canceled pairing",
+						),
+						"pairing_timeout",
+					);
+				}, timeoutMs),
+			};
+
+			if (params.signal) {
+				const onAbort = () => {
+					if (waiter.settled) return;
+					waiter.settled = true;
+					clearTimeout(waiter.timer);
+					waiter.cleanupAbort?.();
+					reject(new WssRelayTransportError("aborted", "Account pairing aborted"));
+					this.retireSocket(
+						activeSocket,
+						new WssRelayTransportError(
+							"connection_closed",
+							"WebSocket reset after canceled pairing",
+						),
+						"pairing_aborted",
+					);
+				};
+				params.signal.addEventListener("abort", onAbort, { once: true });
+				waiter.cleanupAbort = () =>
+					params.signal?.removeEventListener("abort", onAbort);
+			}
+
+			this.pairWaiters.push(waiter);
+			try {
+				this.sendRawJson({
+					type: "client_pair",
+					bridgeId: this.bridgeId,
+					code: "",
+					accountToken: params.accountToken.trim(),
+					...(params.deviceName ? { deviceName: params.deviceName } : {}),
+					...(params.platform ? { platform: params.platform } : {}),
+				});
+			} catch (err) {
+				const idx = this.pairWaiters.indexOf(waiter);
+				if (idx !== -1) this.pairWaiters.splice(idx, 1);
+				waiter.reject(
+					err instanceof Error ? err : new WssRelayTransportError("not_connected", String(err)),
+				);
+			}
+		});
+	}
+
+	/**
+	 * Sends a validated P2P signaling frame (`p2p_candidates | p2p_offer | p2p_answer |
+	 * p2p_ice_candidate | p2p_close`) bounded by `MAX_WSS_P2P_SIGNALING_BYTES` (32 KiB)
+	 * over the active WSS relay connection.
+	 */
+	sendP2pSignal(frame: Record<string, unknown>): void {
+		if (!frame || typeof frame !== "object" || Array.isArray(frame)) {
+			throw new WssRelayTransportError(
+				"protocol_error",
+				"P2P signaling frame must be a JSON object",
+			);
+		}
+		if (!isWssP2pSignalingType(frame.type)) {
+			throw new WssRelayTransportError(
+				"protocol_error",
+				`Unsupported P2P signaling frame type: ${String(frame.type)}`,
+			);
+		}
+		let serialized: string;
+		try {
+			serialized = JSON.stringify(frame);
+		} catch {
+			throw new WssRelayTransportError(
+				"protocol_error",
+				"P2P signaling frame is not JSON-serializable",
+			);
+		}
+		const byteLength = new TextEncoder().encode(serialized).byteLength;
+		if (byteLength > MAX_WSS_P2P_SIGNALING_BYTES) {
+			throw new WssRelayTransportError(
+				"payload_too_large",
+				`P2P signaling frame exceeds maximum size of ${MAX_WSS_P2P_SIGNALING_BYTES} bytes`,
+				413,
+			);
+		}
+		if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+			throw new WssRelayTransportError(
+				"not_connected",
+				"WebSocket is not connected",
+			);
+		}
+		this.ws.send(serialized);
+	}
+
+	/**
+	 * Subscribes to inbound `p2p_*` signaling frames arriving on the WSS relay socket
+	 * without interfering with RPC response parsing. Returns an unsubscribe cleanup fn.
+	 */
+	onP2pSignal(
+		listener: (frame: Record<string, unknown>) => void,
+	): () => void {
+		this.p2pSignalListeners.add(listener);
+		return () => {
+			this.p2pSignalListeners.delete(listener);
+		};
 	}
 
 	/**
@@ -777,7 +1059,7 @@ export class WssRelayTransport {
 
 			case "client_pair_result": {
 				const waiter = this.pairWaiters.shift();
-				if (!waiter) return;
+				if (!waiter || waiter.settled) return;
 				if (parsed.ok === true && typeof parsed.token === "string") {
 					waiter.resolve({
 						ok: true,
@@ -817,6 +1099,7 @@ export class WssRelayTransport {
 				if (bodyEncoding === "chunked") {
 					pending.chunkedStatus = status;
 					pending.chunkedHeaders = headers;
+					pending.resetTimer?.();
 					return;
 				}
 
@@ -953,6 +1236,11 @@ export class WssRelayTransport {
 					return;
 				}
 
+				if (pending.receivedCount < pending.chunkTotal) {
+					pending.resetTimer?.();
+					return;
+				}
+
 				if (pending.receivedCount === pending.chunkTotal) {
 					const ordered: Uint8Array[] = [];
 					for (let i = 0; i < pending.chunkTotal; i++) {
@@ -1001,6 +1289,21 @@ export class WssRelayTransport {
 				return;
 			}
 
+			case "p2p_candidates":
+			case "p2p_offer":
+			case "p2p_answer":
+			case "p2p_ice_candidate":
+			case "p2p_close": {
+				for (const listener of [...this.p2pSignalListeners]) {
+					try {
+						listener(parsed);
+					} catch {
+						// Isolate listener errors so WS loop and sibling listeners continue cleanly
+					}
+				}
+				return;
+			}
+
 			case "chat_error": {
 				if (parsed.requestId === "connection" && parsed.code === "bridge_offline") {
 					this.rejectAllPending(
@@ -1031,6 +1334,7 @@ export class WssRelayTransport {
 		this.rejectAllPending(
 			new WssRelayTransportError("connection_closed", "Transport closed"),
 		);
+		this.p2pSignalListeners.clear();
 
 		const socket = this.ws;
 		this.ws = null;

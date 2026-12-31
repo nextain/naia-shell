@@ -284,7 +284,7 @@ describe("NVA manifest contract (v0.2)", () => {
 		]);
 	});
 
-	it("validates public/nva/{naia,jina,jina-anime} canonical studio bundles, multi-motion clips, and speech atlas assets", () => {
+	it("validates public/nva/{naia,jina,jina-anime,minho} canonical studio bundles, multi-motion clips, and speech atlas assets", () => {
 		const publicNvaRoot = path.resolve(__dirname, "../../../public/nva");
 		expect(existsSync(path.join(publicNvaRoot, "naia-anime"))).toBe(false);
 
@@ -298,15 +298,23 @@ describe("NVA manifest contract (v0.2)", () => {
 		}> = [
 			{
 				dirName: "naia",
-				metaName: "Naia (기본 캐릭터)",
-				styleLabel: "2D 셀 애니",
-				animations: ["greeting", "happy"],
-				clips: ["idle", "talking-ko", "greeting", "happy"],
-				removedFiles: [
-					"idle.stacked.mp4",
-					"keyboard-idle.webm",
-					"singing-keyboard.webm",
+				metaName: "나이아",
+				styleLabel: "chibi",
+				animations: [
+					"greeting",
+					"custom-10a3fd71",
+					"custom-400d7a9d",
+					"custom-49c3865b",
 				],
+				clips: [
+					"idle",
+					"talking",
+					"greeting",
+					"custom-10a3fd71",
+					"custom-400d7a9d",
+					"custom-49c3865b",
+				],
+				removedFiles: ["keyboard-idle.webm", "singing-keyboard.webm"],
 			},
 			{
 				dirName: "jina",
@@ -323,6 +331,20 @@ describe("NVA manifest contract (v0.2)", () => {
 				animations: ["guidance", "idea"],
 				clips: ["idle", "talking-ko", "guidance", "idea"],
 				removedFiles: ["idle.stacked.mp4", "motion.webm"],
+			},
+			{
+				dirName: "minho",
+				metaName: "민호",
+				styleLabel: "실사",
+				animations: ["greeting", "custom-c6d1e4cd", "custom-3fdc03a6"],
+				clips: [
+					"idle",
+					"talking",
+					"greeting",
+					"custom-c6d1e4cd",
+					"custom-3fdc03a6",
+				],
+				removedFiles: [],
 			},
 		];
 
@@ -375,5 +397,98 @@ describe("NVA manifest contract (v0.2)", () => {
 				existsSync(path.join(bundleDir, "speech", "neutral-head.png")),
 			).toBe(true);
 		}
+	});
+
+	it("rejects missing, non-numeric, non-integer, non-positive, and overflowing canvas dimensions", () => {
+		const base = {
+			nva_version: "0.2",
+			animations: {
+				idle: { clip: "clips/idle.webm", loop: true, can_talk: false },
+			},
+		};
+		const invalidCanvases: unknown[] = [
+			undefined,
+			null,
+			{},
+			{ height: 192, fps: 24 },
+			{ width: "144", height: 192, fps: 24 },
+			{ width: 144, fps: 24 },
+			{ width: 144, height: "192", fps: 24 },
+			{ width: 0, height: 192 },
+			{ width: 144, height: 0 },
+			{ width: -144, height: 192 },
+			{ width: 144.5, height: 192 },
+			{ width: 144, height: 192.5 },
+			{ width: 144, height: Number.MAX_SAFE_INTEGER },
+		];
+		for (const canvas of invalidCanvases) {
+			expect(() =>
+				parseNvaManifest(JSON.stringify({ ...base, canvas })),
+			).toThrow(/Invalid NVA manifest/);
+		}
+	});
+
+	it("normalizes stacked_alpha keys once and rejects conflicting normalized aliases", () => {
+		const base = {
+			nva_version: "0.2",
+			canvas: { width: 144, height: 192, fps: 24 },
+			animations: {
+				idle: { clip: "./clips/idle.mp4", loop: true, can_talk: false },
+			},
+		};
+		const normalized = parseNvaManifest(
+			JSON.stringify({
+				...base,
+				stacked_alpha: {
+					layout: "color-top-alpha-bottom",
+					clips: {
+						"/clips/idle.mp4": "./clips/idle.stacked.mp4",
+						"clips\\idle.mp4": "clips/idle.stacked.mp4",
+					},
+				},
+			}),
+		);
+		expect(normalized.stacked_alpha?.clips).toEqual({
+			"clips/idle.mp4": "clips/idle.stacked.mp4",
+		});
+
+		expect(() =>
+			parseNvaManifest(
+				JSON.stringify({
+					...base,
+					stacked_alpha: {
+						layout: "color-top-alpha-bottom",
+						clips: {
+							"/clips/idle.mp4": "clips/missing.stacked.mp4",
+							"./clips/idle.mp4": "clips/idle.stacked.mp4",
+						},
+					},
+				}),
+			),
+		).toThrow("Invalid NVA manifest: conflicting stacked_alpha key clips/idle.mp4");
+
+		expect(() =>
+			parseNvaManifest(
+				JSON.stringify({
+					...base,
+					stacked_alpha: {
+						layout: "color-top-alpha-bottom",
+						clips: { "../escape.mp4": "clips/idle.stacked.mp4" },
+					},
+				}),
+			),
+		).toThrow("Invalid NVA asset path");
+
+		expect(() =>
+			parseNvaManifest(
+				JSON.stringify({
+					...base,
+					stacked_alpha: {
+						layout: "color-top-alpha-bottom",
+						clips: { "clips/idle.mp4": 123 },
+					},
+				}),
+			),
+		).toThrow(/must be a string/);
 	});
 });

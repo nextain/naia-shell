@@ -4,7 +4,10 @@ import { appRegistry } from "../../lib/app-registry";
 import { getAdkPath } from "../../lib/adk-store";
 import { t } from "../../lib/i18n";
 import { WEB_ADK_PATH } from "../../lib/web-runtime/web-adk-path";
-import { isWebMode } from "../../lib/web-runtime/web-assets";
+import {
+	isWebMode,
+	usesWebAgentCore,
+} from "../../lib/web-runtime/web-assets";
 import type { AppCenterProps, NaiaTool } from "../../lib/app-registry";
 
 const HerdrWorkspaceCenterArea = lazy(() =>
@@ -13,19 +16,23 @@ const HerdrWorkspaceCenterArea = lazy(() =>
 const WebWorkspace = lazy(() => import("./WebWorkspace"));
 
 export function DeferredHerdrWorkspaceCenterArea(props: AppCenterProps) {
-	if (isWebMode()) {
+	if (usesWebAgentCore()) {
 		const path = getAdkPath();
-		if (path === WEB_ADK_PATH) return <Suspense fallback={<code data-testid="web-workspace-path">{path}</code>}><WebWorkspace /></Suspense>;
-		return (
-			<section className="herdr-workspace__files" aria-label={t("workspace.herdrFileTree")}>
-				<header className="herdr-workspace__section-title">{t("workspace.herdrFileTree")}</header>
-				{path === WEB_ADK_PATH ? (
-					<code data-testid="web-workspace-path" style={{ display: "block", padding: "10px", overflowWrap: "anywhere" }}>{path}</code>
-				) : (
+		if (path === WEB_ADK_PATH || isWebMode()) {
+			return (
+				<Suspense fallback={<code data-testid="web-workspace-path">{path}</code>}>
+					<WebWorkspace />
+				</Suspense>
+			);
+		}
+		if (isWebMode()) {
+			return (
+				<section className="herdr-workspace__files" aria-label={t("workspace.herdrFileTree")}>
+					<header className="herdr-workspace__section-title">{t("workspace.herdrFileTree")}</header>
 					<div className="herdr-workspace__empty">{t("workspace.herdrWaiting")}</div>
-				)}
-			</section>
-		);
+				</section>
+			);
+		}
 	}
 	return (
 		<Suspense fallback={null}>
@@ -206,7 +213,7 @@ function stopWorkspaceWatcher() {
 appRegistry.register({
 	id: "workspace",
 	get name() {
-		return t("appbar.workspace");
+		return t(usesWebAgentCore() ? "webExplorer.title" : "appbar.workspace");
 	},
 	icon: "💻",
 	builtIn: true,

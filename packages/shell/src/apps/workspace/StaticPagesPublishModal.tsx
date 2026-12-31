@@ -1,7 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { t as trUi } from "../../lib/i18n";
+import { createPortal } from "react-dom";
+import { ShellIcon } from "../../components/ShellIcon";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { isKioskDemo } from "../../lib/kiosk-demo/flag";
 import { isWebMode } from "../../lib/web-runtime/web-assets";
 import {
+	StaticPagesApiError,
 	type StaticPageItem,
 	type StaticPagesApiOptions,
 	type StaticPagesListResponse,
@@ -9,10 +13,14 @@ import {
 	deleteStaticPage,
 	deployStaticPage,
 	encodeBytesToBase64,
+	formatStaticPageBytes,
+	formatStaticPageLimit,
 	listStaticPages,
+	resolveStaticPageQuotaBytes,
 	suggestPageSlug,
 	updateStaticPage,
 } from "./staticPagesApi";
+import { scaledFontSize } from "../../lib/ui-font-scale";
 
 export interface StaticPagesDeploySourceFile {
 	path: string;
@@ -23,6 +31,7 @@ export interface StaticPagesPublishModalProps {
 	open: boolean;
 	onClose: () => void;
 	initialSourcePath?: string;
+	manageOnly?: boolean;
 	/** When true, `initialSourcePath` names a folder to deploy (not a file). */
 	initialSourceIsDir?: boolean;
 	readDeployFiles: (
@@ -33,14 +42,18 @@ export interface StaticPagesPublishModalProps {
 	fetchImpl?: typeof fetch;
 }
 
-function formatBytes(bytes: number): string {
-	if (bytes < 1024) return `${bytes} B`;
-	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-	return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
-
 function getShareUrl(item: StaticPageItem): string {
 	return item.visibility === "public" ? item.public_url : item.private_url;
+}
+
+function parsePositiveQuotaBytes(value: unknown): number | null {
+	return typeof value === "number" && Number.isFinite(value) && value > 0
+		? value
+		: null;
+}
+
+function isAuthoritativeQuotaBytes(value: unknown): value is number {
+	return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
@@ -64,33 +77,53 @@ export function StaticPagesPublishModal({
 	onClose,
 	initialSourcePath,
 	initialSourceIsDir = false,
+	manageOnly = false,
 	readDeployFiles,
 	gatewayUrl,
 	apiKey,
 	fetchImpl,
 }: StaticPagesPublishModalProps) {
-	const rawInitialSource = (initialSourcePath ?? "").trim();
-	const normalizedInitialSource = rawInitialSource.replace(/\/+$/, "");
-	const hasParentFolder = normalizedInitialSource.includes("/");
-	const parentFolderPath = hasParentFolder
-		? normalizedInitialSource.slice(0, normalizedInitialSource.lastIndexOf("/"))
-		: normalizedInitialSource;
-	// A folder source deploys the folder itself, not its parent folder.
-	const folderTargetPath = initialSourceIsDir
-		? normalizedInitialSource
-		: parentFolderPath;
+	const card = useRef<HTMLElement>(null);
+	const sessionVersionRef = useRef(0);
+	const listRequestSeqRef = useRef(0);
+	const fetchIdMapRef = useRef(new WeakMap<object, number>());
+	const nextFetchIdRef = useRef(1);
+	let fetchId = 0;
+	if (fetchImpl) {
+		const existing = fetchIdMapRef.current.get(fetchImpl);
+		if (existing !== undefined) {
+			fetchId = existing;
+		} else {
+			fetchId = nextFetchIdRef.current++;
+			fetchIdMapRef.current.set(fetchImpl, fetchId);
+		}
+	}
+	const sessionKey = open
+		? JSON.stringify([
+				gatewayUrl ?? "",
+				apiKey ?? "",
+				fetchId,
+				initialSourcePath ?? "",
+				initialSourceIsDir,
+				manageOnly,
+			])
+		: null;
+
 	const [pageSlug, setPageSlug] = useState(() =>
 		suggestPageSlug(initialSourcePath ?? ""),
 	);
 	const [title, setTitle] = useState("");
-	const [deployScope, setDeployScope] = useState<"file" | "folder">(
-		initialSourceIsDir ? "folder" : "file",
-	);
 	const [visibility, setVisibility] =
 		useState<StaticPageVisibility>("private");
-	const [listData, setListData] = useState<StaticPagesListResponse | null>(
-		null,
-	);
+	const [listState, setListState] = useState<{
+		status: "idle" | "loading" | "ready" | "error";
+		data: StaticPagesListResponse | null;
+		sessionKey: string | null;
+	}>({ status: "idle", data: null, sessionKey: null });
+	const [serverQuotaState, setServerQuotaState] = useState<{
+		sessionKey: string | null;
+		quotaBytes: number | null;
+	}>({ sessionKey: null, quotaBytes: null });
 	const [loadingList, setLoadingList] = useState(false);
 	const [deploying, setDeploying] = useState(false);
 	const [busySlug, setBusySlug] = useState<string | null>(null);
@@ -98,59 +131,151 @@ export function StaticPagesPublishModal({
 	const [deployedPage, setDeployedPage] = useState<StaticPageItem | null>(null);
 	const [copiedTarget, setCopiedTarget] = useState<string | null>(null);
 
-	const apiOptions = useCallback((): StaticPagesApiOptions => {
-		return { gatewayUrl, apiKey, fetchImpl };
-	}, [gatewayUrl, apiKey, fetchImpl]);
+	const apiOptions = useCallback(
+		(explicitQuotaBytes?: number): StaticPagesApiOptions => {
+			return {
+				gatewayUrl,
+				apiKey,
+				fetchImpl,
+				...(explicitQuotaBytes !== undefined
+					? { quotaBytes: explicitQuotaBytes }
+					: {}),
+			};
+		},
+		[gatewayUrl, apiKey, fetchImpl],
+	);
 
-	const refreshList = useCallback(async () => {
-		setLoadingList(true);
-		try {
-			const data = await listStaticPages(apiOptions());
-			setListData(data);
-		} catch (err) {
-			setErrorMessage(
-				err instanceof Error
-					? err.message
-					: "배포된 페이지 목록을 불러오지 못했습니다.",
-			);
-		} finally {
-			setLoadingList(false);
-		}
-	}, [apiOptions]);
+	const refreshList = useCallback(
+		async (targetSessionKey: string, targetSessionVersion: number) => {
+			const reqSeq = ++listRequestSeqRef.current;
+			setLoadingList(true);
+			setListState((prev) => ({
+				status: "loading",
+				data: prev.sessionKey === targetSessionKey ? prev.data : null,
+				sessionKey: targetSessionKey,
+			}));
+			try {
+				const data = await listStaticPages(apiOptions());
+				if (
+					sessionVersionRef.current !== targetSessionVersion ||
+					listRequestSeqRef.current !== reqSeq
+				) {
+					return;
+				}
+				if (isAuthoritativeQuotaBytes(data.quota_bytes)) {
+					setServerQuotaState({
+						sessionKey: targetSessionKey,
+						quotaBytes: null,
+					});
+				}
+				setListState({
+					status: "ready",
+					data,
+					sessionKey: targetSessionKey,
+				});
+			} catch (err) {
+				if (
+					sessionVersionRef.current !== targetSessionVersion ||
+					listRequestSeqRef.current !== reqSeq
+				) {
+					return;
+				}
+				setListState((prev) => ({
+					status: "error",
+					data: prev.sessionKey === targetSessionKey ? prev.data : null,
+					sessionKey: targetSessionKey,
+				}));
+				setErrorMessage(
+					err instanceof Error
+						? err.message
+						: trUi("shellUi.pagesError"),
+				);
+			} finally {
+				if (
+					sessionVersionRef.current === targetSessionVersion &&
+					listRequestSeqRef.current === reqSeq
+				) {
+					setLoadingList(false);
+				}
+			}
+		},
+		[apiOptions],
+	);
 
 	useEffect(() => {
-		if (!open) return;
+		const currentSessionVersion = ++sessionVersionRef.current;
+		listRequestSeqRef.current += 1;
+		if (!open || sessionKey === null) {
+			setLoadingList(false);
+			setDeploying(false);
+			setBusySlug(null);
+			setListState({ status: "idle", data: null, sessionKey: null });
+			setServerQuotaState({ sessionKey: null, quotaBytes: null });
+			return () => {
+				sessionVersionRef.current += 1;
+				listRequestSeqRef.current += 1;
+			};
+		}
 		setPageSlug(suggestPageSlug(initialSourcePath ?? ""));
-		setDeployScope(initialSourceIsDir ? "folder" : "file");
+		setTitle("");
 		setVisibility("private");
 		setErrorMessage(null);
 		setDeployedPage(null);
 		setCopiedTarget(null);
-		void refreshList();
-	}, [open, initialSourcePath, initialSourceIsDir, refreshList]);
+		setDeploying(false);
+		setBusySlug(null);
+		setListState({ status: "loading", data: null, sessionKey });
+		setServerQuotaState({ sessionKey, quotaBytes: null });
+		void refreshList(sessionKey, currentSessionVersion);
+		return () => {
+			sessionVersionRef.current += 1;
+			listRequestSeqRef.current += 1;
+		};
+	}, [open, sessionKey, initialSourcePath, refreshList]);
 
-	const effectiveSourcePath =
-		deployScope === "folder" && folderTargetPath
-			? folderTargetPath
-			: (initialSourcePath ?? "");
+	const effectiveSourcePath = initialSourcePath?.trim().replace(/\/+$/, "") ?? "";
+	useEffect(() => {
+		if (!open) return;
+		const previous = document.activeElement as HTMLElement | null;
+		const node = card.current;
+		node?.querySelector<HTMLElement>("button")?.focus();
+		return () => previous?.focus();
+	}, [open, manageOnly]);
 
-	if (!open) return null;
+	if (!open || sessionKey === null) return null;
 
-	const baseUrlDisplay = (listData?.base_url || "https://p.naia.land").replace(
+	const isCurrentSessionData = listState.sessionKey === sessionKey;
+	const currentListData = isCurrentSessionData ? listState.data : null;
+	const isListAwaitingFirstLoad =
+		!isCurrentSessionData || listState.status === "idle";
+	const effectiveLoadingList = loadingList || isListAwaitingFirstLoad;
+
+	const baseUrlDisplay = (currentListData?.base_url || "").replace(
 		/^https?:\/\//,
 		"",
 	);
-	const userSlugDisplay = listData?.user_slug || "me";
-	const previewUrl = `${baseUrlDisplay}/${userSlugDisplay}/${pageSlug.trim() || "page"}`;
+	const userSlugDisplay = currentListData?.user_slug || "";
+	const previewUrl = baseUrlDisplay && userSlugDisplay ? `${baseUrlDisplay}/${userSlugDisplay}/${pageSlug.trim() || "page"}/` : "";
 
-	const usedBytes = listData?.used_bytes ?? 0;
-	const quotaBytes = listData?.quota_bytes ?? 5 * 1024 * 1024;
-	const pageCount = listData?.page_count ?? listData?.pages.length ?? 0;
-	const maxPages = listData?.max_pages ?? 20;
+	const sessionServerQuotaBytes =
+		serverQuotaState.sessionKey === sessionKey
+			? serverQuotaState.quotaBytes
+			: null;
+	const usedBytes = currentListData ? currentListData.used_bytes : null;
+	const knownQuotaBytes =
+		sessionServerQuotaBytes ??
+		(currentListData
+			? resolveStaticPageQuotaBytes(currentListData.quota_bytes)
+			: null);
 	const quotaPercent =
-		quotaBytes > 0
-			? Math.min(100, Math.round((usedBytes / quotaBytes) * 100))
-			: 0;
+		usedBytes !== null && knownQuotaBytes !== null && knownQuotaBytes > 0
+			? Math.min(100, Math.round((usedBytes / knownQuotaBytes) * 100))
+			: null;
+	const publishDisabled =
+		deploying ||
+		effectiveLoadingList ||
+		!effectiveSourcePath ||
+		!pageSlug.trim();
 
 	const handleCopy = async (targetKey: string, url: string) => {
 		const ok = await copyTextToClipboard(url);
@@ -176,13 +301,33 @@ export function StaticPagesPublishModal({
 	};
 
 	const handleDeploy = async () => {
+		if (
+			!effectiveSourcePath ||
+			manageOnly ||
+			deploying ||
+			effectiveLoadingList ||
+			!isCurrentSessionData ||
+			listState.status === "idle"
+		) {
+			return;
+		}
+		const currentSessionKey = sessionKey;
+		const currentSessionVersion = sessionVersionRef.current;
 		setErrorMessage(null);
 		setDeploying(true);
 		try {
 			const sourceFiles = await readDeployFiles(effectiveSourcePath);
+			if (sessionVersionRef.current !== currentSessionVersion) return;
 			if (!sourceFiles || sourceFiles.length === 0) {
-				setErrorMessage("배포할 파일이 없습니다.");
+				setErrorMessage(trUi("shellUi.pagesEmpty"));
 				trackPublishFailed(new Error("no files to deploy"));
+				return;
+			}
+			const bytes = sourceFiles.reduce((sum, source) => sum + source.bytes.byteLength, 0);
+			if (knownQuotaBytes !== null && bytes > knownQuotaBytes) {
+				setErrorMessage(
+					trUi("shellUi.pageLimit", { size: formatStaticPageLimit(knownQuotaBytes) }),
+				);
 				return;
 			}
 			const files = sourceFiles.map((file) => ({
@@ -196,8 +341,9 @@ export function StaticPagesPublishModal({
 					visibility,
 					files,
 				},
-				apiOptions(),
+				apiOptions(sessionServerQuotaBytes ?? currentListData?.quota_bytes),
 			);
+			if (sessionVersionRef.current !== currentSessionVersion) return;
 			setDeployedPage(result);
 			if (isWebMode() && !isKioskDemo()) {
 				void import("../../lib/telemetry/funnel-telemetry")
@@ -216,18 +362,56 @@ export function StaticPagesPublishModal({
 					)
 					.catch(() => {});
 			}
-			await refreshList();
+			await refreshList(currentSessionKey, currentSessionVersion);
 		} catch (err) {
-			setErrorMessage(
-				err instanceof Error ? err.message : "배포 중 오류가 발생했습니다.",
-			);
+			if (sessionVersionRef.current !== currentSessionVersion) return;
+			if (err instanceof StaticPagesApiError && err.status === 413) {
+				const positiveServerQuota = parsePositiveQuotaBytes(err.quotaBytes);
+				if (positiveServerQuota !== null) {
+					setServerQuotaState({
+						sessionKey: currentSessionKey,
+						quotaBytes: positiveServerQuota,
+					});
+					setListState((prev) =>
+						prev.sessionKey === currentSessionKey && prev.data
+							? {
+									...prev,
+									data: { ...prev.data, quota_bytes: positiveServerQuota },
+								}
+							: prev,
+					);
+					setErrorMessage(
+						trUi("shellUi.pageLimit", { size: formatStaticPageLimit(positiveServerQuota) }),
+					);
+				} else if (err.quotaBytes !== undefined) {
+					setErrorMessage(
+						trUi("shellUi.pageLimit", { size: formatStaticPageLimit(err.quotaBytes) }),
+					);
+				} else if (knownQuotaBytes !== null) {
+					setErrorMessage(
+						trUi("shellUi.pageLimit", { size: formatStaticPageLimit(knownQuotaBytes) }),
+					);
+				} else {
+					setErrorMessage(trUi("shellUi.pageLimitUnknown"));
+				}
+			} else {
+				setErrorMessage(
+					err instanceof Error ? err.message : trUi("shellUi.pageFailed"),
+				);
+			}
 			trackPublishFailed(err);
 		} finally {
-			setDeploying(false);
+			if (sessionVersionRef.current === currentSessionVersion) {
+				setDeploying(false);
+			}
 		}
 	};
 
 	const handleToggleVisibility = async (item: StaticPageItem) => {
+		if (effectiveLoadingList) return;
+		if (item.visibility === "private" && !window.confirm(trUi("shellUi.makePublic") + " · " + item.page_slug + "?")) return;
+		const currentSessionKey = sessionKey;
+		const currentSessionVersion = sessionVersionRef.current;
 		const nextVisibility: StaticPageVisibility =
 			item.visibility === "public" ? "private" : "public";
 		setErrorMessage(null);
@@ -238,53 +422,68 @@ export function StaticPagesPublishModal({
 				{ visibility: nextVisibility },
 				apiOptions(),
 			);
-			setListData((prev) =>
-				prev
+			if (sessionVersionRef.current !== currentSessionVersion) return;
+			setListState((prev) =>
+				prev.sessionKey === currentSessionKey && prev.data
 					? {
 							...prev,
-							pages: prev.pages.map((p) =>
-								p.page_slug === updated.page_slug ? updated : p,
-							),
+							data: {
+								...prev.data,
+								pages: prev.data.pages.map((p) =>
+									p.page_slug === updated.page_slug ? updated : p,
+								),
+							},
 						}
 					: prev,
 			);
-			if (deployedPage?.page_slug === updated.page_slug) {
-				setDeployedPage(updated);
-			}
+			setDeployedPage((prev) =>
+				prev?.page_slug === updated.page_slug ? updated : prev,
+			);
 		} catch (err) {
+			if (sessionVersionRef.current !== currentSessionVersion) return;
 			setErrorMessage(
 				err instanceof Error
 					? err.message
-					: "공개 범위 변경 중 오류가 발생했습니다.",
+					: trUi("shellUi.privacyFailed"),
 			);
 		} finally {
-			setBusySlug(null);
+			if (sessionVersionRef.current === currentSessionVersion) {
+				setBusySlug(null);
+			}
 		}
 	};
 
 	const handleDelete = async (item: StaticPageItem) => {
+		if (effectiveLoadingList) return;
+		if (!window.confirm(trUi("shellUi.deleteConfirm", { path: item.page_slug }))) return;
+		const currentSessionKey = sessionKey;
+		const currentSessionVersion = sessionVersionRef.current;
 		setErrorMessage(null);
 		setBusySlug(item.page_slug);
 		try {
 			await deleteStaticPage(item.page_slug, apiOptions());
-			if (deployedPage?.page_slug === item.page_slug) {
-				setDeployedPage(null);
-			}
-			await refreshList();
+			if (sessionVersionRef.current !== currentSessionVersion) return;
+			setDeployedPage((prev) =>
+				prev?.page_slug === item.page_slug ? null : prev,
+			);
+			await refreshList(currentSessionKey, currentSessionVersion);
 		} catch (err) {
+			if (sessionVersionRef.current !== currentSessionVersion) return;
 			setErrorMessage(
-				err instanceof Error ? err.message : "삭제 중 오류가 발생했습니다.",
+				err instanceof Error ? err.message : trUi("shellUi.removeFailed"),
 			);
 		} finally {
-			setBusySlug(null);
+			if (sessionVersionRef.current === currentSessionVersion) {
+				setBusySlug(null);
+			}
 		}
 	};
 
-	return (
+	return createPortal(
 		<div
-			className="sync-dialog-overlay"
+			className="sync-dialog-overlay pages-overlay"
 			data-testid="static-pages-modal-overlay"
-			onClick={onClose}
+			onClick={() => { if (!deploying) onClose(); }}
 			style={{
 				position: "fixed",
 				inset: 0,
@@ -292,25 +491,45 @@ export function StaticPagesPublishModal({
 				display: "flex",
 				alignItems: "center",
 				justifyContent: "center",
-				zIndex: 1000,
+				zIndex: 2147483600,
 				padding: "16px",
 			}}
 		>
 			<section
-				className="sync-dialog-card"
+				className="sync-dialog-card pages-card"
+				ref={card}
+				data-clarity-mask="true"
+				onKeyDown={(event) => {
+					if (event.key === "Escape") {
+						event.stopPropagation();
+						if (!deploying) onClose();
+					}
+					if (event.key !== "Tab") return;
+					const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
+						"button:enabled, input:enabled, a[href]",
+					));
+					const first = controls[0], last = controls.at(-1);
+					if (event.shiftKey && document.activeElement === first) {
+						event.preventDefault();
+						last?.focus();
+					} else if (!event.shiftKey && document.activeElement === last) {
+						event.preventDefault();
+						first?.focus();
+					}
+				}}
 				role="dialog"
 				aria-modal="true"
 				aria-labelledby="static-pages-modal-title"
 				data-testid="static-pages-modal-card"
 				onClick={(e) => e.stopPropagation()}
 				style={{
-					width: "min(640px, 100%)",
-					maxHeight: "90vh",
+					width: manageOnly ? "min(640px, 100%)" : "min(472px, 100%)",
+					maxHeight: "calc(100dvh - 48px)",
 					overflowY: "auto",
-					background: "var(--surface-1, #1e1e24)",
-					color: "var(--text-1, #f3f4f6)",
-					border: "1px solid var(--border-1, #333542)",
-					borderRadius: "12px",
+					background: "var(--bg-secondary)",
+					color: "var(--text-primary)",
+					border: "1px solid var(--border-color)",
+					borderRadius: "var(--ui-field-radius, 14px)",
 					padding: "20px",
 					display: "flex",
 					flexDirection: "column",
@@ -324,74 +543,30 @@ export function StaticPagesPublishModal({
 						alignItems: "center",
 					}}
 				>
-					<h2 id="static-pages-modal-title" style={{ margin: 0, fontSize: "18px" }}>
-						정적 페이지 배포
+					<h2 id="static-pages-modal-title" style={{ margin: 0, fontSize: scaledFontSize(18) }}>
+						{manageOnly ? trUi("shellUi.myPages") : trUi("shellUi.publishTitle")}
 					</h2>
-					<button
+					<button data-track-id="web.static-pages-publish-modal.static-pages-close-button"
 						type="button"
-						aria-label="닫기"
+						aria-label={trUi("shellUi.close")}
+						disabled={deploying}
 						data-testid="static-pages-close-button"
 						onClick={onClose}
 					>
-						닫기
+						<ShellIcon name="close" />
 					</button>
 				</header>
 
-				{initialSourcePath && (
-					<div data-testid="static-pages-source-path" style={{ fontSize: "13px", opacity: 0.85 }}>
-						대상 경로: <code>{initialSourcePath}</code>
-					</div>
-				)}
-
-				{(initialSourceIsDir || hasParentFolder) && (
-					<fieldset style={{ border: "none", padding: 0, margin: 0 }}>
-						<legend style={{ marginBottom: "6px" }}>배포 범위</legend>
-						{initialSourceIsDir ? (
-							<div
-								data-testid="static-pages-scope-folder-only"
-								style={{ fontSize: "13px" }}
-							>
-								폴더 전체 배포: <code>{folderTargetPath}</code>
-							</div>
-						) : (
-							<div style={{ display: "flex", gap: "12px" }}>
-								<label style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-									<input
-										type="radio"
-										name="static-pages-deploy-scope"
-										value="file"
-										checked={deployScope === "file"}
-										onChange={() => setDeployScope("file")}
-										data-testid="static-pages-scope-file"
-									/>
-									현재 파일만
-								</label>
-								<label style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-									<input
-										type="radio"
-										name="static-pages-deploy-scope"
-										value="folder"
-										checked={deployScope === "folder"}
-										onChange={() => setDeployScope("folder")}
-										data-testid="static-pages-scope-folder"
-									/>
-									이 폴더 전체
-								</label>
-							</div>
-						)}
-						{!initialSourceIsDir && (
-							<small style={{ opacity: 0.75 }}>
-								{deployScope === "folder"
-									? `폴더 배포: ${folderTargetPath}`
-									: `파일 배포: ${initialSourcePath}`}
-							</small>
-						)}
-					</fieldset>
-				)}
-
+				{!manageOnly && !deployedPage && (
+				<div className="pages-fields">
+					{initialSourceIsDir && (
+						<strong data-testid="static-pages-scope-folder-only">
+							{trUi("shellUi.folderOnly")} · {effectiveSourcePath.split("/").pop()}
+						</strong>
+					)}
 				<div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
 					<label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-						<span>페이지 주소 (슬러그)</span>
+						<span>{trUi("shellUi.slug")}</span>
 						<input
 							type="text"
 							value={pageSlug}
@@ -399,24 +574,22 @@ export function StaticPagesPublishModal({
 							placeholder="my-page"
 							data-testid="static-pages-slug-input"
 						/>
-						<small data-testid="static-pages-url-preview" style={{ opacity: 0.75 }}>
-							미리보기: {previewUrl}
-						</small>
+						{previewUrl && <small data-testid="static-pages-url-preview" title={previewUrl}>{previewUrl}</small>}
 					</label>
 
 					<label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-						<span>제목 (선택)</span>
+						<span>{trUi("shellUi.title")}</span>
 						<input
 							type="text"
 							value={title}
 							onChange={(e) => setTitle(e.target.value)}
-							placeholder="예: 1학기 수업 게시판"
+							placeholder={trUi("shellUi.example")}
 							data-testid="static-pages-title-input"
 						/>
 					</label>
 
 					<fieldset style={{ border: "none", padding: 0, margin: 0 }}>
-						<legend style={{ marginBottom: "6px" }}>초기 공개 범위</legend>
+						<legend style={{ marginBottom: "6px" }}>{trUi("shellUi.visibility")}</legend>
 						<div style={{ display: "flex", gap: "12px" }}>
 							<label style={{ display: "flex", alignItems: "center", gap: "6px" }}>
 								<input
@@ -427,7 +600,7 @@ export function StaticPagesPublishModal({
 									onChange={() => setVisibility("private")}
 									data-testid="static-pages-visibility-private"
 								/>
-								비공개(토큰 링크)
+								{trUi("shellUi.unlisted")}
 							</label>
 							<label style={{ display: "flex", alignItems: "center", gap: "6px" }}>
 								<input
@@ -438,24 +611,39 @@ export function StaticPagesPublishModal({
 									onChange={() => setVisibility("public")}
 									data-testid="static-pages-visibility-public"
 								/>
-								전체 공개
+								{trUi("shellUi.public")}
 							</label>
 						</div>
 					</fieldset>
 
-					<div>
+					<div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
 						<button
 							type="button"
-							disabled={deploying}
+							disabled={publishDisabled}
+							aria-busy={effectiveLoadingList || deploying || undefined}
+							aria-describedby={effectiveLoadingList ? "static-pages-loading-status" : undefined}
 							onClick={() => void handleDeploy()}
 							data-testid="static-pages-deploy-button"
 							data-track-id="web_app.publish.deploy"
 						>
-							{deploying ? "배포 중..." : "배포"}
+							{deploying ? trUi("shellUi.working") : trUi("shellUi.publish")}
 						</button>
+						{effectiveLoadingList && (
+							<span
+								id="static-pages-loading-status"
+								role="status"
+								aria-live="polite"
+								data-testid="static-pages-loading-status"
+								style={{ fontSize: scaledFontSize(14), opacity: 0.75 }}
+							>
+								{trUi("shellUi.loading")}
+							</span>
+						)}
 					</div>
 				</div>
 
+				</div>
+				)}
 				{errorMessage && (
 					<div
 						role="alert"
@@ -465,8 +653,8 @@ export function StaticPagesPublishModal({
 							borderRadius: "8px",
 							background: "rgba(220, 38, 38, 0.16)",
 							border: "1px solid rgba(220, 38, 38, 0.45)",
-							color: "#fecaca",
-							fontSize: "13px",
+							color: "var(--error)",
+							fontSize: scaledFontSize(15),
 						}}
 					>
 						{errorMessage}
@@ -486,7 +674,7 @@ export function StaticPagesPublishModal({
 							gap: "8px",
 						}}
 					>
-						<strong>배포가 완료되었습니다</strong>
+						<strong>{trUi("shellUi.success")}</strong>
 						<div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
 							<a
 								href={getShareUrl(deployedPage)}
@@ -494,7 +682,7 @@ export function StaticPagesPublishModal({
 								rel="noreferrer"
 								style={{ wordBreak: "break-all" }}
 							>
-								{getShareUrl(deployedPage)}
+								{trUi("webAppStore.open")}
 							</a>
 							<button
 								type="button"
@@ -503,13 +691,13 @@ export function StaticPagesPublishModal({
 									void handleCopy("deployed", getShareUrl(deployedPage))
 								}
 							>
-								{copiedTarget === "deployed" ? "복사됨" : "링크 복사"}
+								{copiedTarget === "deployed" ? trUi("shellUi.copied") : trUi("shellUi.copy")}
 							</button>
 						</div>
 					</div>
 				)}
 
-				<hr style={{ border: "none", borderTop: "1px solid var(--border-1, #333542)", margin: 0 }} />
+				{manageOnly && (
 
 				<section style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
 					<div
@@ -521,39 +709,45 @@ export function StaticPagesPublishModal({
 							flexWrap: "wrap",
 						}}
 					>
-						<h3 style={{ margin: 0, fontSize: "15px" }}>배포된 내 페이지 목록</h3>
-						<span data-testid="static-pages-quota-text" style={{ fontSize: "12px", opacity: 0.85 }}>
-							{formatBytes(usedBytes)} / {formatBytes(quotaBytes)} · {pageCount} / {maxPages}개
+						<strong className="pages-folder">{trUi("shellUi.storage")}</strong>
+						<span data-testid="static-pages-quota-text" style={{ fontSize: scaledFontSize(15), opacity: 0.85 }}>
+							{usedBytes !== null && knownQuotaBytes !== null
+								? `${formatStaticPageBytes(usedBytes)} / ${formatStaticPageBytes(knownQuotaBytes)}`
+								: effectiveLoadingList
+									? trUi("shellUi.loading")
+									: "—"}
 						</span>
 					</div>
 
-					<div
-						role="progressbar"
-						aria-valuenow={quotaPercent}
-						aria-valuemin={0}
-						aria-valuemax={100}
-						aria-label="정적 페이지 저장소 사용량"
-						style={{
-							height: "8px",
-							borderRadius: "999px",
-							background: "rgba(255,255,255,0.1)",
-							overflow: "hidden",
-						}}
-					>
+					{quotaPercent !== null && (
 						<div
+							role="progressbar"
+							aria-valuenow={quotaPercent}
+							aria-valuemin={0}
+							aria-valuemax={100}
+							aria-label={trUi("shellUi.storage")}
 							style={{
-								width: `${quotaPercent}%`,
-								height: "100%",
-								background: quotaPercent >= 90 ? "#ef4444" : "#3b82f6",
+								height: "8px",
+								borderRadius: "999px",
+								background: "rgba(255,255,255,0.1)",
+								overflow: "hidden",
 							}}
-						/>
-					</div>
+						>
+							<div
+								style={{
+									width: `${quotaPercent}%`,
+									height: "100%",
+									background: quotaPercent >= 90 ? "#ef4444" : "#3b82f6",
+								}}
+							/>
+						</div>
+					)}
 
-					{loadingList && !listData ? (
-						<p style={{ margin: 0, fontSize: "13px", opacity: 0.75 }}>목록을 불러오는 중...</p>
-					) : !listData || listData.pages.length === 0 ? (
-						<p style={{ margin: 0, fontSize: "13px", opacity: 0.75 }}>
-							아직 배포된 정적 페이지가 없습니다.
+					{effectiveLoadingList && !currentListData ? (
+						<p style={{ margin: 0, fontSize: scaledFontSize(15), opacity: 0.75 }}>{trUi("shellUi.loading")}</p>
+					) : !currentListData ? null : currentListData.pages.length === 0 ? (
+						<p style={{ margin: 0, fontSize: scaledFontSize(15), opacity: 0.75 }}>
+							{trUi("shellUi.noPages")}
 						</p>
 					) : (
 						<ul
@@ -566,7 +760,7 @@ export function StaticPagesPublishModal({
 								gap: "8px",
 							}}
 						>
-							{listData.pages.map((item) => {
+							{currentListData.pages.map((item) => {
 								const shareUrl = getShareUrl(item);
 								const isBusy = busySlug === item.page_slug;
 								return (
@@ -576,7 +770,7 @@ export function StaticPagesPublishModal({
 										style={{
 											padding: "10px 12px",
 											borderRadius: "8px",
-											border: "1px solid var(--border-1, #333542)",
+											border: "1px solid var(--border-color)",
 											display: "flex",
 											justifyContent: "space-between",
 											alignItems: "center",
@@ -586,42 +780,42 @@ export function StaticPagesPublishModal({
 									>
 										<div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
 											<div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-												<strong>{item.title || item.page_slug}</strong>
+												<a href={shareUrl} target="_blank" rel="noreferrer"><strong>{item.title || item.page_slug}</strong></a>
 												<span
 													data-testid={`static-pages-visibility-badge-${item.page_slug}`}
-													style={{ fontSize: "12px", opacity: 0.85 }}
+													style={{ fontSize: scaledFontSize(15), opacity: 0.85 }}
 												>
-													{item.visibility === "public" ? "전체 공개" : "비공개"}
+													{item.visibility === "public" ? trUi("shellUi.public") : trUi("shellUi.private")}
 												</span>
 											</div>
 											<small style={{ opacity: 0.75 }}>
-												/{item.page_slug} · {item.file_count}개 파일 · {formatBytes(item.total_bytes)}
+												/{item.page_slug} · {item.file_count}{trUi("shellUi.fileUnits")} {formatStaticPageBytes(item.total_bytes)}
 											</small>
 										</div>
 
 										<div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
 											<button
 												type="button"
-												disabled={isBusy}
+												disabled={isBusy || effectiveLoadingList}
 												data-testid={`static-pages-toggle-${item.page_slug}`}
 												onClick={() => void handleToggleVisibility(item)}
 											>
-												{item.visibility === "public" ? "비공개로 전환" : "전체 공개로 전환"}
+												{item.visibility === "public" ? trUi("shellUi.makePrivate") : trUi("shellUi.makePublic")}
 											</button>
 											<button
 												type="button"
 												data-testid={`static-pages-copy-${item.page_slug}`}
 												onClick={() => void handleCopy(item.page_slug, shareUrl)}
 											>
-												{copiedTarget === item.page_slug ? "복사됨" : "링크 복사"}
+												{copiedTarget === item.page_slug ? trUi("shellUi.copied") : trUi("shellUi.copy")}
 											</button>
 											<button
 												type="button"
-												disabled={isBusy}
+												disabled={isBusy || effectiveLoadingList}
 												data-testid={`static-pages-delete-${item.page_slug}`}
 												onClick={() => void handleDelete(item)}
 											>
-												삭제
+												{trUi("shellUi.remove")}
 											</button>
 										</div>
 									</li>
@@ -630,7 +824,9 @@ export function StaticPagesPublishModal({
 						</ul>
 					)}
 				</section>
+				)}
 			</section>
-		</div>
+		</div>,
+		document.body,
 	);
 }

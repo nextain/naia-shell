@@ -172,7 +172,7 @@ test.describe("Character Card Roleplay app (charcard.html)", () => {
 
 		// 3. Start roleplay -> verify parent receives naia-app:context with type: "charcard"
 		await page.getByTestId("charcard-username-input").fill("다정");
-		await page.getByTestId("charcard-start-button").click();
+		await page.getByTestId("charcard-detail-start-button").click();
 		await expect(page.getByTestId("charcard-active-banner")).toContainText(
 			"한도윤 연기 중",
 		);
@@ -199,7 +199,7 @@ test.describe("Character Card Roleplay app (charcard.html)", () => {
 		await expect(page.getByTestId("charcard-active-banner")).toHaveCount(0);
 
 		// 4. Start again and manually end roleplay -> verify parent receives context: null
-		await page.getByTestId("charcard-start-button").click();
+		await page.getByTestId("charcard-detail-start-button").click();
 		await expect(page.getByTestId("charcard-active-banner")).toContainText(
 			"한도윤 연기 중",
 		);
@@ -297,7 +297,7 @@ test.describe("Character Card Roleplay app (charcard.html)", () => {
 				.filter({ hasText: "그림이 너무 커서 표시하지 않음" }),
 		).toBeVisible();
 		await expect(page.getByTestId("charcard-avatar-img")).toHaveCount(0);
-		await page.getByTestId("charcard-start-button").click();
+		await page.getByTestId("charcard-detail-start-button").click();
 		await expect(page.getByTestId("charcard-active-banner")).toContainText(
 			"큰 그림 카드",
 		);
@@ -366,12 +366,12 @@ test.describe("Character Card Roleplay app (charcard.html)", () => {
 			const focusedTestId = await page.evaluate(
 				() => document.activeElement?.getAttribute("data-testid") ?? "",
 			);
-			if (focusedTestId === "charcard-start-button") {
+			if (focusedTestId === "charcard-detail-start-button") {
 				reachedStartButton = true;
 				break;
 			}
 		}
 		expect(reachedStartButton).toBe(true);
-		await expect(page.getByTestId("charcard-start-button")).toBeFocused();
+		await expect(page.getByTestId("charcard-detail-start-button")).toBeFocused();
 	});
 });

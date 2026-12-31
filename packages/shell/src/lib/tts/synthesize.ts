@@ -36,11 +36,6 @@ import { primeLabCredits, requestWebCreditRefresh } from "../lab-balance";
 import { VOXCPM2_TTS_MODEL_ID } from "../llm/model-defaults";
 import { Logger } from "../logger";
 import {
-	getLocalBridgeToken,
-	loadLocalBridgeConfig,
-	synthesizeViaLocalBridgeVoice,
-} from "../web-runtime/local-bridge-client";
-import {
 	isOwnLocalVoiceUrl,
 	localVoiceAuthHeaders,
 	recoverLocalVoiceToken,
@@ -58,6 +53,10 @@ import {
 	isWebGpuVoxCpm2Enabled,
 	synthesizeViaWebGpuVoxCpm2,
 } from "./webgpu-voxcpm2";
+
+// The 1.5 GB browser WebGPU voice is hidden until its ONNX runtime is
+// finished: users who toggled it ON earlier must not hit the stub path.
+const ENABLE_WEBGPU_VOXCPM2_TTS: boolean = false;
 
 // Edge neural TTS runs in the bgm/media sidecar (node msedge-tts) — the in-app
 // webview can't do the MS WebSocket handshake (it can't set the required
@@ -237,8 +236,10 @@ export interface SynthesizeOpts {
 	 * LLM host or a cloud voice.
 	 */
 	vllmTtsHost?: string;
-	/** Persisted browser-uploaded WAV for the naia-local-voice Runtime. */
+	/** Persisted browser-uploaded WAV for the naia-local-voice / naia-local-bridge runtime. */
 	localRefAudioBase64?: string;
+	/** Optional reference audio URL (e.g. preset sampleUrl) for naia-local-bridge voice cloning. */
+	refAudioUrl?: string;
 	/** Abort signal for cancellation / interrupt. */
 	signal?: AbortSignal;
 	/**
@@ -399,34 +400,7 @@ async function synthNextain(opts: SynthesizeOpts): Promise<SynthesizeResult> {
 	}
 	if (!isKioskDemo()) {
 		if (usesWebAgentCore()) {
-			const bridgeCfg = loadLocalBridgeConfig();
-			if (
-				!opts.skipBridgeVoice &&
-				bridgeCfg.useLocalBridgeVoice &&
-				getLocalBridgeToken()
-			) {
-				try {
-					const wavBlob = await synthesizeViaLocalBridgeVoice({
-						input: opts.text,
-						voice: opts.voice || "default",
-						model: VOXCPM2_TTS_MODEL_ID,
-						gpuIndex: bridgeCfg.voiceGpuIndex,
-						signal: opts.signal,
-					});
-					const audioBuf = await wavBlob.arrayBuffer();
-					if (audioBuf.byteLength > 0) {
-						return { audioBase64: arrayBufferToBase64(audioBuf) };
-					}
-				} catch (err) {
-					if (opts.signal?.aborted || isAbortError(err)) throw err;
-					Logger.warn(
-						"tts",
-						"Local bridge VoxCPM2 voice relay failed; falling back to cloud DragonHD",
-						{ error: err instanceof Error ? err.message : String(err) },
-					);
-				}
-			}
-			if (isWebGpuVoxCpm2Enabled()) {
+			if (ENABLE_WEBGPU_VOXCPM2_TTS && isWebGpuVoxCpm2Enabled()) {
 				const activeLlmProvider = loadConfig()?.provider ?? "";
 				const eligibility = checkWebGpuVoxCpm2Eligibility({
 					activeLlmProvider,
@@ -1060,6 +1034,9 @@ function pcm16ToWavBase64(
 	return arrayBufferToBase64(buf);
 }
 
+// Retired from service routing; keep symbol referenced only to avoid unused-local churn.
+void synthNaiaLocalVoice;
+
 /**
  * Synthesize one utterance shell-side and return its audio as base64.
  * Throws on any failure (network, auth, unsupported provider) — the caller
@@ -1106,34 +1083,16 @@ export async function synthesizeTts(
 		return { audioBase64: routed.audioBase64 };
 	}
 
-/** naia-local-bridge → paired NAIA Bridge `POST /v1/voice/speech` (keyless, desktop & web). */
-async function synthNaiaLocalBridge(
-	opts: SynthesizeOpts,
-): Promise<SynthesizeResult> {
-	const bridgeCfg = loadLocalBridgeConfig();
-	const wavBlob = await synthesizeViaLocalBridgeVoice({
-		input: opts.text,
-		voice: opts.voice || "default",
-		model: VOXCPM2_TTS_MODEL_ID,
-		gpuIndex: bridgeCfg.voiceGpuIndex,
-		signal: opts.signal,
-	});
-	const audioBuf = await wavBlob.arrayBuffer();
-	if (audioBuf.byteLength === 0) {
-		throw new Error("Local bridge voice returned empty audio");
-	}
-	return { audioBase64: arrayBufferToBase64(audioBuf) };
-}
-
 	switch (opts.provider) {
 		case "naia-local-bridge":
-			return synthNaiaLocalBridge(opts);
+		case "naia-local-voice":
+			throw new Error(
+				`퇴역된 TTS provider입니다(${opts.provider}). 무료 PulipTTS("pulip")를 사용하세요.`,
+			);
 		case "nextain":
 			return synthNextain(opts);
 		case "vllm":
 			return synthVllm(opts);
-		case "naia-local-voice":
-			return synthNaiaLocalVoice(opts);
 		case "edge":
 			return synthEdge(opts);
 		default:

@@ -173,7 +173,7 @@ describe("ax-store", () => {
 		expect(sanitizeUploadedFileName("2026 양평 AX 교육 기획안_v2.md")).toBe(
 			"2026 양평 AX 교육 기획안_v2.md",
 		);
-		expect(sanitizeUploadedFileName("C:\\Users\\ceo\\회의록 (최종).txt")).toBe(
+		expect(sanitizeUploadedFileName("C:\\Users\\alice\\회의록 (최종).txt")).toBe(
 			"회의록 (최종).txt",
 		);
 		expect(() => sanitizeUploadedFileName(".hidden")).toThrow();

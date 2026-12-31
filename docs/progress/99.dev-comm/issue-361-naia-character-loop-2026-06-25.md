@@ -15,7 +15,7 @@ Reference inputs:
 
 - Canonical image: `https://naia.nextain.io/naia-character.png`
 - Product page: `https://naia.nextain.io/ko/naia`
-- Persona doc: `D:\alpha-adk\data-company\nextain-docs\05. 디자인\naia-persona.md`
+- Persona doc: `<workspace-root>\data-company\nextain-docs\05. 디자인\naia-persona.md`
 - Generated model sheet candidates under `packages/shell/public/avatars/`
 
 The production source of truth should become a Blender file, not the exported

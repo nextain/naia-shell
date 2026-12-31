@@ -9,7 +9,7 @@ import {
 	isWebLoginRequired,
 	syncWebAuthFromPortalSession,
 } from "./web-auth";
-import { isMasWebCore, isWebMode } from "./web-assets";
+import { isDesktopWebCore, isWebMode } from "./web-assets";
 import { registerWebLlmProvider } from "./llm-provider";
 import { getWebFs, type WebFs } from "./web-fs";
 import { setWebAdkStatus } from "./web-adk-status";
@@ -62,7 +62,14 @@ export async function bootWebRuntimeAndModel(
 				"./local-bridge-autopair"
 			);
 			const paired = await runPendingLocalBridgeAutoPair();
-			if (!paired) {
+			if (paired) {
+				try {
+					const { useAppStore } = await import("../../stores/app");
+					useAppStore.getState().openSettingsTab("brain");
+				} catch {
+					// Never block boot if store unavailable in isolated unit tests
+				}
+			} else {
 				const { reconnectPersistedLocalBridgeOnBoot } = await import(
 					"./local-bridge-reconnect"
 				);
@@ -127,7 +134,7 @@ export async function bootWebRuntimeAndModel(
 			return () => window.removeEventListener("naia-web-auth-changed", cb);
 		});
 
-	if (!isMasWebCore()) {
+	if (!isDesktopWebCore()) {
 		install();
 	}
 	await consumeCallback();

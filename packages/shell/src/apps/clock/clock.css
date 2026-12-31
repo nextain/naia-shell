@@ -1,0 +1,121 @@
+.clock-body {
+	display: grid;
+	align-content: center;
+	gap: clamp(18px, 5cqw, 40px);
+	max-width: 46rem;
+	min-height: 100%;
+	margin-inline: auto;
+	padding: clamp(14px, 4cqw, 32px);
+	text-align: center;
+}
+.clock-present,
+.clock-stopwatch {
+	display: grid;
+	gap: 10px;
+	justify-items: center;
+}
+.clock-present time,
+.clock-stopwatch output {
+	font-size: clamp(2rem, 14cqw, 6.5rem);
+	font-weight: 550;
+	font-variant-numeric: tabular-nums;
+	line-height: 1.16;
+	letter-spacing: -.035em;
+}
+.clock-present span {
+	color: var(--text-secondary);
+}
+.clock-stopwatch {
+	background: var(--bg-secondary);
+	border: 1px solid var(--border-color);
+	border-radius: 24px;
+	padding: 20px 12px;
+}
+.clock-stopwatch output {
+	font-size: clamp(1.75rem, 10cqw, 3.5rem);
+}
+.clock-stopwatch > div {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 12px;
+}
+.work-monitor .clock-stopwatch button {
+	min-width: min(110px, 100%);
+}
+.work-monitor .clock-stopwatch button:first-child {
+	background: var(--accent-bg);
+	color: var(--accent-color);
+}
+.clock-tabs {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 8px;
+}
+.work-monitor .clock-tabs button[aria-pressed="true"] {
+	background: var(--accent-bg);
+	color: var(--accent-color);
+}
+.clock-panel:not([hidden]) {
+	display: grid;
+	text-align: start;
+	gap: 12px;
+	min-width: 0;
+}
+.clock-panel label:not(.clock-day) {
+	display: grid;
+	gap: 4px;
+}
+.clock-panel input:not([type="checkbox"]),
+.clock-panel select {
+	width: 100%;
+	min-width: 0;
+	min-height: 44px;
+}
+.clock-panel fieldset {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.clock-day {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	min-height: 44px;
+}
+.clock-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	border-top: 1px solid var(--border-color);
+	padding-top: 12px;
+	overflow-wrap: anywhere;
+}
+.clock-row > div {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+.work-monitor .clock-panel button,
+.work-monitor .clock-tabs button,
+.clock-alarm-banner button {
+	min-height: 44px;
+}
+.clock-alarm-banner {
+	position: fixed;
+	top: 12px;
+	left: 50%;
+	transform: translateX(-50%);
+	z-index: 901;
+	width: min(520px, calc(100vw - 24px));
+	padding: 12px;
+	border-radius: 10px;
+	background: var(--bg-secondary);
+	color: var(--text-primary);
+	border: 1px solid var(--border-color);
+	box-shadow: 0 8px 24px #0006;
+}

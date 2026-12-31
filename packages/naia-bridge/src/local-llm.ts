@@ -1,4 +1,12 @@
 import type { ServerResponse } from "node:http";
+import { resolveEffectiveLocalModel, type RecommendedLocalModelEntry } from "./model-defaults.js";
+import {
+	containsUnparsedReasoningLeak,
+	ReasoningStreamState,
+	stripReasoningFromCompletionPayload,
+	stripReasoningFromSseChunk,
+	stripReasoningTags,
+} from "./reasoning-strip.js";
 import { type DnsLookupFn, validateOpenAiEndpoint } from "./security.js";
 
 export type LocalLlmProviderId = "ollama" | "vllm" | "llama.cpp" | "lm-studio";
@@ -18,7 +26,36 @@ export interface LocalLlmProviderStatus {
 	models: string[];
 }
 
+export interface ModelInstallStatus {
+	id: string;
+	installed: boolean;
+	matchedRuntime?: LocalLlmProviderId;
+	matchedModelId?: string;
+	pullCommandPreview?: string;
+}
+
+export function matchRecommendedModelsAgainstProviders(
+	recommendations: readonly RecommendedLocalModelEntry[],
+	providers: readonly LocalLlmProviderStatus[],
+): ModelInstallStatus[] {
+	const priority: LocalLlmProviderId[] = ["ollama", "lm-studio", "llama.cpp", "vllm"];
+	return recommendations.map((entry) => {
+		const candidates = [entry.id, ...entry.matchAliases, ...entry.artifacts.map((artifact) => artifact.id)];
+		for (const runtime of priority) {
+			for (const provider of providers) {
+				if (provider.id !== runtime || !provider.available) continue;
+				const normalize = (id: string) => runtime === "ollama" ? id.toLowerCase().replace(/:latest$/, "") : id.toLowerCase();
+				const matchedModelId = provider.models.find((model) => candidates.some((id) => normalize(id) === normalize(model)));
+				if (matchedModelId) return { id: entry.id, installed: true, matchedRuntime: runtime, matchedModelId };
+			}
+		}
+		const pullCommandPreview = entry.artifacts.find((artifact) => artifact.source === "ollama" && artifact.pullCommand)?.pullCommand;
+		return { id: entry.id, installed: false, ...(pullCommandPreview ? { pullCommandPreview } : {}) };
+	});
+}
+
 export interface LocalLlmOptions {
+	defaultModel?: string | (() => string | undefined);
 	allowLanOpenAi?: boolean;
 	dnsLookup?: DnsLookupFn;
 	fetchImpl?: typeof fetch;
@@ -161,7 +198,32 @@ const FORWARDED_COMPLETION_FIELDS = [
 	"stream_options",
 	"response_format",
 	"seed",
+	"reasoning_effort",
 ] as const;
+
+export function normalizeLocalLlmEndpointKey(raw: string): string {
+	const trimmed = raw.trim().replace(/\/+$/, "");
+	try {
+		const parsed = new URL(trimmed);
+		const pathname = parsed.pathname.replace(/\/+$/, "").replace(/\/v1$/i, "");
+		return `${parsed.protocol}//${parsed.host}${pathname}`.toLowerCase();
+	} catch {
+		return trimmed.replace(/\/v1$/i, "").toLowerCase();
+	}
+}
+
+export function isLlamaCppEndpoint(
+	rawEndpoint: string,
+	env: NodeJS.ProcessEnv = process.env,
+	providers?: LocalLlmProviderConfig[],
+): boolean {
+	const targetKey = normalizeLocalLlmEndpointKey(rawEndpoint);
+	if (!targetKey) return false;
+	const configs = resolveLocalLlmProviders(env, providers);
+	return configs.some(
+		(cfg) => cfg.id === "llama.cpp" && normalizeLocalLlmEndpointKey(cfg.endpoint) === targetKey,
+	);
+}
 
 export function resolveGpuUrlFromEnv(
 	gpuIndex: number,
@@ -208,17 +270,30 @@ export async function proxyLocalLlmChatCompletions(
 		}
 	}
 
+	let resolvedProviderId: LocalLlmProviderId | undefined;
 	if (!rawEndpoint && typeof body.provider === "string" && body.provider.trim()) {
 		const matched = configs.find((c) => c.id === body.provider);
 		if (!matched) {
 			throw new LocalLlmError(400, "unknown_provider", `Unknown local LLM provider: ${body.provider}`);
 		}
 		rawEndpoint = matched.endpoint;
+		resolvedProviderId = matched.id;
+	} else if (typeof body.provider === "string" && body.provider.trim()) {
+		const matched = configs.find((c) => c.id === body.provider);
+		if (matched) {
+			resolvedProviderId = matched.id;
+		}
 	}
 
 	if (!rawEndpoint) {
 		rawEndpoint = configs[0]?.endpoint ?? "http://127.0.0.1:11434";
+		resolvedProviderId = configs[0]?.id;
 	}
+
+	const isLlamaCppTarget =
+		resolvedProviderId !== undefined
+			? resolvedProviderId === "llama.cpp"
+			: isLlamaCppEndpoint(rawEndpoint, options.env, configs);
 
 	const validated = await validateOpenAiEndpoint(rawEndpoint, {
 		allowLanOpenAi: options.allowLanOpenAi,
@@ -239,7 +314,11 @@ export async function proxyLocalLlmChatCompletions(
 		}
 	}
 	if (typeof upstreamPayload.model !== "string" || !upstreamPayload.model.trim()) {
-		upstreamPayload.model = "default";
+		const fallback = typeof options.defaultModel === "function" ? options.defaultModel() : options.defaultModel;
+		upstreamPayload.model = resolveEffectiveLocalModel(undefined, fallback);
+	}
+	if (isLlamaCppTarget && upstreamPayload.reasoning_effort === undefined) {
+		upstreamPayload.reasoning_effort = "low";
 	}
 
 	const isStream = upstreamPayload.stream === true;
@@ -287,13 +366,63 @@ export async function proxyLocalLlmChatCompletions(
 			return;
 		}
 		const reader = upstreamRes.body.getReader();
+		const decoder = new TextDecoder();
+		const streamState = new ReasoningStreamState();
+		let buffer = "";
+		let droppedLastLine = false;
+
+		const emitFlushedDeltas = (): void => {
+			if (res.writableEnded || res.destroyed) return;
+			for (const item of streamState.flushAll()) {
+				res.write(
+					`data: ${JSON.stringify({
+						object: "chat.completion.chunk",
+						choices: [{ index: item.index, delta: { content: item.content }, finish_reason: null }],
+					})}\n\n`,
+				);
+			}
+		};
+
+		const processLine = (rawLine: string, withNewline: boolean): void => {
+			if (res.writableEnded || res.destroyed) return;
+			const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+			if (droppedLastLine && line === "") {
+				droppedLastLine = false;
+				return;
+			}
+			const trimmed = line.trimStart();
+			if (trimmed.startsWith("data:") && trimmed.slice(5).trim() === "[DONE]") {
+				droppedLastLine = false;
+				emitFlushedDeltas();
+				res.write(`${line}${withNewline ? "\n" : ""}`);
+				return;
+			}
+			const cleaned = stripReasoningFromSseChunk(line, streamState);
+			if (cleaned === null) {
+				droppedLastLine = true;
+				return;
+			}
+			droppedLastLine = false;
+			res.write(`${cleaned}${withNewline ? "\n" : ""}`);
+		};
+
 		try {
 			while (true) {
 				const { done, value } = await reader.read();
 				if (done) break;
 				if (res.writableEnded || res.destroyed) break;
-				res.write(Buffer.from(value));
+				buffer += decoder.decode(value, { stream: true });
+				const lines = buffer.split("\n");
+				buffer = lines.pop() ?? "";
+				for (const line of lines) {
+					processLine(line, true);
+				}
 			}
+			buffer += decoder.decode();
+			if (buffer.length > 0 && !res.writableEnded && !res.destroyed) {
+				processLine(buffer, false);
+			}
+			emitFlushedDeltas();
 		} finally {
 			reader.releaseLock();
 			if (!res.writableEnded) {
@@ -303,10 +432,24 @@ export async function proxyLocalLlmChatCompletions(
 		return;
 	}
 
-	const rawJson = await upstreamRes.text();
+	const rawText = await upstreamRes.text();
+	let responseBody: string;
+	try {
+		const parsed = JSON.parse(rawText) as unknown;
+		responseBody = JSON.stringify(stripReasoningFromCompletionPayload(parsed));
+	} catch {
+		if (containsUnparsedReasoningLeak(rawText)) {
+			throw new LocalLlmError(
+				502,
+				"upstream_invalid_json",
+				"Upstream returned malformed JSON containing reasoning data",
+			);
+		}
+		responseBody = stripReasoningTags(rawText);
+	}
 	res.writeHead(200, {
 		"Content-Type": "application/json; charset=utf-8",
-		"Content-Length": Buffer.byteLength(rawJson, "utf8"),
+		"Content-Length": Buffer.byteLength(responseBody, "utf8"),
 	});
-	res.end(rawJson);
+	res.end(responseBody);
 }

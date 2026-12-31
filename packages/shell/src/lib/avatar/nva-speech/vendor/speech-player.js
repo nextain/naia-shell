@@ -280,6 +280,37 @@ export class SpeechPlayer {
       this.assets = assets;
     }
 
+    const anchorTime = this.#anchorBodyTime();
+    if (this.bodyVideo && anchorTime > 0 && Math.abs((this.bodyVideo.currentTime || 0) - anchorTime) > 0.01) {
+      this.bodyVideo.currentTime = anchorTime;
+      if (this.bodyVideo.seeking === true) {
+        const signal = this.abortController.signal;
+        try {
+          await new Promise((resolve, reject) => {
+            if (signal?.aborted) {
+              reject(abortError());
+              return;
+            }
+            const cleanup = () => {
+              clearTimeout(timer);
+              this.bodyVideo?.removeEventListener?.("seeked", done);
+              this.bodyVideo?.removeEventListener?.("error", done);
+              signal?.removeEventListener?.("abort", aborted);
+            };
+            const done = () => { cleanup(); resolve(); };
+            const aborted = () => { cleanup(); reject(abortError()); };
+            const timer = setTimeout(done, 1500);
+            this.bodyVideo.addEventListener?.("seeked", done, { once: true });
+            this.bodyVideo.addEventListener?.("error", done, { once: true });
+            signal?.addEventListener?.("abort", aborted, { once: true });
+          });
+        } catch (error) {
+          if (!signal?.aborted && !this.disposed) throw error;
+        }
+        this.#throwIfDisposed();
+      }
+    }
+
     this.plan = plan;
     this.schedule = buildSpeechSchedule(plan, { availableKeys: Object.keys(this.atlasIndex.entries) });
     for (const range of prefetchSpeechRanges(this.schedule, this.atlasIndex)) {
@@ -288,15 +319,31 @@ export class SpeechPlayer {
     }
   }
 
+  // Ditto whole-head-layer speech patches are anchored to a fixed region
+  // [x, y, 512, 512], so looping the swaying bodyVideo underneath causes
+  // shoulder jitter (D2K) and double-head ghosting (Malfoy). Freeze the body
+  // at the manifest anchor frame for the whole utterance instead.
+  #anchorBodyTime() {
+    const anchorFrame = this.manifest?.speech_motion?.anchor_frame_index;
+    if (!(Number.isInteger(anchorFrame) && anchorFrame > 0)) return 0;
+    const fps = this.manifest?.animations?.talking?.fps || this.manifest?.canvas?.fps || 24;
+    const raw = anchorFrame / fps;
+    const duration = this.bodyVideo?.duration;
+    if (Number.isFinite(duration) && duration > 0) {
+      return Math.min(Math.max(0, raw), Math.max(0, duration - 0.001));
+    }
+    return Math.max(0, raw);
+  }
+
   async play() {
     if (this.state !== "ready") throw new Error("SpeechPlayer is not ready");
     if (this.mode === "external" || this.mode === "audio-clock")
       throw new Error("SpeechPlayer is not loaded for audio playback");
     this.token = this.playbackState.begin("speaking");
     this.audio.currentTime = 0;
-    this.bodyVideo.currentTime = 0;
+    this.bodyVideo.pause?.();
+    this.bodyVideo.currentTime = this.#anchorBodyTime();
     try {
-      await this.bodyVideo.play();
       await this.audio.play();
       this.#tick();
     } catch (error) {
@@ -324,9 +371,9 @@ export class SpeechPlayer {
     if (typeof clock !== "function") throw new TypeError("external clock function is required");
     this.externalClock = clock;
     this.token = this.playbackState.begin("speaking");
-    this.bodyVideo.currentTime = 0;
+    this.bodyVideo.pause?.();
+    this.bodyVideo.currentTime = this.#anchorBodyTime();
     try {
-      await this.bodyVideo.play();
       this.#tick();
     } catch (error) {
       this.stop("error");
@@ -439,15 +486,32 @@ export class SpeechPlayer {
   }
 
   #draw() {
-    if (!this.manifest || this.bodyVideo.readyState < 2) return;
+    if (!this.manifest || !this.bodyVideo || this.bodyVideo.readyState < 2) return;
     const seconds = this.mode === "external" || this.mode === "audio-clock"
       ? (this.externalClock?.() || 0)
       : (this.audio.currentTime || 0);
+    this.bodyVideo.pause?.();
+    const targetBodyTime = this.#anchorBodyTime();
+    if (!this.bodyVideo.seeking) {
+      const bodyTime = this.bodyVideo.currentTime;
+      if (!Number.isFinite(bodyTime) || Math.abs(bodyTime - targetBodyTime) > 0.01) {
+        this.bodyVideo.currentTime = targetBodyTime;
+      }
+    }
     const timeUs = Math.min(this.schedule.duration_us, Math.max(0, Math.round(seconds * 1_000_000)));
     const resolved = resolveSpeechLayers(this.schedule, timeUs);
     this.onScreenKeys = new Set(resolved.map((layer) => layer.key));
     this.context.clearRect(0, 0, this.canvas.width, this.canvas.height);
     this.context.drawImage(this.bodyVideo, 0, 0, this.canvas.width, this.canvas.height);
+    if (this.representation === "whole-head-layer") {
+      const shoulderRowPx = this.manifest?.speech_motion?.ditto_region?.fit?.shoulder_row_px;
+      if (Number.isFinite(shoulderRowPx) && shoulderRowPx > 16) {
+        const clearBottom = Math.min(this.region[1] + this.region[3], Math.floor(shoulderRowPx - 16));
+        if (clearBottom > 0) {
+          this.context.clearRect(this.region[0], 0, this.region[2], clearBottom);
+        }
+      }
+    }
     const readyLayers = [];
     for (const layer of resolved) {
       let video;

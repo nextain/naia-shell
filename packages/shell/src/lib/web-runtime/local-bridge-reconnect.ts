@@ -1,8 +1,13 @@
 import { isKioskDemo } from "../kiosk-demo/flag";
+import { getMobileBridgeTransportPolicy } from "../mobile/capacitor-runtime";
 import { emitWebEvent } from "./event-bus";
 import {
-	clearLocalBridgeToken,
+	clearLocalBridgeTokenIfCurrent,
+	ensureAvailableLocalBridgeAdapter,
+	getLocalBridgeTargetKey,
 	getLocalBridgeToken,
+	getLocalBridgeTokenGeneration,
+	isRemoteWssRelayTargetKey,
 	loadLocalBridgeConfig,
 	probeLocalBridge,
 } from "./local-bridge-client";
@@ -50,15 +55,29 @@ async function reconnectPersistedLocalBridgeOnce(
 ): Promise<boolean> {
 	if (isKioskDemo()) return false;
 	if (isLocalBridgeExplicitlyDeactivated()) return false;
-	const token = getLocalBridgeToken();
+	const cfg = loadLocalBridgeConfig();
+	const startTargetKey = getLocalBridgeTargetKey(cfg);
+	if (
+		getMobileBridgeTransportPolicy().requireRemoteRelay &&
+		!isRemoteWssRelayTargetKey(startTargetKey)
+	) {
+		return false;
+	}
+	const startTokenGen = getLocalBridgeTokenGeneration();
+	const token = getLocalBridgeToken(startTargetKey);
 	if (!token) return false;
 	if (isLocalBridgeWebFsActive() && getLocalBridgeAgent()) return true;
 
-	const cfg = loadLocalBridgeConfig();
-	if (cfg.transportMode === "relay") {
+	if (startTargetKey.startsWith("relay|")) {
 		hydrateLocalBridgeRuntime(emitWebEvent);
 		return true;
 	}
+
+	const isStillCurrent = (): boolean =>
+		!isLocalBridgeExplicitlyDeactivated() &&
+		getLocalBridgeTokenGeneration() === startTokenGen &&
+		getLocalBridgeTargetKey(loadLocalBridgeConfig()) === startTargetKey &&
+		getLocalBridgeToken(startTargetKey) === token;
 
 	const fetchImpl = opts.fetchImpl ?? fetch;
 	const timeoutMs = opts.timeoutMs ?? BOOT_RECONNECT_TIMEOUT_MS;
@@ -68,7 +87,7 @@ async function reconnectPersistedLocalBridgeOnce(
 		const health = await probeLocalBridge(cfg.baseUrl, fetchImpl, {
 			signal: controller.signal,
 		});
-		if (health?.ok !== true) return false;
+		if (health?.ok !== true || !isStillCurrent()) return false;
 		const root = cfg.baseUrl.trim().replace(/\/+$/, "");
 		const res = await fetchImpl(`${root}/v1/fs/list?path=`, {
 			method: "GET",
@@ -79,11 +98,25 @@ async function reconnectPersistedLocalBridgeOnce(
 			signal: controller.signal,
 		});
 		if (res.status === 401) {
-			clearLocalBridgeToken();
+			if (isStillCurrent()) {
+				clearLocalBridgeTokenIfCurrent({
+					targetKey: startTargetKey,
+					generation: startTokenGen,
+					token,
+				});
+			}
 			return false;
 		}
-		if (!res.ok) return false;
+		if (!res.ok || !isStillCurrent()) return false;
 		hydrateLocalBridgeRuntime(emitWebEvent);
+		// Fire-and-forget: switch away from an adapter that is no longer
+		// installed on this device. Never blocks or fails boot.
+		void ensureAvailableLocalBridgeAdapter({
+			baseUrl: cfg.baseUrl,
+			token,
+			fetchImpl,
+			shouldCommit: isStillCurrent,
+		}).catch(() => {});
 		return true;
 	} catch {
 		return false;

@@ -4,6 +4,17 @@ import { PERSISTENT_CONTEXT_TYPES, useAppStore } from "../../stores/app";
 
 const APP_CONTEXT_MESSAGE = "naia-app:context";
 export const APP_CONTEXT_CLEARED_MESSAGE = "naia-app:context-cleared";
+/** 카드 앱이 기존 설정 화면을 여는 좁은 호스트 동작. 허용 탭·초점·복귀 앱만 받는다. */
+export const OPEN_SETTINGS_TAB_MESSAGE = "naia-app:open-settings-tab";
+const OPEN_SETTINGS_TABS = ["avatar", "persona"] as const;
+export type OpenSettingsTab = (typeof OPEN_SETTINGS_TABS)[number];
+const OPEN_SETTINGS_FOCUS = ["nva-manage", "theme-import"] as const;
+export type OpenSettingsFocus = (typeof OPEN_SETTINGS_FOCUS)[number];
+const OPEN_SETTINGS_RETURN_APPS = ["land.naia.charcard"] as const;
+const FOCUS_FOR_TAB: Record<OpenSettingsTab, readonly OpenSettingsFocus[]> = {
+	avatar: ["nva-manage", "theme-import"],
+	persona: ["theme-import"],
+};
 const MAX_TYPE_LENGTH = 64;
 const MAX_CONTEXT_JSON_CHARS = 32_000;
 const TAG = "InstalledAppContextBridge";
@@ -152,6 +163,17 @@ export function installInstalledAppContextBridge(
 					prevState.activeAppContext.type === lastPushedType));
 		if (!prevOwned) return;
 
+		// Home and settings may temporarily cover the card library. The
+		// same authorized role remains live in chat, so do not tell its frame
+		// that roleplay ended until the shell actually releases the context.
+		if (
+			ownerAppId === "land.naia.charcard" &&
+			state.activeAppContextOwnerId === ownerAppId &&
+			state.activeAppContext?.type === "charcard" &&
+			state.activeAppContext === prevState.activeAppContext &&
+			(state.activeApp === null || state.activeApp === "settings")
+		) return;
+
 		const stillOwned =
 			state.activeAppContext !== null &&
 			state.activeApp === ownerAppId &&
@@ -168,21 +190,93 @@ export function installInstalledAppContextBridge(
 		}
 	});
 
-	const onMessage = (event: MessageEvent) => {
+	function isTrustedFrameMessage(event: MessageEvent): boolean {
 		const contentWindow = frame.contentWindow;
-		if (!contentWindow || event.source !== contentWindow) return;
+		if (!contentWindow || event.source !== contentWindow) return false;
 		if (isOpaqueSandboxFrame(frame)) {
-			if (event.origin !== "null") return;
-		} else {
-			const origin = resolveFrameTargetOrigin(frame, htmlEntry);
-			if (origin === "*" || event.origin !== origin) return;
+			return event.origin === "null";
 		}
+		const origin = resolveFrameTargetOrigin(frame, htmlEntry);
+		if (origin === "*") return false;
+		return event.origin === origin;
+	}
+
+	function isActiveOwnerApp(): boolean {
+		if (!ownerAppId) return false;
+		return useAppStore.getState().activeApp === ownerAppId;
+	}
+
+	const onMessage = (event: MessageEvent) => {
+		if (!isTrustedFrameMessage(event)) return;
 		const payload = event.data;
-		if (
-			typeof payload !== "object" ||
-			payload === null ||
-			payload.type !== APP_CONTEXT_MESSAGE
-		) {
+		if (typeof payload !== "object" || payload === null) {
+			return;
+		}
+		if (payload.type === OPEN_SETTINGS_TAB_MESSAGE) {
+			// 검증되지 않은 iframe 데이터를 받지 않는다: 허용 탭·초점·복귀 앱만,
+			// 활성 앱의 프레임에서만, 기존 설정 열기로만 연결한다.
+			const record = payload as Record<string, unknown>;
+			const tab = record.tab;
+			if (
+				typeof tab !== "string" ||
+				!(OPEN_SETTINGS_TABS as readonly string[]).includes(tab)
+			) {
+				Logger.warn(TAG, "rejected open-settings-tab request", {
+					appId: ownerAppId,
+				});
+				return;
+			}
+			const typedTab = tab as OpenSettingsTab;
+			const focusRaw = record.focus;
+			let focus: OpenSettingsFocus | null = null;
+			if (focusRaw !== undefined && focusRaw !== null) {
+				if (
+					typeof focusRaw !== "string" ||
+					!(OPEN_SETTINGS_FOCUS as readonly string[]).includes(focusRaw) ||
+					!FOCUS_FOR_TAB[typedTab].includes(focusRaw as OpenSettingsFocus)
+				) {
+					Logger.warn(TAG, "rejected open-settings-tab focus", {
+						appId: ownerAppId,
+					});
+					return;
+				}
+				focus = focusRaw as OpenSettingsFocus;
+			}
+			const returnRaw = record.returnApp;
+			let returnApp: string | null = null;
+			if (returnRaw !== undefined && returnRaw !== null) {
+				if (
+					typeof returnRaw !== "string" ||
+					!(OPEN_SETTINGS_RETURN_APPS as readonly string[]).includes(
+						returnRaw,
+					) ||
+					returnRaw !== ownerAppId
+				) {
+					Logger.warn(TAG, "rejected open-settings-tab returnApp", {
+						appId: ownerAppId,
+					});
+					return;
+				}
+				returnApp = returnRaw;
+			}
+			if (!isActiveOwnerApp()) {
+				Logger.debug(TAG, "ignoring open-settings-tab from inactive app", {
+					ownerAppId,
+				});
+				return;
+			}
+			Logger.debug(TAG, "opening settings tab for installed app", {
+				appId: ownerAppId,
+				tab,
+				focus,
+				returnApp,
+			});
+			useAppStore
+				.getState()
+				.openSettingsTab(typedTab, { focus, returnApp });
+			return;
+		}
+		if (payload.type !== APP_CONTEXT_MESSAGE) {
 			return;
 		}
 

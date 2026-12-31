@@ -1,3 +1,4 @@
+import { ShellIcon } from "../../components/ShellIcon";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -212,7 +213,7 @@ export function MarkdownPreview({
 								}}
 							>
 								{children}
-								{external ? <span aria-hidden="true"> ↗</span> : null}
+								{external ? <span aria-hidden="true"> <ShellIcon name="externalLink" size={17} /></span> : null}
 							</a>
 						);
 					},

@@ -1,9 +1,11 @@
 import { mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 
 const SHOTS_DIR =
 	process.env.E2E_SHOTS_DIR ||
-	"/data/alpha-scratch/shell-mobile-overhaul/e2e-shots";
+	join(tmpdir(), "naia-mobile-music-perf-e2e-shots");
 mkdirSync(SHOTS_DIR, { recursive: true });
 
 if (process.env.PLAYWRIGHT_CHROME_PATH) {

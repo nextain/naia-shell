@@ -76,6 +76,7 @@ vi.mock("../web-runtime/web-fs", () => ({
 			memory.set(p, v);
 		},
 	}),
+	subscribeLocalBridgeWebFs: () => () => {},
 }));
 
 beforeEach(() => {
@@ -351,7 +352,7 @@ describe("S3 kiosk isolation", () => {
 			model: "gpt-5.6-luna",
 		});
 	});
-	it("forces ttsProvider to browser in ordinary web mode when kiosk demo flag is OFF", () => {
+	it("forces ttsProvider to pulip in ordinary web mode when kiosk demo flag is OFF", () => {
 		setWebAssetsModeForTests(true);
 		vi.stubEnv("VITE_NAIA_KIOSK_DEMO", "0");
 		saveConfig({
@@ -359,11 +360,11 @@ describe("S3 kiosk isolation", () => {
 			model: "gemini-3-flash-preview",
 			apiKey: "",
 			ttsProvider: "naia-local-voice",
-			vllmTtsHost: "https://bc250-0-voice.nextain.io",
+			vllmTtsHost: "https://voice.example.test",
 			ttsVoice: "naia-default",
 		});
 		const loaded = loadConfig()!;
-		expect(loaded.ttsProvider).toBe("browser");
+		expect(loaded.ttsProvider).toBe("pulip");
 	});
 	it("keeps Naia Cloud TTS (onboarding DragonHD voice) in ordinary web mode", () => {
 		setWebAssetsModeForTests(true);
@@ -456,9 +457,15 @@ describe("S3 kiosk isolation", () => {
 			nvaModel: WEB_DEFAULT_NVA,
 		});
 		expect(resolveShellAvatarSelection(null)).toEqual({
+			avatarProvider: "naia-video-avatar",
+			nvaModel: WEB_DEFAULT_NVA,
+		});
+		setWebAssetsModeForTests(false);
+		expect(resolveShellAvatarSelection(null)).toEqual({
 			avatarProvider: "vrm",
 			nvaModel: "",
 		});
+		setWebAssetsModeForTests(null);
 		const normalLayout = resolveInitialShellChatLayout(800);
 		expect(normalLayout).toEqual({
 			naiaWidth: DEFAULT_SHELL_NAIA_WIDTH,

@@ -3,11 +3,37 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { validateAdapterId } from "./adapter-registry.js";
 import { type AdapterId, type ChatMessage, validateSessionId } from "./adapters.js";
+import type { MasterHeartbeatAck, MasterFencedFrame, MasterChangedFrame, MasterReleaseFrame, MasterReleaseAckFrame } from "./master-lease.js";
+
+export interface MasterHeartbeatFrame {
+	type: "master_heartbeat";
+	accountId: string;
+	bridgeId: string;
+	heartbeatSeq: number;
+	masterEpoch: number;
+}
+
+export { DEFAULT_MASTER_LEASE_TTL_MS, MASTER_LEASE_RENEW_INTERVAL_MS, MASTER_LEASE_SAFETY_MARGIN_MS, SUSPEND_JUMP_THRESHOLD_MS } from "./master-lease.js";
+export type { AccountMasterLease, MasterHeartbeatRequest, MasterHeartbeatAck, MasterFencedFrame, MasterChangedFrame, MasterReleaseFrame, MasterReleaseAckFrame, MasterEpochStore, MasterLeaseClientState } from "./master-lease.js";
+
+interface MasterLeaseFields {
+ accountId?: string; role?: string; takeover?: boolean; takeoverProof?: string;
+ lastEpoch?: number; heartbeatSeq?: number; masterEpoch?: number; leaseTtlMs?: number; serverRemainingMs?: number;
+}
 
 /**
  * Maximum allowed relay frame size in UTF-8 bytes (1 MiB).
  */
 export const MAX_RELAY_FRAME_BYTES = 1_048_576;
+
+/**
+ * Maximum allowed P2P signaling frame size in UTF-8 bytes (32 KiB).
+ * Signaling-only control plane cap — bulk data MUST NEVER traverse signaling frames.
+ */
+export const MAX_P2P_SIGNALING_BYTES = 32 * 1024;
+
+export const MAX_P2P_CANDIDATES = 16;
+export const MAX_P2P_STUN_URLS = 8;
 
 /**
  * Maximum raw payload bytes per RPC chunk frame (64 KiB).
@@ -55,6 +81,152 @@ const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
 const BASE64_STRICT_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const NONCE_HEX_RE = /^[0-9a-f]{32,128}$/i;
+const P2P_SESSION_ID_RE = /^[a-zA-Z0-9._:-]{4,128}$/;
+const STUN_URL_RE = /^stuns?:[a-zA-Z0-9.-]+(?::\d{1,5})?$/;
+const STRICT_IPV4_OCTET_RE = /^(?:0|[1-9]\d{0,2})$/;
+
+export type DirectCandidateKind = "lan" | "tailscale";
+
+export interface DirectCandidate {
+	kind: DirectCandidateKind;
+	url: string;
+	priority: number;
+}
+
+/**
+ * Classifies a canonical dotted-quad IPv4 address for direct bridge upgrades:
+ * - RFC1918 private LAN (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) -> `"lan"`
+ * - CGNAT / Tailscale (`100.64.0.0/10`) -> `"tailscale"`
+ * - Loopback, link-local, public, multicast, IPv6, or invalid -> `null`
+ */
+export function classifyDirectIp(ip: string): DirectCandidateKind | null {
+	if (typeof ip !== "string" || ip.length < 7 || ip.length > 15) {
+		return null;
+	}
+	const parts = ip.split(".");
+	if (parts.length !== 4) return null;
+	const octets: number[] = [];
+	for (const part of parts) {
+		if (!STRICT_IPV4_OCTET_RE.test(part)) return null;
+		const n = Number(part);
+		if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+		octets.push(n);
+	}
+	const [a, b] = octets;
+	// RFC1918 LAN
+	if (a === 10) return "lan";
+	if (a === 172 && b >= 16 && b <= 31) return "lan";
+	if (a === 192 && b === 168) return "lan";
+	// CGNAT 100.64.0.0/10 (Tailscale)
+	if (a === 100 && b >= 64 && b <= 127) return "tailscale";
+	return null;
+}
+
+/**
+ * Validates a direct-upgrade candidate URL strictly:
+ * - Only `http:` or `https:` schemes
+ * - Zero embedded credentials, query string, fragment, backslashes, or non-root path
+ * - Canonical IPv4 host matching RFC1918 (`"lan"`) or CGNAT (`"tailscale"`)
+ * - If `expectedKind` is provided, the IP classification must match it exactly
+ */
+export function validateDirectCandidateUrl(
+	rawUrl: unknown,
+	expectedKind?: DirectCandidateKind,
+): { ok: true; kind: DirectCandidateKind; url: string } | { ok: false; message: string } {
+	if (typeof rawUrl !== "string" || rawUrl.length === 0 || rawUrl.length > 256) {
+		return { ok: false, message: "Candidate URL must be a non-empty string (<= 256 chars)" };
+	}
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: explicitly reject ASCII control chars and whitespace
+	if (/[\x00-\x20\x7f]/.test(rawUrl)) {
+		return { ok: false, message: "Candidate URL must not contain whitespace or control characters" };
+	}
+	if (rawUrl.includes("@") || rawUrl.includes("?") || rawUrl.includes("#") || rawUrl.includes("\\")) {
+		return { ok: false, message: "Candidate URL must not contain credentials, query, fragment, or backslashes" };
+	}
+	let parsed: URL;
+	try {
+		parsed = new URL(rawUrl);
+	} catch {
+		return { ok: false, message: "Candidate URL is malformed" };
+	}
+	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+		return { ok: false, message: "Candidate URL protocol must be http: or https:" };
+	}
+	if (parsed.username !== "" || parsed.password !== "") {
+		return { ok: false, message: "Candidate URL must not contain embedded credentials" };
+	}
+	if (parsed.search !== "" || parsed.hash !== "") {
+		return { ok: false, message: "Candidate URL must not contain query or fragment" };
+	}
+	if (parsed.pathname !== "/" && parsed.pathname !== "") {
+		return { ok: false, message: "Candidate URL must not contain a path" };
+	}
+
+	const rawAuthority = rawUrl.slice(`${parsed.protocol}//`.length).replace(/\/$/, "");
+	const defaultPort = parsed.protocol === "https:" ? "443" : "80";
+	const canonicalAuthority = parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
+	const canonicalWithDefaultPort = `${parsed.hostname}:${defaultPort}`;
+	if (rawAuthority !== canonicalAuthority && rawAuthority !== canonicalWithDefaultPort) {
+		return { ok: false, message: "Candidate URL host must be a canonical IPv4 address" };
+	}
+
+	if (parsed.port !== "") {
+		const portNum = Number(parsed.port);
+		if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+			return { ok: false, message: "Candidate URL port is out of range" };
+		}
+	}
+
+	const kind = classifyDirectIp(parsed.hostname);
+	if (!kind) {
+		return { ok: false, message: "Candidate URL host must be a private LAN or Tailscale IPv4 address" };
+	}
+	if (expectedKind !== undefined && kind !== expectedKind) {
+		return {
+			ok: false,
+			message: `Candidate URL host classification '${kind}' does not match declared kind '${expectedKind}'`,
+		};
+	}
+
+	return {
+		ok: true,
+		kind,
+		url: `${parsed.protocol}//${canonicalAuthority}`,
+	};
+}
+
+export function validateDirectCandidate(value: unknown): value is DirectCandidate {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+	const rec = value as Record<string, unknown>;
+	if (rec.kind !== "lan" && rec.kind !== "tailscale") return false;
+	if (
+		typeof rec.priority !== "number" ||
+		!Number.isFinite(rec.priority) ||
+		rec.priority < 0 ||
+		rec.priority > 10_000
+	) {
+		return false;
+	}
+	const urlCheck = validateDirectCandidateUrl(rec.url, rec.kind);
+	return urlCheck.ok;
+}
+
+export function validateP2pSessionId(value: unknown): value is string {
+	return typeof value === "string" && P2P_SESSION_ID_RE.test(value);
+}
+
+export function validateStunUrl(value: unknown): value is string {
+	if (typeof value !== "string" || value.length === 0 || value.length > 256) {
+		return false;
+	}
+	if (!STUN_URL_RE.test(value)) return false;
+	const portMatch = value.match(/:(\d+)$/);
+	if (portMatch) {
+		const port = Number(portMatch[1]);
+		if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+	}
+	return true;
+}
 const BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
 
 function rfc4648LowercaseBase32(bytes: Uint8Array): string {
@@ -318,7 +490,7 @@ export interface BridgeChallengeFrame {
 	ts: number;
 }
 
-export interface BridgeRegisterFrame {
+export interface BridgeRegisterFrame extends MasterLeaseFields {
 	type: "bridge_register";
 	bridgeId: string;
 	pairingCodeHash: string;
@@ -329,9 +501,15 @@ export interface BridgeRegisterFrame {
 	signatureAlg?: BridgeSignatureAlg;
 	nonce?: string;
 	ts?: number;
+	accountToken?: string;
+	deviceName?: string;
+	platform?: string;
+	localUrls?: string[];
+	autoRole?: boolean;
+	autoStandbyOnConflict?: boolean;
 }
 
-export interface BridgeRegisteredFrame {
+export interface BridgeRegisteredFrame extends MasterLeaseFields {
 	type: "bridge_registered";
 	bridgeId: string;
 	sessionId: string;
@@ -347,6 +525,11 @@ export interface ClientPairFrame {
 	type: "client_pair";
 	bridgeId: string;
 	code: string;
+	accountToken?: string;
+	deviceName?: string;
+	platform?: "pc" | "mobile" | "web";
+	authMode?: "code" | "account_verified";
+	verifiedAccountId?: string;
 	clientId?: string;
 	clientIp?: string;
 }
@@ -396,6 +579,7 @@ export interface ChatErrorFrame {
 	requestId: string;
 	code: string;
 	message: string;
+	retryable?: boolean;
 }
 
 export interface ChatAbortFrame {
@@ -406,7 +590,7 @@ export interface ChatAbortFrame {
 
 export type RpcBodyEncoding = "json" | "base64" | "chunked";
 
-export interface RpcRequestFrame {
+export interface RpcRequestFrame extends MasterLeaseFields {
 	type: "rpc_request";
 	requestId: string;
 	token: string;
@@ -418,7 +602,7 @@ export interface RpcRequestFrame {
 	stream?: boolean;
 }
 
-export interface RpcRequestChunkFrame {
+export interface RpcRequestChunkFrame extends MasterLeaseFields {
 	type: "rpc_request_chunk";
 	requestId: string;
 	request_id: string;
@@ -429,7 +613,7 @@ export interface RpcRequestChunkFrame {
 	sha256?: string;
 }
 
-export interface RpcResponseFrame {
+export interface RpcResponseFrame extends MasterLeaseFields {
 	type: "rpc_response";
 	requestId: string;
 	status: number;
@@ -438,7 +622,7 @@ export interface RpcResponseFrame {
 	bodyEncoding?: RpcBodyEncoding;
 }
 
-export interface RpcResponseChunkFrame {
+export interface RpcResponseChunkFrame extends MasterLeaseFields {
 	type: "rpc_response_chunk";
 	requestId: string;
 	request_id: string;
@@ -454,17 +638,20 @@ export type RpcStreamEventType =
 	| "stderr"
 	| "delta"
 	| "tool"
+	| "tool_call"
+	| "tool_cancel"
+	| "approval_request"
 	| "done"
 	| "error";
 
-export interface RpcChunkFrame {
+export interface RpcChunkFrame extends MasterLeaseFields {
 	type: "rpc_chunk";
 	requestId: string;
 	event: RpcStreamEventType;
 	data: unknown;
 }
 
-export interface RpcAbortFrame {
+export interface RpcAbortFrame extends MasterLeaseFields {
 	type: "rpc_abort";
 	requestId: string;
 	token: string;
@@ -480,7 +667,71 @@ export interface PongFrame {
 	ts: number;
 }
 
+export interface P2pCandidatesFrame {
+	type: "p2p_candidates";
+	sessionId: string;
+	bridgeId: string;
+	publicKey: string;
+	alg: BridgeSignatureAlg;
+	masterEpoch: number;
+	candidates: DirectCandidate[];
+	stunUrls?: string[];
+}
+
+export interface P2pOfferFrame {
+	type: "p2p_offer";
+	sessionId: string;
+	bridgeId: string;
+	sdp: string;
+}
+
+export interface P2pAnswerFrame {
+	type: "p2p_answer";
+	sessionId: string;
+	bridgeId: string;
+	sdp: string;
+}
+
+export interface P2pIceCandidateFrame {
+	type: "p2p_ice_candidate";
+	sessionId: string;
+	bridgeId: string;
+	candidate: string;
+	sdpMid?: string | null;
+	sdpMLineIndex?: number | null;
+}
+
+export interface P2pCloseFrame {
+	type: "p2p_close";
+	sessionId: string;
+	bridgeId: string;
+	reason?: string;
+}
+
+export type P2pSignalingFrame =
+	| P2pCandidatesFrame
+	| P2pOfferFrame
+	| P2pAnswerFrame
+	| P2pIceCandidateFrame
+	| P2pCloseFrame;
+
+export function isP2pSignalingFrame(frame: RelayFrame): frame is P2pSignalingFrame {
+	return (
+		frame.type === "p2p_candidates" ||
+		frame.type === "p2p_offer" ||
+		frame.type === "p2p_answer" ||
+		frame.type === "p2p_ice_candidate" ||
+		frame.type === "p2p_close"
+	);
+}
+
 export type RelayFrame =
+	| MasterHeartbeatFrame
+	| MasterHeartbeatAck
+	| MasterFencedFrame
+	| MasterChangedFrame
+	| MasterReleaseFrame
+	| MasterReleaseAckFrame
 	| BridgeChallengeFrame
 	| BridgeRegisterFrame
 	| BridgeRegisteredFrame
@@ -498,11 +749,17 @@ export type RelayFrame =
 	| RpcResponseChunkFrame
 	| RpcChunkFrame
 	| RpcAbortFrame
+	| P2pCandidatesFrame
+	| P2pOfferFrame
+	| P2pAnswerFrame
+	| P2pIceCandidateFrame
+	| P2pCloseFrame
 	| PingFrame
 	| PongFrame;
 
 export type RelayParseErrorCode =
 	| "frame_too_large"
+	| "signaling_frame_too_large"
 	| "invalid_json"
 	| "invalid_frame"
 	| "disallowed_credential_field";
@@ -599,6 +856,9 @@ function isValidRpcStreamEvent(value: unknown): value is RpcStreamEventType {
 		value === "stderr" ||
 		value === "delta" ||
 		value === "tool" ||
+		value === "tool_call" ||
+		value === "tool_cancel" ||
+		value === "approval_request" ||
 		value === "done" ||
 		value === "error"
 	);
@@ -908,8 +1168,35 @@ export function parseRelayFrame(
 		};
 	}
 
+	const nonnegative = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+	const account = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 128;
+	const optional = (key: string, check: (v: unknown) => boolean) => obj[key] === undefined || check(obj[key]);
+	const leaseFields = (keys: string[]) => Object.fromEntries(keys.filter(k => obj[k] !== undefined).map(k => [k, obj[k]])) as MasterLeaseFields;
+	const validLeaseFields = (keys: string[], allowAutoRole = false) => keys.every(k => optional(k, k === "accountId" ? account : k === "role" ? v => v === "master" || v === "standby" || (allowAutoRole && v === "auto") : k === "takeover" ? v => typeof v === "boolean" : k === "takeoverProof" ? v => typeof v === "string" && v.length <= 512 : nonnegative));
+	const invalidLease = () => ({ ok: false as const, code: "invalid_frame" as const, message: "Invalid master lease frame" });
+	const registerKeys = ["accountId", "role", "takeover", "takeoverProof", "lastEpoch", "heartbeatSeq"];
+	const registeredKeys = ["accountId", "role", "masterEpoch", "heartbeatSeq", "leaseTtlMs", "serverRemainingMs"];
 	const type = obj.type;
 	switch (type) {
+		case "master_heartbeat":
+		case "master_release":
+		case "master_changed": {
+			if (!account(obj.accountId) || !validateBridgeId(obj.bridgeId) || !nonnegative(obj.masterEpoch) || (type === "master_heartbeat" && !nonnegative(obj.heartbeatSeq))) return invalidLease();
+			if (type === "master_heartbeat") return { ok: true, frame: { type, accountId: obj.accountId, bridgeId: obj.bridgeId, masterEpoch: obj.masterEpoch, heartbeatSeq: obj.heartbeatSeq as number } };
+			return { ok: true, frame: { type, accountId: obj.accountId, bridgeId: obj.bridgeId, masterEpoch: obj.masterEpoch } };
+		}
+		case "heartbeat_ack": {
+			if (!nonnegative(obj.heartbeatSeq) || !nonnegative(obj.masterEpoch) || !nonnegative(obj.leaseTtlMs) || !nonnegative(obj.serverRemainingMs)) return invalidLease();
+			return { ok: true, frame: { type, heartbeatSeq: obj.heartbeatSeq, masterEpoch: obj.masterEpoch, leaseTtlMs: obj.leaseTtlMs, serverRemainingMs: obj.serverRemainingMs } };
+		}
+		case "master_fenced": {
+			if (!nonnegative(obj.currentEpoch) || !isNonEmptyString(obj.reason)) return invalidLease();
+			return { ok: true, frame: { type, currentEpoch: obj.currentEpoch, reason: obj.reason } };
+		}
+		case "master_release_ack": {
+			if (!nonnegative(obj.masterEpoch)) return invalidLease();
+			return { ok: true, frame: { type, masterEpoch: obj.masterEpoch } };
+		}
 		case "bridge_challenge": {
 			if (
 				typeof obj.nonce !== "string" ||
@@ -934,6 +1221,43 @@ export function parseRelayFrame(
 		}
 
 		case "bridge_register": {
+			if (!validLeaseFields(registerKeys, true)) return invalidLease();
+			if (
+				obj.accountToken !== undefined &&
+				(typeof obj.accountToken !== "string" ||
+					obj.accountToken.length === 0 ||
+					obj.accountToken.length > 4096 ||
+					!/^[\x21-\x7e]+$/.test(obj.accountToken))
+			) {
+				return { ok: false, code: "invalid_frame", message: "Invalid bridge_register accountToken" };
+			}
+			if (obj.deviceName !== undefined && (typeof obj.deviceName !== "string" || obj.deviceName.length > 128)) {
+				return { ok: false, code: "invalid_frame", message: "Invalid bridge_register deviceName" };
+			}
+			if (obj.platform !== undefined && (typeof obj.platform !== "string" || obj.platform.length > 32)) {
+				return { ok: false, code: "invalid_frame", message: "Invalid bridge_register platform" };
+			}
+			if (
+				obj.localUrls !== undefined &&
+				(!Array.isArray(obj.localUrls) ||
+					obj.localUrls.length > 8 ||
+					!obj.localUrls.every((u) => typeof u === "string" && u.length <= 256))
+			) {
+				return { ok: false, code: "invalid_frame", message: "Invalid bridge_register localUrls" };
+			}
+			if (obj.autoRole !== undefined && typeof obj.autoRole !== "boolean") {
+				return { ok: false, code: "invalid_frame", message: "Invalid bridge_register autoRole" };
+			}
+			if (
+				obj.autoStandbyOnConflict !== undefined &&
+				typeof obj.autoStandbyOnConflict !== "boolean"
+			) {
+				return {
+					ok: false,
+					code: "invalid_frame",
+					message: "Invalid bridge_register autoStandbyOnConflict",
+				};
+			}
 			const hasAlg = obj.pairingCodeHashAlg !== undefined;
 			if (hasAlg && !isSupportedPairingCodeHashAlg(obj.pairingCodeHashAlg)) {
 				return {
@@ -992,6 +1316,7 @@ export function parseRelayFrame(
 					pairingCodeHash: obj.pairingCodeHash,
 					...(declaredAlg !== undefined ? { pairingCodeHashAlg: declaredAlg } : {}),
 					protocolVersion: 1,
+					...leaseFields(registerKeys),
 					...(obj.publicKey !== undefined ? { publicKey: obj.publicKey } : {}),
 					...(obj.signature !== undefined ? { signature: obj.signature } : {}),
 					...(obj.signatureAlg !== undefined
@@ -999,11 +1324,20 @@ export function parseRelayFrame(
 						: {}),
 					...(obj.nonce !== undefined ? { nonce: obj.nonce } : {}),
 					...(obj.ts !== undefined ? { ts: obj.ts } : {}),
+					...(obj.accountToken !== undefined ? { accountToken: obj.accountToken } : {}),
+					...(obj.deviceName !== undefined ? { deviceName: obj.deviceName } : {}),
+					...(obj.platform !== undefined ? { platform: obj.platform } : {}),
+					...(obj.localUrls !== undefined ? { localUrls: obj.localUrls as string[] } : {}),
+					...(obj.autoRole !== undefined ? { autoRole: obj.autoRole } : {}),
+					...(obj.autoStandbyOnConflict !== undefined
+						? { autoStandbyOnConflict: obj.autoStandbyOnConflict }
+						: {}),
 				},
 			};
 		}
 
 		case "bridge_registered": {
+			if (!validLeaseFields(registeredKeys)) return invalidLease();
 			if (!validateBridgeId(obj.bridgeId) || !isNonEmptyString(obj.sessionId)) {
 				return {
 					ok: false,
@@ -1017,6 +1351,7 @@ export function parseRelayFrame(
 					type: "bridge_registered",
 					bridgeId: obj.bridgeId,
 					sessionId: obj.sessionId,
+					...leaseFields(registeredKeys),
 				},
 			};
 		}
@@ -1058,7 +1393,22 @@ export function parseRelayFrame(
 				!validateBridgeId(obj.bridgeId) ||
 				typeof obj.code !== "string" ||
 				!isOptionalString(obj.clientId) ||
-				!isOptionalString(obj.clientIp)
+				!isOptionalString(obj.clientIp) ||
+				(obj.accountToken !== undefined &&
+					(typeof obj.accountToken !== "string" ||
+						obj.accountToken.length === 0 ||
+						obj.accountToken.length > 4096 ||
+						!/^[\x21-\x7e]+$/.test(obj.accountToken))) ||
+				(obj.deviceName !== undefined &&
+					(typeof obj.deviceName !== "string" || obj.deviceName.length > 128)) ||
+				(obj.platform !== undefined &&
+					obj.platform !== "pc" &&
+					obj.platform !== "mobile" &&
+					obj.platform !== "web") ||
+				(obj.authMode !== undefined &&
+					obj.authMode !== "code" &&
+					obj.authMode !== "account_verified") ||
+				(obj.verifiedAccountId !== undefined && !account(obj.verifiedAccountId))
 			) {
 				return {
 					ok: false,
@@ -1072,6 +1422,11 @@ export function parseRelayFrame(
 					type: "client_pair",
 					bridgeId: obj.bridgeId,
 					code: obj.code,
+					...(obj.accountToken !== undefined ? { accountToken: obj.accountToken } : {}),
+					...(obj.deviceName !== undefined ? { deviceName: obj.deviceName } : {}),
+					...(obj.platform !== undefined ? { platform: obj.platform as "pc" | "mobile" | "web" } : {}),
+					...(obj.authMode !== undefined ? { authMode: obj.authMode as "code" | "account_verified" } : {}),
+					...(obj.verifiedAccountId !== undefined ? { verifiedAccountId: obj.verifiedAccountId } : {}),
 					...(obj.clientId !== undefined ? { clientId: obj.clientId } : {}),
 					...(obj.clientIp !== undefined ? { clientIp: obj.clientIp } : {}),
 				},
@@ -1201,7 +1556,8 @@ export function parseRelayFrame(
 			if (
 				!isNonEmptyString(obj.requestId) ||
 				!isNonEmptyString(obj.code) ||
-				typeof obj.message !== "string"
+				typeof obj.message !== "string" ||
+				(obj.retryable !== undefined && typeof obj.retryable !== "boolean")
 			) {
 				return {
 					ok: false,
@@ -1217,6 +1573,7 @@ export function parseRelayFrame(
 					requestId: obj.requestId,
 					code: obj.code,
 					message: obj.message,
+					...(obj.retryable !== undefined ? { retryable: obj.retryable } : {}),
 				},
 			};
 		}
@@ -1394,6 +1751,218 @@ export function parseRelayFrame(
 			};
 		}
 
+		case "p2p_candidates":
+		case "p2p_offer":
+		case "p2p_answer":
+		case "p2p_ice_candidate":
+		case "p2p_close": {
+			const signalingReqId =
+				typeof obj.sessionId === "string" && obj.sessionId.length > 0
+					? obj.sessionId
+					: requestId;
+			if (byteLength > MAX_P2P_SIGNALING_BYTES) {
+				return {
+					ok: false,
+					code: "signaling_frame_too_large",
+					message: `P2P signaling frame exceeds maximum size of ${MAX_P2P_SIGNALING_BYTES} bytes`,
+					requestId: signalingReqId,
+				};
+			}
+			if (!validateP2pSessionId(obj.sessionId) || !validateBridgeId(obj.bridgeId)) {
+				return {
+					ok: false,
+					code: "invalid_frame",
+					message: `Invalid ${type} frame: invalid sessionId or bridgeId`,
+					requestId: signalingReqId,
+				};
+			}
+
+			if (type === "p2p_candidates") {
+				if (
+					typeof obj.publicKey !== "string" ||
+					decodeRawEd25519PublicKey(obj.publicKey) === null ||
+					!isSupportedBridgeSignatureAlg(obj.alg) ||
+					!nonnegative(obj.masterEpoch) ||
+					!Array.isArray(obj.candidates) ||
+					obj.candidates.length > MAX_P2P_CANDIDATES
+				) {
+					return {
+						ok: false,
+						code: "invalid_frame",
+						message: "Invalid p2p_candidates frame",
+						requestId: obj.sessionId,
+					};
+				}
+				if (obj.bridgeId.startsWith("br_")) {
+					const derived = deriveBridgeIdFromPublicKey(obj.publicKey);
+					if (derived !== obj.bridgeId) {
+						return {
+							ok: false,
+							code: "invalid_frame",
+							message: "p2p_candidates publicKey does not match bridgeId",
+							requestId: obj.sessionId,
+						};
+					}
+				}
+				const normalizedCandidates: DirectCandidate[] = [];
+				for (const item of obj.candidates) {
+					if (!validateDirectCandidate(item)) {
+						return {
+							ok: false,
+							code: "invalid_frame",
+							message: "Invalid candidate in p2p_candidates frame",
+							requestId: obj.sessionId,
+						};
+					}
+					const checked = validateDirectCandidateUrl(item.url, item.kind);
+					if (!checked.ok) {
+						return {
+							ok: false,
+							code: "invalid_frame",
+							message: checked.message,
+							requestId: obj.sessionId,
+						};
+					}
+					normalizedCandidates.push({
+						kind: item.kind,
+						url: checked.url,
+						priority: item.priority,
+					});
+				}
+				if (obj.stunUrls !== undefined) {
+					if (
+						!Array.isArray(obj.stunUrls) ||
+						obj.stunUrls.length > MAX_P2P_STUN_URLS ||
+						!obj.stunUrls.every((u) => validateStunUrl(u))
+					) {
+						return {
+							ok: false,
+							code: "invalid_frame",
+							message: "Invalid stunUrls in p2p_candidates frame",
+							requestId: obj.sessionId,
+						};
+					}
+				}
+				return {
+					ok: true,
+					frame: {
+						type: "p2p_candidates",
+						sessionId: obj.sessionId,
+						bridgeId: obj.bridgeId,
+						publicKey: obj.publicKey,
+						alg: obj.alg,
+						masterEpoch: obj.masterEpoch,
+						candidates: normalizedCandidates,
+						...(obj.stunUrls !== undefined ? { stunUrls: obj.stunUrls as string[] } : {}),
+					},
+				};
+			}
+
+			if (type === "p2p_offer" || type === "p2p_answer") {
+				if (
+					typeof obj.sdp !== "string" ||
+					obj.sdp.trim().length === 0 ||
+					obj.sdp.includes("\0") ||
+					Buffer.byteLength(obj.sdp, "utf8") > MAX_P2P_SIGNALING_BYTES
+				) {
+					return {
+						ok: false,
+						code: "invalid_frame",
+						message: `Invalid ${type} frame: invalid sdp`,
+						requestId: obj.sessionId,
+					};
+				}
+				return {
+					ok: true,
+					frame: {
+						type,
+						sessionId: obj.sessionId,
+						bridgeId: obj.bridgeId,
+						sdp: obj.sdp,
+					},
+				};
+			}
+
+			if (type === "p2p_ice_candidate") {
+				if (
+					typeof obj.candidate !== "string" ||
+					obj.candidate.includes("\0") ||
+					Buffer.byteLength(obj.candidate, "utf8") > 4096
+				) {
+					return {
+						ok: false,
+						code: "invalid_frame",
+						message: "Invalid p2p_ice_candidate frame: invalid candidate",
+						requestId: obj.sessionId,
+					};
+				}
+				if (
+					obj.sdpMid !== undefined &&
+					obj.sdpMid !== null &&
+					// biome-ignore lint/suspicious/noControlCharactersInRegex: reject ASCII control chars in sdpMid
+					(typeof obj.sdpMid !== "string" || obj.sdpMid.length > 128 || /[\x00-\x1f\x7f]/.test(obj.sdpMid))
+				) {
+					return {
+						ok: false,
+						code: "invalid_frame",
+						message: "Invalid p2p_ice_candidate frame: invalid sdpMid",
+						requestId: obj.sessionId,
+					};
+				}
+				if (
+					obj.sdpMLineIndex !== undefined &&
+					obj.sdpMLineIndex !== null &&
+					(typeof obj.sdpMLineIndex !== "number" ||
+						!Number.isSafeInteger(obj.sdpMLineIndex) ||
+						obj.sdpMLineIndex < 0 ||
+						obj.sdpMLineIndex > 65535)
+				) {
+					return {
+						ok: false,
+						code: "invalid_frame",
+						message: "Invalid p2p_ice_candidate frame: invalid sdpMLineIndex",
+						requestId: obj.sessionId,
+					};
+				}
+				return {
+					ok: true,
+					frame: {
+						type: "p2p_ice_candidate",
+						sessionId: obj.sessionId,
+						bridgeId: obj.bridgeId,
+						candidate: obj.candidate,
+						...(obj.sdpMid !== undefined ? { sdpMid: obj.sdpMid as string | null } : {}),
+						...(obj.sdpMLineIndex !== undefined
+							? { sdpMLineIndex: obj.sdpMLineIndex as number | null }
+							: {}),
+					},
+				};
+			}
+
+			// p2p_close
+			if (
+				obj.reason !== undefined &&
+				// biome-ignore lint/suspicious/noControlCharactersInRegex: reject ASCII control chars in reason
+				(typeof obj.reason !== "string" || obj.reason.length > 256 || /[\x00-\x1f\x7f]/.test(obj.reason))
+			) {
+				return {
+					ok: false,
+					code: "invalid_frame",
+					message: "Invalid p2p_close frame: invalid reason",
+					requestId: obj.sessionId,
+				};
+			}
+			return {
+				ok: true,
+				frame: {
+					type: "p2p_close",
+					sessionId: obj.sessionId,
+					bridgeId: obj.bridgeId,
+					...(obj.reason !== undefined ? { reason: obj.reason as string } : {}),
+				},
+			};
+		}
+
 		case "ping": {
 			if (typeof obj.ts !== "number" || !Number.isFinite(obj.ts)) {
 				return {
@@ -1430,4 +1999,46 @@ export function parseRelayFrame(
 				requestId,
 			};
 	}
+}
+
+export type P2pSignalingParseResult =
+	| { ok: true; frame: P2pSignalingFrame }
+	| {
+			ok: false;
+			code: RelayParseErrorCode;
+			message: string;
+			requestId?: string;
+	  };
+
+/**
+ * Strictly parses and validates a standalone P2P signaling frame enforcing the
+ * `<= 32 KiB` (`MAX_P2P_SIGNALING_BYTES`) control-plane size cap.
+ */
+export function parseP2pSignalingFrame(
+	raw: string | Buffer,
+	maxBytes: number = MAX_P2P_SIGNALING_BYTES,
+): P2pSignalingParseResult {
+	const effectiveCap = Math.min(maxBytes, MAX_P2P_SIGNALING_BYTES);
+	const byteLength = Buffer.isBuffer(raw)
+		? raw.byteLength
+		: Buffer.byteLength(raw, "utf8");
+	if (byteLength > effectiveCap) {
+		return {
+			ok: false,
+			code: "signaling_frame_too_large",
+			message: `P2P signaling frame exceeds maximum size of ${effectiveCap} bytes`,
+		};
+	}
+	const parsed = parseRelayFrame(raw, MAX_RELAY_FRAME_BYTES);
+	if (!parsed.ok) {
+		return parsed;
+	}
+	if (!isP2pSignalingFrame(parsed.frame)) {
+		return {
+			ok: false,
+			code: "invalid_frame",
+			message: `Expected P2P signaling frame, received '${parsed.frame.type}'`,
+		};
+	}
+	return { ok: true, frame: parsed.frame };
 }

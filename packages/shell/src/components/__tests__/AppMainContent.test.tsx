@@ -172,8 +172,8 @@ describe("AppMainContent titlebar web/desktop mode", () => {
 			if (portrait) {
 				expect(card).not.toBeVisible();
 				expect(sheet).toHaveAttribute("data-mobile-sheet", "half");
-				fireEvent.click(screen.getByRole("button", { name: "Menu" }));
-				fireEvent.click(screen.getByTestId("web-character-card-mobile-btn"));
+				fireEvent.click(screen.getByTestId("web-home-narrow-apps-btn"));
+				fireEvent.click(screen.getByTestId(`web-home-dialog-open-${CHARCARD_APP_ID}`));
 				expect(card).toBeVisible();
 				expect(screen.getByTestId("hosted-card")).toBe(card);
 			} else {
@@ -216,16 +216,33 @@ describe("AppMainContent titlebar web/desktop mode", () => {
 		}
 	});
 
-	it("shows only the speech action for the current state", () => {
+	it("shows only the speech action for the current state (non-web menu; web moves it to Settings Avatar)", () => {
+		// UC-WEB-COMPANION-1219: the web narrow menu no longer duplicates the
+		// TTS toggle — it lives in Settings › Avatar. Non-web keeps it here.
 		setWebAssetsModeForTests(true);
 		useAppStore.setState({ ttsEnabled: false });
 		render(<AppMainContent {...baseProps({ naiaVisible: true })} />);
-		fireEvent.click(screen.getByRole("button", { name: "Menu" }));
-		expect(screen.getByRole("button", { name: t("ai.ttsOff") })).toBeTruthy();
-		expect(screen.queryByRole("button", { name: t("ai.ttsOn") })).toBeNull();
-		act(() => useAppStore.setState({ ttsEnabled: true }));
-		expect(screen.getByRole("button", { name: t("ai.ttsOn") })).toBeTruthy();
+		expect(screen.queryByTestId("web-mobile-menu-trigger")).toBeNull();
 		expect(screen.queryByRole("button", { name: t("ai.ttsOff") })).toBeNull();
+		expect(screen.queryByRole("button", { name: t("ai.ttsOn") })).toBeNull();
+		cleanup();
+		setWebAssetsModeForTests(false);
+		const prevW = window.innerWidth;
+		const prevH = window.innerHeight;
+		Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
+		Object.defineProperty(window, "innerHeight", { configurable: true, value: 844 });
+		try {
+			render(<AppMainContent {...baseProps({ naiaVisible: true })} />);
+			fireEvent.click(screen.getByRole("button", { name: t("webHome.menuLabel") }));
+			expect(screen.getByRole("button", { name: t("ai.ttsOff") })).toBeTruthy();
+			expect(screen.queryByRole("button", { name: t("ai.ttsOn") })).toBeNull();
+			act(() => useAppStore.setState({ ttsEnabled: true }));
+			expect(screen.getByRole("button", { name: t("ai.ttsOn") })).toBeTruthy();
+			expect(screen.queryByRole("button", { name: t("ai.ttsOff") })).toBeNull();
+		} finally {
+			Object.defineProperty(window, "innerWidth", { configurable: true, value: prevW });
+			Object.defineProperty(window, "innerHeight", { configurable: true, value: prevH });
+		}
 	});
 
 	it("renders one background media layer and restores the fallback on video failure", () => {
@@ -280,8 +297,9 @@ describe("AppMainContent titlebar web/desktop mode", () => {
 		}
 	});
 
-	it("consolidates avatar corner buttons into a single Avatar icon that expands zoom, pan, and reset controls on click", () => {
-		setWebAssetsModeForTests(true);
+	it("consolidates avatar corner buttons into a single Avatar icon that expands zoom, pan, and reset controls on click (non-web; web moves them to Settings Avatar)", () => {
+		// UC-WEB-COMPANION-1219: the corner popover stays for non-web only.
+		setWebAssetsModeForTests(false);
 		const zoom = vi.fn();
 		const pan = vi.fn();
 		const reset = vi.fn();
@@ -408,7 +426,7 @@ describe("AppMainContent titlebar web/desktop mode", () => {
 		expect(localStorage.getItem("naia:railCollapsed")).toBe("false");
 	});
 
-	it("R10/R36: mobile menu includes a BGM toggle button that closes the menu and dispatches naia:bgm-toggle", async () => {
+	it("R10/R36: mobile app drawer includes a BGM toggle button that closes the menu and dispatches naia:bgm-toggle", async () => {
 		const { setLocale } = await import("../../lib/i18n");
 		setWebAssetsModeForTests(true);
 		const prevW = window.innerWidth;
@@ -420,14 +438,14 @@ describe("AppMainContent titlebar web/desktop mode", () => {
 		try {
 			await setLocale("ko");
 			render(<AppMainContent {...baseProps({ naiaVisible: true })} />);
-			fireEvent.click(screen.getByRole("button", { name: "Menu" }));
-			const bgmBtn = screen.getByTestId("web-mobile-bgm-btn");
+			fireEvent.click(screen.getByTestId("web-home-narrow-apps-btn"));
+			const bgmBtn = screen.getByTestId("web-home-dialog-open-web-home-action:music");
 			expect(bgmBtn).toBeInTheDocument();
 			expect(bgmBtn.textContent).toMatch(/음악|뮤직|bgm|music/i);
 
 			fireEvent.click(bgmBtn);
 			expect(onBgmToggle).toHaveBeenCalledTimes(1);
-			expect(screen.queryByTestId("web-mobile-bgm-btn")).toBeNull();
+			expect(screen.queryByTestId("web-home-dialog-open-web-home-action:music")).toBeNull();
 		} finally {
 			window.removeEventListener("naia:bgm-toggle", onBgmToggle);
 			Object.defineProperty(window, "innerWidth", { configurable: true, value: prevW });

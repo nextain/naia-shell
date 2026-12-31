@@ -8,6 +8,7 @@ import {
 	isWebMode,
 } from "../../lib/web-runtime/web-assets";
 import { useAppStore } from "../../stores/app";
+import { scaledFontSize } from "../../lib/ui-font-scale";
 
 type SettingsComponent = typeof import("../../components/SettingsTab")["SettingsTab"];
 let settingsModulePromise: Promise<{ default: SettingsComponent }> | null = null;
@@ -187,7 +188,7 @@ function SettingsCenterArea() {
 								height: "100%",
 								padding: 24,
 								color: "#cbd5e1",
-								fontSize: 14,
+								fontSize: scaledFontSize(14),
 							}}
 						>
 							{t("progress.loading")}

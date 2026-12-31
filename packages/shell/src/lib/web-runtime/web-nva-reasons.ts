@@ -12,6 +12,7 @@ export type NvaFailureReason =
 	| "not_zip"
 	| "missing_manifest"
 	| "missing_clip"
+	| "timeout"
 	| "undecodable"
 	| "too_large"
 	| "unknown";
@@ -25,11 +26,19 @@ export function nvaFailureReason(message: string): NvaFailureReason {
 	) {
 		return "too_large";
 	}
+	if (text.includes("nva_clip_timeout")) return "timeout";
 	if (text.includes("nva_invalid_zip")) return "not_zip";
 	if (text.includes("nva_missing_manifest")) return "missing_manifest";
 	if (text.includes("nva_missing_clip:")) return "missing_clip";
 	if (
 		text.includes("nva_clip_unplayable") ||
+		text.includes("nva_clip_hash_mismatch") ||
+		text.includes("nva_clip_digest_invalid") ||
+		text.includes("nva_clip_truncated") ||
+		text.includes("nva_clip_dimensions_mismatch") ||
+		text.includes("nva_clip_frame_count_mismatch") ||
+		text.includes("nva_clip_duration_mismatch") ||
+		text.includes("nva_clip_metadata_invalid") ||
 		text.includes("NVA requires vrm_slots") ||
 		text.includes("nva_invalid_entry_path") ||
 		text.includes("nva_archive_too_") ||

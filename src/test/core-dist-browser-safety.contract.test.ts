@@ -6,7 +6,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const MAIN = resolve(__dirname, "..", "main");
-// node 전용 어댑터는 배포 대상 밖(src/test/harness)에 둔다. tsconfig.build.json 이 src/test 를 이미
+// node 전용 어댑터는 배포 대상 밖(src/test/harness)에 둔다. src/tsconfig.build.json 이 src/test 를 이미
 // 제외하므로 빌드 설정을 건드리지 않고도 배포 표면이 깨끗하게 유지된다.
 const HARNESS_DIR = resolve(__dirname, "harness");
 const NODE_IMPORT = /from\s+["']node:/;
@@ -48,8 +48,8 @@ describe("배포 표면에 node 전용 import 가 없다", () => {
   });
 
   it("빌드 설정이 하네스가 있는 src/test 를 제외한다", () => {
-    const config = JSON.parse(readFileSync(resolve(MAIN, "..", "..", "tsconfig.build.json"), "utf8"));
-    expect(config.exclude).toContain("src/test");
-    expect(config.include).toEqual(["src/main"]);
+    const config = JSON.parse(readFileSync(resolve(MAIN, "..", "tsconfig.build.json"), "utf8"));
+    expect(config.exclude).toContain("test");
+    expect(config.include).toEqual(["main"]);
   });
 });

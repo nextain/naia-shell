@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
 	existsSync,
 	mkdtempSync,
@@ -56,6 +57,17 @@ describe("naia-bridge desktop bundling & staging contract", () => {
 		const stageDir = resolve(tempRoot, "naia-bridge");
 		const stateDir = resolve(tempRoot, "state");
 		try {
+			// Clean-slate regression: remove workspace dist outputs before staging so
+			// stageNaiaBridge must build @nextain/naia-mcp before @nextain/naia-bridge.
+			rmSync(resolve(REPO_ROOT, "packages/naia-mcp/dist"), {
+				recursive: true,
+				force: true,
+			});
+			rmSync(resolve(REPO_ROOT, "packages/naia-bridge/dist"), {
+				recursive: true,
+				force: true,
+			});
+
 			stageNaiaBridge({
 				sourceDir: resolve(REPO_ROOT, "packages/naia-bridge"),
 				stageDir,
@@ -65,6 +77,8 @@ describe("naia-bridge desktop bundling & staging contract", () => {
 				"bin/naia-bridge.mjs",
 				"dist/index.js",
 				"package.json",
+				"ui/index.html",
+				"node_modules/@nextain/naia-mcp/dist/index.js",
 				"naia-mcp/bin/naia-mcp.mjs",
 				"naia-mcp/dist/index.js",
 				"naia-mcp/package.json",
@@ -76,6 +90,24 @@ describe("naia-bridge desktop bundling & staging contract", () => {
 			const stagedMcpPkg = readJson(resolve(stageDir, "naia-mcp/package.json"));
 			expect(stagedBridgePkg.private).toBe(false);
 			expect(stagedMcpPkg.private).toBe(false);
+
+			// Real runtime execution smoke from outside the repository so Node cannot
+			// accidentally resolve workspace node_modules.
+			const bridgeHelp = spawnSync(
+				process.execPath,
+				[resolve(stageDir, "bin/naia-bridge.mjs"), "--help"],
+				{ cwd: tempRoot, encoding: "utf8", timeout: 15_000 },
+			);
+			expect(bridgeHelp.status).toBe(0);
+			expect(bridgeHelp.stdout).toContain("Usage: naia-bridge");
+
+			const mcpHelp = spawnSync(
+				process.execPath,
+				[resolve(stageDir, "naia-mcp/bin/naia-mcp.mjs"), "--help"],
+				{ cwd: tempRoot, encoding: "utf8", timeout: 15_000 },
+			);
+			expect(mcpHelp.status).toBe(0);
+			expect(mcpHelp.stdout).toContain("Usage: naia-mcp");
 
 			const result = await verifyNaiaBridgeSmoke({
 				nodeBin: process.execPath,
@@ -91,6 +123,41 @@ describe("naia-bridge desktop bundling & staging contract", () => {
 		} finally {
 			rmSync(tempRoot, { recursive: true, force: true });
 		}
+	});
+
+	it("builds @nextain/naia-mcp before @nextain/naia-bridge prior to MAS bundle in build-installers.yml", () => {
+		const workflow = readFileSync(
+			resolve(REPO_ROOT, ".github/workflows/build-installers.yml"),
+			"utf8",
+		);
+		const masStart = workflow.indexOf("\n  mas:\n");
+		const msixStart = workflow.indexOf("\n  msix:\n");
+		expect(masStart).toBeGreaterThan(-1);
+		expect(msixStart).toBeGreaterThan(masStart);
+
+		const masJob = workflow.slice(masStart, msixStart);
+		const installIdx = masJob.indexOf("pnpm install --frozen-lockfile");
+		const mcpBuildIdx = masJob.indexOf("pnpm --filter @nextain/naia-mcp build");
+		const bridgeBuildIdx = masJob.indexOf(
+			"pnpm --filter @nextain/naia-bridge build",
+		);
+		const masBundleIdx = masJob.indexOf(
+			"node packages/shell/scripts/stage-runtime.mjs --store mas",
+		);
+		expect(installIdx).toBeGreaterThan(-1);
+		expect(mcpBuildIdx).toBeGreaterThan(installIdx);
+		expect(bridgeBuildIdx).toBeGreaterThan(mcpBuildIdx);
+		expect(masBundleIdx).toBeGreaterThan(bridgeBuildIdx);
+
+		const msixJob = workflow.slice(msixStart);
+		const msixStageIdx = msixJob.indexOf(
+			"node packages/shell/scripts/stage-naia-bridge.mjs",
+		);
+		const msixBundleIdx = msixJob.indexOf(
+			"node packages/shell/scripts/stage-runtime.mjs --store msix",
+		);
+		expect(msixStageIdx).toBeGreaterThan(-1);
+		expect(msixBundleIdx).toBeGreaterThan(msixStageIdx);
 	});
 
 	it("wires naia-bridge staging and Windows installed runtime smoke into build-installers.yml", () => {

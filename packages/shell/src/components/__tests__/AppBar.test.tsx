@@ -705,9 +705,28 @@ describe("AppBar — edit mode (#295)", () => {
 		try {
 			const { container } = render(<AppBar />);
 			await act(async () => {});
-			await waitFor(() =>
-				expect(container.querySelector(".bgm-player")).not.toBeNull(),
+			// The first render loads the player through React.lazy on a cold worker.
+			await waitFor(
+				() => expect(container.querySelector(".bgm-player")).not.toBeNull(),
+				{ timeout: 4000 },
 			);
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
+	it("preserves the same audio element when opening an app and returning home", async () => {
+		vi.stubEnv("MODE", "web");
+		try {
+			const view = render(<AppBar homeCompact />);
+			const player = () => view.container.querySelector(".bgm-player audio");
+			await waitFor(() => expect(player()).toBeTruthy(), { timeout: 4000 });
+			const before = player();
+			view.rerender(<AppBar />);
+			expect(player()).toBe(before);
+			view.rerender(<AppBar homeCompact />);
+			expect(player()).toBe(before);
+			expect(view.container.querySelectorAll(".bgm-player")).toHaveLength(1);
 		} finally {
 			vi.unstubAllEnvs();
 		}
@@ -718,23 +737,16 @@ describe("AppBar — edit mode (#295)", () => {
 		try {
 			const { container } = render(<AppBar />);
 			await act(async () => {});
-			await waitFor(() =>
-				expect(container.querySelector(".bgm-player")).not.toBeNull(),
+			await waitFor(
+				() => expect(container.querySelector(".bgm-player")).not.toBeNull(),
+				{ timeout: 4000 },
 			);
 			const bgm = container.querySelector(".bgm-player")!;
 			const settings = container.querySelector(".app-bar-settings")!;
 			// 설정 버튼은 한 번만 렌더된다.
 			expect(container.querySelectorAll(".app-bar-settings")).toHaveLength(1);
-			const controls = [
-				screen.getByTestId("web-brain-status-badge"),
-				screen.getByTestId("web-open-harness-btn"),
-				screen.getByTestId("web-character-card-quick-btn"),
-				screen.getByTestId("web-login-free-credits-btn"),
-				bgm,
-				settings,
-			];
-			for (const [index, control] of controls.slice(1).entries()) {
-				expect(controls[index].compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+			for (const id of ["web-brain-status-badge", "web-open-harness-btn", "web-character-card-quick-btn", "web-login-free-credits-btn"]) {
+				expect(screen.queryByTestId(id)).toBeNull();
 			}
 			// 음악 플레이어 바로 뒤가 설정이며, 설정이 상단바 끝이다.
 			expect(bgm.nextElementSibling).toBe(settings);

@@ -42,9 +42,11 @@ export function tscBuild(dir, label, runTsc = execSync) {
 	}
 	console.log(`[dev-setup] ${label} tsc 빌드...`);
 	try {
-		const tsconfig = existsSync(resolve(dir, "tsconfig.build.json"))
-			? "tsconfig.build.json"
-			: "tsconfig.json";
+		const tsconfig = existsSync(resolve(dir, "src", "tsconfig.build.json"))
+			? "src/tsconfig.build.json"
+			: existsSync(resolve(dir, "tsconfig.build.json"))
+				? "tsconfig.build.json"
+				: "tsconfig.json";
 		runTsc(`npx --no-install tsc -p ${tsconfig}`, { cwd: dir, stdio: "inherit" });
 	} catch (error) {
 		console.error(`[dev-setup] ${label} tsc 실패 — 후속 실행을 중단합니다.`);

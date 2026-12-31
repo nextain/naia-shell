@@ -8,6 +8,12 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { saveConfig, type AppConfig } from "../../lib/config";
 import { setLocale } from "../../lib/i18n";
+import { WEBGPU_VOXCPM2_CONFIG_KEY } from "../../lib/tts/webgpu-voxcpm2";
+import {
+	clearLocalBridgeToken,
+	saveLocalBridgeConfig,
+	setLocalBridgeToken,
+} from "../../lib/web-runtime/local-bridge-client";
 import { setWebAssetsModeForTests } from "../../lib/web-runtime/web-assets";
 import { SettingsTab } from "../SettingsTab";
 
@@ -84,9 +90,11 @@ describe("SettingsTab voice tab — Web mode RefAudioSection visibility", () => 
 	});
 
 	afterEach(() => {
+		clearLocalBridgeToken();
 		setWebAssetsModeForTests(null);
 		cleanup();
 		localStorage.clear();
+		sessionStorage.clear();
 		vi.unstubAllGlobals();
 		vi.unstubAllEnvs();
 		vi.clearAllMocks();
@@ -121,7 +129,7 @@ describe("SettingsTab voice tab — Web mode RefAudioSection visibility", () => 
 		expect(screen.queryByTestId("web-ref-audio-notice")).toBeNull();
 	});
 
-	it("preserves desktop supportsRefAudio gating (shown for naia-local-voice / naia-omni, hidden otherwise)", () => {
+	it("gates desktop RefAudioSection strictly to naia-omni sessions (hidden for retired naia-local-voice and ordinary chat)", () => {
 		setWebAssetsModeForTests(false);
 		saveConfig(
 			makeBaseConfig({
@@ -146,37 +154,21 @@ describe("SettingsTab voice tab — Web mode RefAudioSection visibility", () => 
 		);
 		render(<SettingsTab />);
 		gotoVoiceTab();
-		expect(screen.getByTestId("ref-audio-file-button")).toBeTruthy();
+		expect(screen.queryByTestId("ref-audio-file-button")).toBeNull();
 		expect(screen.queryByTestId("web-ref-audio-login")).toBeNull();
 		expect(screen.queryByTestId("web-ref-audio-notice")).toBeNull();
 	});
 
-	it("blocks WebGPU VoxCPM2 toggle when active LLM is webllm (VRAM mutual exclusion) and shows RefAudioSection when enabled on cloud LLM", () => {
+	it("keeps the browser WebGPU voice UI hidden, even for users who turned it on earlier", () => {
 		setWebAssetsModeForTests(true);
 		Object.defineProperty(navigator, "gpu", {
 			value: { requestAdapter: vi.fn(async () => ({})) },
 			configurable: true,
 		});
-
-		// 1) Active LLM = webllm -> VRAM mutual exclusion guard active
-		saveConfig(
-			makeBaseConfig({
-				provider: "webllm",
-				model: "Qwen3-4B-q4f32_1-MLC",
-				ttsProvider: "browser",
-			}),
+		localStorage.setItem(
+			WEBGPU_VOXCPM2_CONFIG_KEY,
+			JSON.stringify({ enabled: true }),
 		);
-		const { unmount } = render(<SettingsTab />);
-		gotoVoiceTab();
-		const blockedToggle = screen.getByTestId(
-			"webgpu-voxcpm2-toggle",
-		) as HTMLInputElement;
-		expect(blockedToggle.disabled).toBe(true);
-		expect(screen.getByTestId("webgpu-voxcpm2-vram-guard")).toBeTruthy();
-		expect(screen.queryByTestId("ref-audio-file-button")).toBeNull();
-		unmount();
-
-		// 2) Active LLM = openai -> toggle enabled; turning it ON activates RefAudioSection
 		saveConfig(
 			makeBaseConfig({
 				provider: "openai",
@@ -184,18 +176,84 @@ describe("SettingsTab voice tab — Web mode RefAudioSection visibility", () => 
 				ttsProvider: "browser",
 			}),
 		);
+
 		render(<SettingsTab />);
 		gotoVoiceTab();
-		const toggle = screen.getByTestId(
-			"webgpu-voxcpm2-toggle",
-		) as HTMLInputElement;
-		expect(toggle.disabled).toBe(false);
+
+		expect(screen.queryByTestId("webgpu-voxcpm2-section")).toBeNull();
+		expect(screen.queryByTestId("webgpu-voxcpm2-toggle")).toBeNull();
+		// A stale ON flag must not open the voice reference section either.
 		expect(screen.queryByTestId("ref-audio-file-button")).toBeNull();
-		fireEvent.click(toggle);
-		expect(toggle.checked).toBe(true);
-		expect(screen.getByTestId("ref-audio-file-button")).toBeTruthy();
 		expect(screen.queryByTestId("web-ref-audio-notice")).toBeNull();
-		const sectionText = screen.getByTestId("webgpu-voxcpm2-section").textContent ?? "";
-		expect(sectionText).not.toMatch(/VoxCPM2|WebGPU|OPFS/i);
+	});
+
+	it("hides naia-local-bridge option and RefAudioSection in Web mode even when bridge is paired", () => {
+		setWebAssetsModeForTests(true);
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy",
+			persistToken: true,
+			useLocalBridgeVoice: false,
+		});
+		setLocalBridgeToken("tok-web-bridge-ui-1", true);
+		saveConfig(makeBaseConfig({ ttsProvider: "browser" }));
+
+		render(<SettingsTab />);
+		gotoVoiceTab();
+
+		const providerSelect = screen.getByTestId(
+			"gateway-tts-provider",
+		) as HTMLSelectElement;
+		const optionValues = Array.from(providerSelect.options).map((o) => o.value);
+		expect(optionValues).not.toContain("naia-local-bridge");
+		expect(optionValues).not.toContain("naia-local-voice");
+		expect(screen.queryByTestId("ref-audio-file-button")).toBeNull();
+		expect(screen.queryByTestId("web-ref-audio-login")).toBeNull();
+
+		const forbiddenCalls = fetchSpy.mock.calls.filter(([url]) => {
+			const s = String(url);
+			return s.includes(":8910") || s.includes("/v1/ref-audio");
+		});
+		expect(forbiddenCalls).toHaveLength(0);
+	});
+
+	it("keeps RefAudioSection hidden in Web mode even when paired with legacy useLocalBridgeVoice=true", () => {
+		setWebAssetsModeForTests(true);
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy",
+			persistToken: true,
+			useLocalBridgeVoice: true,
+		});
+		setLocalBridgeToken("tok-web-bridge-ui-2", true);
+		saveConfig(makeBaseConfig({ ttsProvider: "browser" }));
+
+		render(<SettingsTab />);
+		gotoVoiceTab();
+
+		expect(screen.queryByTestId("ref-audio-file-button")).toBeNull();
+		expect(screen.queryByTestId("web-ref-audio-login")).toBeNull();
+
+		const forbiddenCalls = fetchSpy.mock.calls.filter(([url]) => {
+			const s = String(url);
+			return s.includes(":8910") || s.includes("/v1/ref-audio");
+		});
+		expect(forbiddenCalls).toHaveLength(0);
+	});
+
+	it("hides naia-local-bridge option and RefAudioSection in Web mode when unpaired", () => {
+		setWebAssetsModeForTests(true);
+		clearLocalBridgeToken();
+		saveConfig(makeBaseConfig({ ttsProvider: "browser" }));
+
+		render(<SettingsTab />);
+		gotoVoiceTab();
+
+		const providerSelect = screen.getByTestId(
+			"gateway-tts-provider",
+		) as HTMLSelectElement;
+		const optionValues = Array.from(providerSelect.options).map((o) => o.value);
+		expect(optionValues).not.toContain("naia-local-bridge");
+		expect(screen.queryByTestId("ref-audio-file-button")).toBeNull();
 	});
 });

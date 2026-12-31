@@ -188,11 +188,28 @@ export function personaLooksCardDerived(
 
 export const USER_PERSONA_KEY = "b2cUserPersona" as const;
 export const USER_AGENT_NAME_KEY = "b2cUserAgentName" as const;
+export const CARD_VOICE_KEY = "b2cCardVoice" as const;
+
+/**
+ * Tracks whether the currently active `ttsVoice` / `voiceRefUrl` came from an
+ * imported/applied character card or was explicitly re-selected by the user.
+ * Releasing or deleting the active card clears only the bound imported voice
+ * reference and preserves any explicitly re-selected or unrelated voice.
+ */
+export interface CardVoiceBinding {
+	cardId?: string;
+	ttsVoice?: string;
+	voiceRefUrl?: string;
+	ttsVoiceUserSelected?: boolean;
+	voiceRefUserSelected?: boolean;
+}
 
 export interface PersonaStoreConfig {
 	persona?: string;
 	agentName?: string;
 	personaDisabled?: boolean;
+	ttsVoice?: string;
+	voiceRefUrl?: string;
 	uiPreferences?: Record<string, unknown>;
 }
 
@@ -202,6 +219,218 @@ const CARD_KEYS = ["b2cCardPersona", "b2cCardPersonaCardId"] as const;
 
 function str(v: unknown): string | undefined {
 	return typeof v === "string" ? v : undefined;
+}
+
+export function readCardVoiceBinding(
+	uiPreferences?: Record<string, unknown>,
+): CardVoiceBinding | null {
+	const raw = uiPreferences?.[CARD_VOICE_KEY];
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+	const rec = raw as Record<string, unknown>;
+	const binding: CardVoiceBinding = {};
+	if (typeof rec.cardId === "string" && rec.cardId.trim()) {
+		binding.cardId = rec.cardId.trim();
+	}
+	if (typeof rec.ttsVoice === "string" && rec.ttsVoice.trim()) {
+		binding.ttsVoice = rec.ttsVoice.trim();
+	}
+	if (typeof rec.voiceRefUrl === "string" && rec.voiceRefUrl.trim()) {
+		binding.voiceRefUrl = rec.voiceRefUrl.trim();
+	}
+	if (rec.ttsVoiceUserSelected === true) {
+		binding.ttsVoiceUserSelected = true;
+	}
+	if (rec.voiceRefUserSelected === true) {
+		binding.voiceRefUserSelected = true;
+	}
+	return binding;
+}
+
+export function buildCardVoiceBinding(
+	cardId: string,
+	voice: { ttsVoice?: string; voiceRefUrl?: string },
+): CardVoiceBinding | undefined {
+	const ttsVoice = voice.ttsVoice?.trim() || undefined;
+	const voiceRefUrl = voice.voiceRefUrl?.trim() || undefined;
+	if (!ttsVoice && !voiceRefUrl) return undefined;
+	return {
+		cardId,
+		...(ttsVoice ? { ttsVoice } : {}),
+		...(voiceRefUrl ? { voiceRefUrl } : {}),
+	};
+}
+
+/**
+ * Mark the active card's voice reference as explicitly chosen by the user so
+ * later card release/deletion preserves it — even if the user re-selected the
+ * same voice ID as the imported card.
+ */
+export function markUserSelectedVoiceDelta(
+	uiPreferences: Record<string, unknown> | undefined,
+	kind: "ttsVoice" | "voiceRefUrl" | "both",
+): Record<string, CardVoiceBinding> | null {
+	const prefs = uiPreferences ?? {};
+	const activeCardId = str(prefs.b2cActiveCardId)?.trim() || undefined;
+	const existing = readCardVoiceBinding(prefs);
+	if (!activeCardId && !existing) return null;
+	const next: CardVoiceBinding = {
+		...(existing ?? {}),
+		...(activeCardId && !existing?.cardId ? { cardId: activeCardId } : {}),
+	};
+	if (kind === "ttsVoice" || kind === "both") {
+		delete next.ttsVoice;
+		next.ttsVoiceUserSelected = true;
+	}
+	if (kind === "voiceRefUrl" || kind === "both") {
+		delete next.voiceRefUrl;
+		next.voiceRefUserSelected = true;
+	}
+	return { [CARD_VOICE_KEY]: next };
+}
+
+function normalizeLegacyVoiceId(raw: string): string | undefined {
+	const voice = raw.trim();
+	if (!voice) return undefined;
+	if (/^user-voice:/i.test(voice)) return undefined;
+	if (/^naia-voice:[^\s]+$/.test(voice)) return voice;
+	if (/^[a-z]{2,3}-[A-Z]{2,4}-/.test(voice)) return voice;
+	if (/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(voice)) return `naia-voice:${voice}`;
+	return undefined;
+}
+
+function resolveLegacyActiveCardVoices(prefs: Prefs, activeCardId: string): {
+	ttsVoices: Set<string>;
+	voiceRefs: Set<string>;
+} {
+	const ttsVoices = new Set<string>();
+	const voiceRefs = new Set<string>();
+	const library = Array.isArray(prefs.b2cCardLibrary)
+		? prefs.b2cCardLibrary
+		: [];
+	const card = library.find(
+		(item): item is Record<string, unknown> =>
+			Boolean(item) &&
+			typeof item === "object" &&
+			!Array.isArray(item) &&
+			(item as Record<string, unknown>).id === activeCardId,
+	);
+	if (!card) return { ttsVoices, voiceRefs };
+	const themeId = str(card.themeId);
+	if (themeId && Array.isArray(prefs.b2cNvaThemes)) {
+		const theme = prefs.b2cNvaThemes.find(
+			(item): item is Record<string, unknown> =>
+				Boolean(item) &&
+				typeof item === "object" &&
+				!Array.isArray(item) &&
+				(item as Record<string, unknown>).id === themeId,
+		);
+		if (theme) {
+			const tv = str(theme.ttsVoice)?.trim();
+			if (tv) ttsVoices.add(tv);
+			const vr = str(theme.voiceRef)?.trim();
+			if (vr) voiceRefs.add(vr);
+		}
+	}
+	const rawJson =
+		card.rawJson && typeof card.rawJson === "object" && !Array.isArray(card.rawJson)
+			? (card.rawJson as Record<string, unknown>)
+			: undefined;
+	const data =
+		rawJson?.data && typeof rawJson.data === "object" && !Array.isArray(rawJson.data)
+			? (rawJson.data as Record<string, unknown>)
+			: rawJson;
+	const ext =
+		data?.extensions &&
+		typeof data.extensions === "object" &&
+		!Array.isArray(data.extensions)
+			? (data.extensions as Record<string, unknown>)
+			: undefined;
+	const studio =
+		ext?.naia_studio &&
+		typeof ext.naia_studio === "object" &&
+		!Array.isArray(ext.naia_studio)
+			? (ext.naia_studio as Record<string, unknown>)
+			: undefined;
+	if (studio) {
+		for (const candidate of [
+			studio.tts_voice,
+			studio.ttsVoice,
+			studio.voice_id,
+			studio.voiceId,
+			ext?.ttsVoice,
+		]) {
+			if (typeof candidate !== "string" || !candidate.trim()) continue;
+			const norm = normalizeLegacyVoiceId(candidate);
+			if (norm) ttsVoices.add(norm);
+			ttsVoices.add(candidate.trim());
+		}
+		for (const candidate of [studio.voice_ref_url, studio.voiceRefUrl]) {
+			if (typeof candidate === "string" && candidate.trim()) {
+				voiceRefs.add(candidate.trim());
+			}
+		}
+	}
+	return { ttsVoices, voiceRefs };
+}
+
+/**
+ * Determine whether releasing/deleting the currently active card should clear
+ * `ttsVoice` and/or `voiceRefUrl`.
+ *
+ * - If `b2cCardVoice` is present: clear only fields that match the bound
+ *   imported reference and were NOT explicitly re-selected by the user.
+ * - If `b2cCardVoice` is absent (legacy pre-fix card): clear only when the
+ *   current config value matches the active card's theme or `naia_studio`
+ *   declared voice reference.
+ */
+export function resolveReleaseCardVoiceClear(cfg: PersonaStoreConfig): {
+	clearTtsVoice: boolean;
+	clearVoiceRefUrl: boolean;
+} {
+	const prefs = cfg.uiPreferences ?? {};
+	const activeCardId = str(prefs.b2cActiveCardId)?.trim() || undefined;
+	const currentTtsVoice = str(cfg.ttsVoice)?.trim() || undefined;
+	const currentVoiceRef = str(cfg.voiceRefUrl)?.trim() || undefined;
+	if (!currentTtsVoice && !currentVoiceRef) {
+		return { clearTtsVoice: false, clearVoiceRefUrl: false };
+	}
+
+	const hasExplicitBinding = Object.prototype.hasOwnProperty.call(
+		prefs,
+		CARD_VOICE_KEY,
+	);
+	if (hasExplicitBinding) {
+		const binding = readCardVoiceBinding(prefs);
+		if (!binding) {
+			return { clearTtsVoice: false, clearVoiceRefUrl: false };
+		}
+		if (binding.cardId && activeCardId && binding.cardId !== activeCardId) {
+			return { clearTtsVoice: false, clearVoiceRefUrl: false };
+		}
+		return {
+			clearTtsVoice: Boolean(
+				!binding.ttsVoiceUserSelected &&
+					binding.ttsVoice &&
+					currentTtsVoice === binding.ttsVoice,
+			),
+			clearVoiceRefUrl: Boolean(
+				!binding.voiceRefUserSelected &&
+					binding.voiceRefUrl &&
+					currentVoiceRef === binding.voiceRefUrl,
+			),
+		};
+	}
+
+	if (!activeCardId) {
+		return { clearTtsVoice: false, clearVoiceRefUrl: false };
+	}
+	const legacy = resolveLegacyActiveCardVoices(prefs, activeCardId);
+	return {
+		clearTtsVoice: Boolean(currentTtsVoice && legacy.ttsVoices.has(currentTtsVoice)),
+		clearVoiceRefUrl: Boolean(
+			currentVoiceRef && legacy.voiceRefs.has(currentVoiceRef),
+		),
+	};
 }
 
 function activeCardRole(cfg: PersonaStoreConfig): string | undefined {
@@ -283,11 +512,70 @@ export function applyCardToConfig<T extends PersonaStoreConfig>(
 }
 
 /**
+ * Explicit deletion delta matching the `uiPreferences` keys removed by
+ * `releaseCardFromConfig`. Under-lock delta merging treats omitted keys as
+ * unchanged, so persistence callers pass these explicit `undefined` entries
+ * to clear a released card without overwriting concurrent preference edits.
+ */
+export function releaseCardUiPreferencesDelta(): Record<string, undefined> {
+	return {
+		b2cActiveCardId: undefined,
+		[CARD_KEYS[0]]: undefined,
+		[CARD_KEYS[1]]: undefined,
+		[USER_AGENT_NAME_KEY]: undefined,
+		[CARD_VOICE_KEY]: undefined,
+	};
+}
+
+/**
+ * Compute a delta-only `uiPreferences` patch from a before/after transform:
+ * added or changed keys carry their new values, deleted keys carry explicit
+ * `undefined`, and untouched keys are omitted so concurrent edits survive.
+ */
+export function diffUiPreferencesDelta(
+	before: Record<string, unknown> | undefined,
+	after: Record<string, unknown> | undefined,
+	explicitKeys?: ReadonlySet<string> | readonly string[],
+): Record<string, unknown> {
+	const prev = before ?? {};
+	const next = after ?? {};
+	const explicit =
+		explicitKeys instanceof Set
+			? explicitKeys
+			: explicitKeys
+				? new Set(explicitKeys)
+				: null;
+	const delta: Record<string, unknown> = {};
+	const keys = new Set<string>([
+		...Object.keys(prev),
+		...Object.keys(next),
+		...(explicit ?? []),
+	]);
+	for (const key of keys) {
+		if (key === "__proto__" || key === "constructor" || key === "prototype") {
+			continue;
+		}
+		const hadPrev = Object.prototype.hasOwnProperty.call(prev, key);
+		const hasNext = Object.prototype.hasOwnProperty.call(next, key);
+		const explicitlyRequested = explicit?.has(key) ?? false;
+		if (!hasNext) {
+			if (hadPrev || explicitlyRequested) delta[key] = undefined;
+			continue;
+		}
+		if (explicitlyRequested || !hadPrev || !Object.is(prev[key], next[key])) {
+			delta[key] = next[key];
+		}
+	}
+	return delta;
+}
+
+/**
  * 카드 해제·삭제: 카드 키를 지우고 config.json `persona`/`agentName` 을
  * 보존해 둔 사용자 값으로 되돌린다. 옛 설정(보존 키 없음)에서 `persona` 가
  * 카드 역할 글 그대로면 기본 페르소나로 돌아간다(카드 글을 남기지 않는다).
  */
 export function releaseCardFromConfig<T extends PersonaStoreConfig>(cfg: T): T {
+	const voiceClear = resolveReleaseCardVoiceClear(cfg);
 	const prefs: Prefs = { ...(cfg.uiPreferences ?? {}) };
 	const cardRole = (str(prefs.b2cCardPersona) ?? "").trim();
 	const keptPersona = str(prefs[USER_PERSONA_KEY]);
@@ -296,15 +584,23 @@ export function releaseCardFromConfig<T extends PersonaStoreConfig>(cfg: T): T {
 	delete prefs[CARD_KEYS[0]];
 	delete prefs[CARD_KEYS[1]];
 	delete prefs[USER_AGENT_NAME_KEY];
+	delete prefs[CARD_VOICE_KEY];
 	let persona = cfg.persona;
 	if (!cfg.personaDisabled) {
 		if (keptPersona !== undefined) persona = keptPersona.trim() || undefined;
 		else if (cardRole && (persona ?? "").trim() === cardRole) persona = undefined;
 	}
-	return {
-		...cfg,
+	const next: Record<string, unknown> = {
+		...(cfg as Record<string, unknown>),
 		persona,
 		agentName: keptName !== undefined ? keptName || undefined : cfg.agentName,
 		uiPreferences: prefs,
 	};
+	if (voiceClear.clearTtsVoice) {
+		delete next.ttsVoice;
+	}
+	if (voiceClear.clearVoiceRefUrl) {
+		delete next.voiceRefUrl;
+	}
+	return next as T;
 }

@@ -6,6 +6,7 @@ import type { AppConfig } from "./config";
 import { isKioskDemo } from "./kiosk-demo/flag";
 import {
 	WEB_DEFAULT_NVA,
+	WEB_DEFAULT_VRM,
 	isLegacyWebNaiaSelection,
 	isWebMode,
 } from "./web-runtime/web-assets";
@@ -210,7 +211,9 @@ export function resolveShellAvatarSelection(
 				saved && saved !== WEB_DEFAULT_NVA ? saved : KIOSK_DEMO_NVA_MODEL,
 		};
 	}
-	const legacyWebNaia = isWebMode() && isLegacyWebNaiaSelection(config);
+	// A first web visit may precede OPFS initialization. Honour saved avatars.
+	const legacyWebNaia = isWebMode() && (isLegacyWebNaiaSelection(config) ||
+		(!config?.avatarProvider && (!config?.vrmModel?.trim() || config.vrmModel === WEB_DEFAULT_VRM) && !config?.nvaModel?.trim()));
 	return {
 		avatarProvider: legacyWebNaia
 			? "naia-video-avatar"

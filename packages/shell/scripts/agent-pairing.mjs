@@ -9,7 +9,7 @@ import {
 	symlinkSync,
 } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { dirname, relative, resolve } from "node:path";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runProjectPnpm } from "./package-manager.mjs";
 import { validateMemoryCheckout } from "./validate-memory-checkout.mjs";
@@ -73,21 +73,42 @@ function runGitCommand(directory, args) {
 /** 임시 디렉터리로 보이는 경로. 이런 자리의 워크트리는 짝이 아니다. */
 const TEMPORARY_PATH = /(?:^|[\\/])(?:tmp|temp)(?:[\\/]|$)|^\/private\/var\/folders\//i;
 
+export function isTemporaryWorktreePath(
+	candidatePath,
+	allowedBases = [shellDir],
+) {
+	const bases = (
+		Array.isArray(allowedBases) ? allowedBases : [allowedBases]
+	).filter(Boolean);
+	const primaryBase = bases[0];
+	if (!primaryBase || !TEMPORARY_PATH.test(primaryBase)) {
+		return TEMPORARY_PATH.test(candidatePath);
+	}
+	for (const base of bases) {
+		const rel = relative(base, candidatePath);
+		if (!rel.startsWith("..") && !isAbsolute(rel)) {
+			return TEMPORARY_PATH.test(rel);
+		}
+	}
+	return TEMPORARY_PATH.test(candidatePath);
+}
+
 export function resolvePairedAgent(options = {}) {
 	// Callers that already scrubbed their launch environment must pass it here.
 	// Reading process.env directly would let a native E2E checkout override an
 	// interactive launch after launch-env.mjs removed that variable.
 	const sourceEnv = options.env ?? process.env;
 	const explicit = options.explicit ?? sourceEnv.NAIA_E2E_AGENT_ROOT;
+	const effectiveShellDir = options.baseDir ? resolve(options.baseDir) : shellDir;
 	const worktreeRoots = options.worktreeRoots ?? [
 		sourceEnv.NAIA_AGENT_WORKTREES_DIR,
-		resolve(shellDir, "..", "..", "naia-agent-worktrees"),
-		resolve(shellDir, "..", "..", "..", "naia-agent-worktrees"),
-		resolve(shellDir, "..", "..", "..", "..", "naia-agent-worktrees"),
+		resolve(effectiveShellDir, "..", "..", "naia-agent-worktrees"),
+		resolve(effectiveShellDir, "..", "..", "..", "naia-agent-worktrees"),
+		resolve(effectiveShellDir, "..", "..", "..", "..", "naia-agent-worktrees"),
 	].filter(Boolean);
 	const primaryRoots = options.primaryRoots ?? [
-		resolve(shellDir, "..", "..", "..", "naia-agent"),
-		resolve(shellDir, "..", "..", "..", "..", "naia-agent"),
+		resolve(effectiveShellDir, "..", "..", "..", "naia-agent"),
+		resolve(effectiveShellDir, "..", "..", "..", "..", "naia-agent"),
 	];
 
 	const candidates = [];
@@ -134,7 +155,15 @@ export function resolvePairedAgent(options = {}) {
 	// 명시적으로 지정한 것(`NAIA_E2E_AGENT_ROOT`)은 사람이 뜻을 밝힌 것이므로
 	// 그대로 둔다. 목록에서 우연히 딸려 오는 것만 막는다.
 	if (!explicit) {
-		const temporary = candidates.filter((path) => TEMPORARY_PATH.test(path));
+		const allowedTemporaryBases = [
+			effectiveShellDir,
+			resolve(effectiveShellDir, "..", ".."),
+			...worktreeRoots.map((root) => resolve(root)),
+			...primaryRoots.map((root) => resolve(root)),
+		];
+		const temporary = candidates.filter((path) =>
+			isTemporaryWorktreePath(path, allowedTemporaryBases),
+		);
 		if (temporary.length > 0) {
 			console.error(
 				`[agent-pairing] 임시 경로의 워크트리 ${temporary.length}개를 짝 후보에서 뺀다 — 이런 사본이 골라지면 회귀 전체의 전제가 바뀐다:`,
@@ -147,7 +176,9 @@ export function resolvePairedAgent(options = {}) {
 		candidates.splice(
 			0,
 			candidates.length,
-			...candidates.filter((path) => !TEMPORARY_PATH.test(path)),
+			...candidates.filter(
+				(path) => !isTemporaryWorktreePath(path, allowedTemporaryBases),
+			),
 		);
 	}
 

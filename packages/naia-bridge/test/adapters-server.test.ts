@@ -91,7 +91,7 @@ process.stdin.on("end", () => {
 			host: "127.0.0.1",
 			port: 0,
 			stateDir,
-			sshAllow: ["nextain@pc-bazzite"],
+			sshAllow: ["dev@my-workstation"],
 		});
 		const token = await pairAndGetToken(handle.port, handle.pairingCode);
 
@@ -306,7 +306,7 @@ for (let i = 0; i < 64; i++) process.stdout.write(chunk);
 		const binPath = path.resolve(import.meta.dirname, "../bin/naia-bridge.mjs");
 		const child = spawn(
 			process.execPath,
-			[binPath, "--host", "127.0.0.1", "--port", "0", "--state-dir", stateDir, "--print-ready-json"],
+			[binPath, "--host", "127.0.0.1", "--port", "0", "--state-dir", stateDir, "--print-ready-json", "--no-relay"],
 			{ stdio: ["pipe", "pipe", "pipe"] },
 		);
 

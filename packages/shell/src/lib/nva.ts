@@ -6,6 +6,7 @@
 // 브라우저(VideoAvatarCanvas)는 cascade 토킹 모드에서 façade(/load_nva)가 이 번들을 로드해
 // face_bbox 헤드토킹을 렌더한다. cascade `output_cascade/nva_loader.py` 와 필드/파생 로직 parity.
 
+import { expressiveSpec } from "./avatar/nva-speech/expressive-core";
 import {
 	type NvaLightSpeechManifest,
 	type NvaSpeechTier,
@@ -36,6 +37,12 @@ export interface NvaAnimation {
 	intent?: string;
 	/** 감정·의도 키워드(소비 앱 LLM 트리거). */
 	triggers?: string[];
+	/** 선택 — 클립 원본 파일 SHA-256 hex digest(스튜디오 패키지 무결성 검증용). */
+	sha256?: string;
+	/** 선택 — 선언된 비디오 프레임 수(무결성 검증용). */
+	frames?: number;
+	/** 선택 — 선언된 클립 길이(초, 무결성 검증용). */
+	duration_s?: number;
 }
 
 export interface NvaScenarioNode {
@@ -90,6 +97,7 @@ export interface NvaManifest {
 	};
 	/** D17-rev1 발화 티어 선언(선택). 미지정 시 `"full"`로 해석(하위 호환 100%). */
 	speech_tier?: NvaSpeechTier;
+	speech_expressive?: unknown;
 	/** D17-rev1 경량 발화(`speech_tier === "light"`) 전용 매니페스트 메타데이터. */
 	speech_light?: NvaLightSpeechManifest;
 }
@@ -267,6 +275,83 @@ export function defaultClipOf(m: NvaManifest): {
 	return { video: a.clip };
 }
 
+export function normalizeNvaRelativePath(rawName: string): string | null {
+	if (!rawName || rawName.includes("\0")) return null;
+	const unified = rawName.replace(/\\/g, "/").replace(/^(?:\.?\/)+/, "");
+	if (!unified || unified.endsWith("/")) return null;
+	const parts = unified.split("/");
+	if (parts.some((part) => !part || part === "." || part === "..")) {
+		return null;
+	}
+	return parts.join("/");
+}
+
+export function assertValidNvaCanvasDimensions(
+	canvas: NvaManifest["canvas"] | undefined,
+): { width: number; height: number } {
+	if (!canvas || typeof canvas !== "object") {
+		throw new Error("Invalid NVA manifest");
+	}
+	const { width, height } = canvas;
+	if (
+		typeof width !== "number" ||
+		!Number.isSafeInteger(width) ||
+		width <= 0 ||
+		typeof height !== "number" ||
+		!Number.isSafeInteger(height) ||
+		height <= 0 ||
+		!Number.isSafeInteger(height * 2)
+	) {
+		throw new Error(
+			"Invalid NVA manifest: canvas dimensions must be positive integers",
+		);
+	}
+	return { width, height };
+}
+
+export function normalizeNvaStackedAlphaClips(
+	stackedAlpha: NvaManifest["stacked_alpha"],
+): Map<string, string> {
+	const normalized = new Map<string, string>();
+	const rawClips = stackedAlpha?.clips;
+	if (rawClips === undefined) return normalized;
+	if (!rawClips || typeof rawClips !== "object" || Array.isArray(rawClips)) {
+		throw new Error(
+			"Invalid NVA manifest: stacked_alpha.clips must be an object",
+		);
+	}
+	for (const [rawKey, rawValue] of Object.entries(rawClips)) {
+		if (typeof rawValue !== "string") {
+			throw new Error(
+				`Invalid NVA manifest: stacked_alpha entry for ${rawKey} must be a string`,
+			);
+		}
+		const key = normalizeNvaRelativePath(rawKey);
+		const value = normalizeNvaRelativePath(rawValue);
+		if (!key || !value) {
+			throw new Error("Invalid NVA asset path");
+		}
+		const existing = normalized.get(key);
+		if (existing !== undefined && existing !== value) {
+			throw new Error(
+				`Invalid NVA manifest: conflicting stacked_alpha key ${key}`,
+			);
+		}
+		normalized.set(key, value);
+	}
+	return normalized;
+}
+
+/** Resolve ./path, path and slash aliases identically across preview and playback. */
+export function resolveNvaStackedClip(
+	manifest: NvaManifest,
+	relativePath: string,
+): string | undefined {
+	const key = normalizeNvaRelativePath(relativePath);
+	if (!key || !manifest.stacked_alpha) return undefined;
+	return normalizeNvaStackedAlphaClips(manifest.stacked_alpha).get(key);
+}
+
 export function parseNvaManifest(raw: string): NvaManifest {
 	const parsed = JSON.parse(raw) as Partial<NvaManifest>;
 	if (parsed.nva_version !== "0.2") {
@@ -279,11 +364,31 @@ export function parseNvaManifest(raw: string): NvaManifest {
 	if (!parsed.canvas || !parsed.animations) {
 		throw new Error("Invalid NVA manifest");
 	}
+	assertValidNvaCanvasDimensions(parsed.canvas);
 	const manifest = parsed as NvaManifest;
+	if (manifest.stacked_alpha?.clips !== undefined) {
+		const normalizedStacked = normalizeNvaStackedAlphaClips(
+			manifest.stacked_alpha,
+		);
+		const canonicalClips: Record<string, string> = {};
+		for (const [key, value] of normalizedStacked.entries()) {
+			Object.defineProperty(canonicalClips, key, {
+				value,
+				enumerable: true,
+				writable: true,
+				configurable: true,
+			});
+		}
+		manifest.stacked_alpha = {
+			...manifest.stacked_alpha,
+			clips: canonicalClips,
+		};
+	}
 	// 재생 가능한 default idle 클립이 있어야 한다 — 없으면 defaultClipOf 가 throw(빈/무클립/idle부재 거부).
 	// (재정의 규약 = 시작 idle 베이스 필수. cascade 는 idle=None 을 관대히 허용하나 셸 검증 게이트는 요구.)
 	defaultClipOf(manifest);
 	const tier = resolveNvaSpeechTier(manifest);
+	if (tier === "expressive_sprites") expressiveSpec(manifest);
 	if (tier === "light") {
 		if (manifest.speech_light === undefined) {
 			throw new Error(
@@ -312,24 +417,54 @@ export function resolveNvaAssetPath(
 	return `${bundleDir.replace(/[/\\]+$/, "")}${sep}${normalized.replace(/\//g, sep)}`;
 }
 
+export interface NvaManifestClipEntry {
+	path: string;
+	sha256?: string;
+	frames?: number;
+	duration_s?: number;
+}
+
 /**
- * 렌더러(PrebakedAvatarRenderer)가 매니페스트에서 읽을 수 있는 모든 클립 상대 경로를 모은다.
- * animations, vrm_slots(visemes·motions·speech), prebaked_speech.utterances, speech_clips
- * 의 기본 클립과 by_locale 현지화 클립, 그리고 stacked_alpha.clips 의 키·값을 모두 포함한다.
+ * 렌더러(PrebakedAvatarRenderer)가 매니페스트에서 읽을 수 있는 모든 필수 클립과
+ * 선택 무결성 메타데이터(sha256·frames·duration_s)를 모은다.
+ * `stacked_alpha` 대체본은 선택 자산이므로 포함하지 않는다.
  */
-export function collectNvaManifestClipPaths(manifest: NvaManifest): string[] {
-	const paths: string[] = [];
-	const pushClip = (clip: string | undefined) => {
-		if (typeof clip === "string") paths.push(clip);
+export function collectNvaManifestClipEntries(
+	manifest: NvaManifest,
+): NvaManifestClipEntry[] {
+	const entries: NvaManifestClipEntry[] = [];
+	const pushEntry = (
+		record:
+			| {
+					clip?: string;
+					sha256?: unknown;
+					frames?: unknown;
+					duration_s?: unknown;
+			  }
+			| undefined,
+	) => {
+		if (!record || typeof record.clip !== "string") return;
+		entries.push({
+			path: record.clip,
+			...(record.sha256 !== undefined
+				? { sha256: record.sha256 as string }
+				: {}),
+			...(record.frames !== undefined
+				? { frames: record.frames as number }
+				: {}),
+			...(record.duration_s !== undefined
+				? { duration_s: record.duration_s as number }
+				: {}),
+		});
 	};
 	for (const anim of Object.values(manifest.animations ?? {})) {
-		pushClip(anim?.clip);
+		pushEntry(anim);
 	}
 	for (const viseme of Object.values(manifest.vrm_slots?.visemes ?? {})) {
-		pushClip(viseme?.clip);
+		pushEntry(viseme as { clip?: string; sha256?: unknown; frames?: unknown; duration_s?: unknown });
 	}
 	for (const motion of Object.values(manifest.vrm_slots?.motions ?? {})) {
-		pushClip(motion?.clip);
+		pushEntry(motion as { clip?: string; sha256?: unknown; frames?: unknown; duration_s?: unknown });
 	}
 	const speechRecords = [
 		manifest.vrm_slots?.speech,
@@ -339,22 +474,36 @@ export function collectNvaManifestClipPaths(manifest: NvaManifest): string[] {
 	for (const speechRecord of speechRecords) {
 		for (const slot of Object.values(speechRecord ?? {})) {
 			if (!slot) continue;
-			pushClip(slot.clip);
+			pushEntry(slot as { clip?: string; sha256?: unknown; frames?: unknown; duration_s?: unknown });
 			for (const localized of Object.values(slot.by_locale ?? {})) {
-				pushClip(localized?.clip);
+				pushEntry(localized as { clip?: string; sha256?: unknown; frames?: unknown; duration_s?: unknown });
 			}
 		}
 	}
-	for (const [clipKey, stackedClip] of Object.entries(
-		manifest.stacked_alpha?.clips ?? {},
-	)) {
-		pushClip(clipKey);
-		pushClip(stackedClip);
+	const expressive = expressiveSpec(manifest);
+	if (expressive) {
+		for (const file of expressive.files) entries.push({ path: file.path, sha256: file.hash });
 	}
 	if (manifest.speech_light?.frames) {
 		for (const framePath of Object.values(manifest.speech_light.frames)) {
-			pushClip(framePath);
+			if (typeof framePath === "string") entries.push({ path: framePath });
 		}
+	}
+	return entries;
+}
+
+/**
+ * 렌더러(PrebakedAvatarRenderer)가 매니페스트에서 읽을 수 있는 모든 클립 상대 경로를 모은다.
+ * animations, vrm_slots(visemes·motions·speech), prebaked_speech.utterances, speech_clips
+ * 의 기본 클립과 by_locale 현지화 클립, 그리고 stacked_alpha.clips 의 키·값을 모두 포함한다.
+ */
+export function collectNvaManifestClipPaths(manifest: NvaManifest): string[] {
+	const paths = collectNvaManifestClipEntries(manifest).map((e) => e.path);
+	for (const [clipKey, stackedClip] of Object.entries(
+		manifest.stacked_alpha?.clips ?? {},
+	)) {
+		if (typeof clipKey === "string") paths.push(clipKey);
+		if (typeof stackedClip === "string") paths.push(stackedClip);
 	}
 	return paths;
 }

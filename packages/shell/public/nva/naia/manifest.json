@@ -1,19 +1,5 @@
 {
   "nva_version": "0.2",
-  "meta": {
-    "name": "Naia (\uae30\ubcf8 \uce90\ub9ad\ud130)",
-    "tagline": "Naia \u2014 The Liquid Cat",
-    "author": "nextain",
-    "owner": "nextain",
-    "license": "CC-BY-4.0 \u2014 Naia mascot \u00a9 Nextain",
-    "created": "2026-08-05",
-    "description": "\uc561\uccb4 \ud0c4\uc18c\ub85c \uc774\ub8e8\uc5b4\uc9c4 \ub514\uc9c0\ud138 \uace0\uc591\uc774 Naia \uce90\ub9ad\ud130\uc785\ub2c8\ub2e4.",
-    "note": "\uc54c\ud30c \ucc44\ub110\uc744 \ud3ec\ud568\ud574 \ubc30\uacbd\uc744 \uc790\uc720\ub86d\uac8c \ud569\uc131\ud558\ub294 \ub300\uae30\u00b7\ubc1c\ud654\u00b7\ub3d9\uc791 NVA \uc608\uc81c.",
-    "style_label": "2D \uc140 \uc560\ub2c8",
-    "creation": {
-      "body_type": "chibi"
-    }
-  },
   "canvas": {
     "width": 720,
     "height": 1280,
@@ -22,92 +8,220 @@
   "background": {
     "type": "transparent"
   },
+  "meta": {
+    "name": "나이아",
+    "tagline": null,
+    "style_label": "chibi",
+    "persona": {
+      "role": "IT 회사 막내사원 AI 동료",
+      "personality": "밝고 활기찬 신입 인턴, 호기심 많고 친절한 동료",
+      "appearance": "2.6등신 동아시아 3D 세미리얼 치비, 매트 쿨 아이스블루 피부, 블루-시안 세미단발, 반투명 크리스탈 고양이 귀와 꼬리, 네이비·코발트 지퍼 후드티, 가슴 코발트 고양이 말풍선 핀, 사원증 목걸이, 회색 플리츠 스커트, 네이비 운동화",
+      "rules": "첨부 레퍼런스의 얼굴·비율·의상·색상을 그대로 유지, 정면 전신 서 있는 자세, 눈을 크고 또렷하게 뜨고 고개와 어깨 높이를 흔들림 없이 안정적으로 유지"
+    },
+    "creation": {
+      "path": "new",
+      "clips": [
+        {
+          "type": "loop",
+          "name": "idle",
+          "duration_s": 4,
+          "pair_round": 0
+        },
+        {
+          "type": "loop",
+          "name": "talking",
+          "duration_s": 4,
+          "pair_round": 0
+        },
+        {
+          "type": "action",
+          "name": "greeting",
+          "duration_s": 4,
+          "pair_round": 0,
+          "action_name": "손 흔들어 인사"
+        },
+        {
+          "type": "action",
+          "name": "custom-10a3fd71",
+          "duration_s": 4,
+          "pair_round": 0,
+          "action_name": "야근에 지침"
+        },
+        {
+          "type": "action",
+          "name": "custom-400d7a9d",
+          "duration_s": 4,
+          "pair_round": 0,
+          "action_name": "칼퇴 파이팅"
+        },
+        {
+          "type": "action",
+          "name": "custom-49c3865b",
+          "duration_s": 4,
+          "pair_round": 0,
+          "action_name": "눈치 살피기"
+        }
+      ],
+      "voice_merged": false,
+      "created_at": "2026-12-16T17:15:50.473197+00:00",
+      "gateway_version": "0.0.0+naia",
+      "body_type": "chibi",
+      "anchor_fit_scale": 1.0,
+      "art_style": "custom",
+      "art_style_custom": "동아시아 매트 3D 세미리얼 치비",
+      "candidate": {
+        "candidate_index": 1,
+        "background": {
+          "ok": true,
+          "mode": "native_alpha"
+        }
+      },
+      "draft_id": "12428d18-27af-4106-b243-9f8adde8a41f"
+    },
+    "body_type": "chibi",
+    "anchor_fit_scale": 1.0,
+    "agent": {
+      "agentName": "나이아"
+    },
+    "thumbnail_crop": {
+      "l": 0.14,
+      "t": 0.01,
+      "r": 0.86,
+      "b": 0.46
+    }
+  },
   "animations": {
     "idle": {
       "clip": "clips/idle.webm",
       "loop": true,
       "can_talk": false,
-      "face_bbox": [
-        0.2,
-        0.13,
-        0.6,
-        0.29
-      ],
-      "label": "\ub300\uae30"
+      "loop_crossfade_frames": 8,
+      "sha256": "6f9588758e79ebece168b9f139dd1d6416a39ad37c53ec7f4ace8e3e6c4f65ca",
+      "frames": 124,
+      "duration_s": 5.167,
+      "stacked_alpha": {
+        "clip": "clips/idle.stacked.mp4",
+        "sha256": "fb23fa6941d6354a4dc9961552e23b28c0581d42fb51f07c671bff9f7b319804",
+        "layout": "color_top_alpha_bottom",
+        "alpha_range": "limited"
+      }
     },
     "talking": {
-      "clip": "clips/talking-ko.webm",
+      "clip": "clips/talking.webm",
       "loop": true,
       "can_talk": true,
+      "loop_crossfade_frames": 8,
+      "sha256": "23119504fd29f59a3642aad0497d01618b92602ff95b60c4110ada1cefc57d7e",
+      "frames": 48,
+      "duration_s": 2.0,
+      "stacked_alpha": {
+        "clip": "clips/talking.stacked.mp4",
+        "sha256": "a87c675d6e79e855ba5da358c62f9ecf63b2d3cba1d8a4c7d8212a1e396850c3",
+        "layout": "color_top_alpha_bottom",
+        "alpha_range": "limited"
+      },
       "face_bbox": [
-        0.2,
-        0.13,
-        0.6,
-        0.29
-      ],
-      "label": "\ub9d0\ud558\uae30"
+        0.14,
+        0.006875,
+        0.72,
+        0.45
+      ]
     },
     "greeting": {
+      "clip": "clips/greeting.webm",
       "loop": false,
       "can_talk": false,
-      "label": "\ubc18\uac00\uc6b4 \uc778\uc0ac",
-      "clip": "clips/greeting.webm"
+      "loop_crossfade_frames": 8,
+      "sha256": "ab6c9734e101b11fece923faca32b0894a608d4e6d29288a1ca53a9f3fbf023a",
+      "frames": 126,
+      "duration_s": 5.25,
+      "label": "손 흔들어 인사",
+      "stacked_alpha": {
+        "clip": "clips/greeting.stacked.mp4",
+        "sha256": "a1c7493e47eb6c9bf62273d3ae7a101b9247e173f07f64750a4bead19a11f248",
+        "layout": "color_top_alpha_bottom",
+        "alpha_range": "limited"
+      }
     },
-    "happy": {
+    "custom-10a3fd71": {
+      "clip": "clips/custom-10a3fd71.webm",
       "loop": false,
       "can_talk": false,
-      "label": "\ubcc4\ube5b \ud658\ud638",
-      "clip": "clips/happy.webm"
-    }
-  },
-  "speech_clips": {
-    "speech-ko": {
-      "clip": "clips/talking-ko.webm",
-      "label": "\ud55c\uad6d\uc5b4 \ubc1c\ud654 \u00b7 Naia voice profile",
-      "audio": "embedded",
-      "locale": "ko-KR"
+      "loop_crossfade_frames": 8,
+      "sha256": "5f8d1d85a9950ba7b66ff650a44d29d624f953a2bf2b51eba7ee653c40715e9b",
+      "frames": 122,
+      "duration_s": 5.083,
+      "label": "야근에 지침",
+      "stacked_alpha": {
+        "clip": "clips/custom-10a3fd71.stacked.mp4",
+        "sha256": "c884c18f7af2d31e4ac7006239fbb70cfb25573609f6c2131ea81c1fc4aae2e0",
+        "layout": "color_top_alpha_bottom",
+        "alpha_range": "limited"
+      }
+    },
+    "custom-400d7a9d": {
+      "clip": "clips/custom-400d7a9d.webm",
+      "loop": false,
+      "can_talk": false,
+      "loop_crossfade_frames": 8,
+      "sha256": "e6b8b1d395eef8d26057847361641a9c1894d923220a353781c1990d8c8e1150",
+      "frames": 119,
+      "duration_s": 4.958,
+      "label": "칼퇴 파이팅",
+      "stacked_alpha": {
+        "clip": "clips/custom-400d7a9d.stacked.mp4",
+        "sha256": "8de387c6a94612a7c5ea9771419b618589df2dd55ab4b9631219e3b907345b02",
+        "layout": "color_top_alpha_bottom",
+        "alpha_range": "limited"
+      }
+    },
+    "custom-49c3865b": {
+      "clip": "clips/custom-49c3865b.webm",
+      "loop": false,
+      "can_talk": false,
+      "loop_crossfade_frames": 8,
+      "sha256": "c1cf3650dd3a9ff02de7d4c14214e2d31eb27bad2833889021661df0ec3cecc2",
+      "frames": 122,
+      "duration_s": 5.083,
+      "label": "눈치 살피기",
+      "stacked_alpha": {
+        "clip": "clips/custom-49c3865b.stacked.mp4",
+        "sha256": "aebc251338e3f46c9969248b82bdb11866b7a9d57455f4b63d6c6f18a7041b10",
+        "layout": "color_top_alpha_bottom",
+        "alpha_range": "limited"
+      }
     }
   },
   "expressions": {
     "neutral": "idle",
     "listening": "idle",
-    "speaking": "talking",
-    "idle": "idle",
-    "talking": "talking",
-    "greeting": "greeting",
-    "happy": "happy"
+    "speaking": "talking"
   },
-  "scenario": {
-    "nodes": {
-      "start": {
-        "type": "start"
-      },
-      "idle": {
-        "type": "scene",
-        "animation": "idle",
-        "label": "\ub300\uae30"
-      }
-    },
-    "edges": [
-      {
-        "from": "start",
-        "to": "idle"
-      }
-    ]
+  "thumbnail": "thumbnail.png",
+  "stacked_alpha": {
+    "layout": "color-top-alpha-bottom",
+    "clips": {
+      "clips/custom-10a3fd71.webm": "clips/custom-10a3fd71.stacked.mp4",
+      "clips/custom-400d7a9d.webm": "clips/custom-400d7a9d.stacked.mp4",
+      "clips/custom-49c3865b.webm": "clips/custom-49c3865b.stacked.mp4",
+      "clips/greeting.webm": "clips/greeting.stacked.mp4",
+      "clips/idle.webm": "clips/idle.stacked.mp4",
+      "clips/talking.webm": "clips/talking.stacked.mp4"
+    }
   },
   "speech_motion": {
     "version": "1",
     "representation": "whole-head-layer",
     "region": [
-      104,
-      96,
+      100,
+      76,
       512,
       512
     ],
     "ditto_region": {
       "crop_xywh": [
-        104,
-        96,
+        100,
+        76,
         512,
         512
       ],
@@ -118,7 +232,35 @@
       "mapping": "offset-only",
       "face_bbox_source": "animations.talking.face_bbox",
       "input_background": "gray",
-      "placement": "legacy-centered"
+      "placement": "tight-resized",
+      "fitting_top_margin_px": 32,
+      "fit": {
+        "head_top_px": 108.0,
+        "head_cx_px": 356.5,
+        "face_bottom_px": 584.8000000000001,
+        "reason": "fitted_to_head_top",
+        "tight_box_xywh": [
+          0,
+          76,
+          1084,
+          1084
+        ],
+        "tight_scale": 0.47232472324723246
+      },
+      "conditioning": {
+        "box_xywh": [
+          0,
+          76,
+          1084,
+          1084
+        ],
+        "scale_to_512": 0.47232472324723246,
+        "display_offset_xy": [
+          -100,
+          0
+        ],
+        "feather_px": 8
+      }
     },
     "inventory_version": "1.0.0",
     "inventory": [

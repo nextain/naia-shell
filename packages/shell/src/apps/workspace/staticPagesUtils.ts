@@ -33,10 +33,33 @@ export interface StaticPageDeployInput {
 	files: StaticPageDeployFile[];
 }
 
+export const DEFAULT_STATIC_PAGE_QUOTA_BYTES = 20 * 1024 * 1024;
+
 export interface StaticPagesApiOptions {
 	gatewayUrl?: string;
 	apiKey?: string;
 	fetchImpl?: typeof fetch;
+	quotaBytes?: number;
+}
+
+export function resolveStaticPageQuotaBytes(value: unknown): number {
+	return typeof value === "number" && Number.isFinite(value) && value >= 0
+		? value
+		: DEFAULT_STATIC_PAGE_QUOTA_BYTES;
+}
+
+export function formatStaticPageBytes(bytes: number): string {
+	if (bytes < 1024) return `${bytes} B`;
+	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+	return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function formatStaticPageLimit(bytes: number): string {
+	const mib = 1024 * 1024;
+	if (bytes >= mib && bytes % mib === 0) {
+		return `${bytes / mib}MB`;
+	}
+	return formatStaticPageBytes(bytes);
 }
 
 const MAX_SLUG_LENGTH = 48;

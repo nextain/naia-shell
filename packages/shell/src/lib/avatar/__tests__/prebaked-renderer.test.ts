@@ -788,6 +788,80 @@ describe("PrebakedAvatarRenderer", () => {
 		});
 	});
 
+	it("excludes fatigue only from built-in Naia defaults, including reset", () => {
+		const manifest = baseManifest();
+		const tired = "custom-10a3fd71";
+		manifest.animations[tired] = {
+			clip: "clips/tired.webm",
+			loop: false,
+			can_talk: false,
+			label: "Tired",
+		};
+		const create = (modelId: string) =>
+			new PrebakedAvatarRenderer({
+				modelId,
+				manifest,
+				locale: "en",
+				resolveAssetUrl: async (path) => path,
+			});
+		const naia = create("naia");
+		const actions = [{ key: tired, label: "Tired" }];
+		expect(naia.getGestureActions()).toEqual(actions);
+		expect(naia.getIdleGestureActions()).toEqual([]);
+		expect(create("custom/naia").getIdleGestureActions()).toEqual(actions);
+		naia.setIdleGestureKeys([tired]);
+		expect(create("naia").getIdleGestureActions()).toEqual(actions);
+		naia.setIdleGestureKeys(null);
+		expect(create("naia").getIdleGestureActions()).toEqual([]);
+	});
+
+	it("persists only periodic choices per model, including empty and missing gestures", async () => {
+		const manifest = baseManifest();
+		for (const key of ["greeting", "wave", "idea"]) {
+			manifest.animations[key] = {
+				clip: `clips/${key}.webm`,
+				loop: false,
+				can_talk: false,
+				label: key,
+			};
+		}
+		const create = (modelId: string) =>
+			new PrebakedAvatarRenderer({
+				modelId,
+				manifest,
+				locale: "en",
+				resolveAssetUrl: async (path) => path,
+			});
+		const keys = (renderer: PrebakedAvatarRenderer) =>
+			renderer.getIdleGestureActions().map((action) => action.key);
+		const url = "https://example.invalid/avatar?token=private";
+		const a = create(url);
+		a.setIdleGestureKeys(["idea", "missing"]);
+		expect(keys(create(url + "2"))).toEqual(["idea"]);
+		expect(keys(create("other"))).toEqual(["wave", "idea"]);
+		expect(JSON.stringify(localStorage)).not.toContain("example.invalid");
+		expect(JSON.stringify(localStorage)).not.toContain("private");
+		a.setIdleGestureKeys(["missing"]);
+		expect(keys(create(url))).toEqual([]);
+		a.setIdleGestureKeys([]);
+		expect(keys(create(url))).toEqual([]);
+		expect(a.getGestureActions().map((action) => action.key)).toEqual([
+			"greeting",
+			"wave",
+			"idea",
+		]);
+		a.setIdleGestureKeys(null);
+		expect(keys(create(url))).toEqual(["wave", "idea"]);
+		const blocked = vi
+			.spyOn(Storage.prototype, "setItem")
+			.mockImplementationOnce(() => {
+				throw new Error("blocked");
+			});
+		a.setIdleGestureKeys(["idea", "greeting"]);
+		expect(keys(a)).toEqual(["greeting", "idea"]);
+		blocked.mockRestore();
+	});
+
 	it("supports greeting motion during initial greeting and round-robin idle gestures (idea/guidance)", async () => {
 		const playSpy = vi
 			.spyOn(HTMLMediaElement.prototype, "play")
@@ -2281,6 +2355,108 @@ describe("PrebakedAvatarRenderer speech stage reuse", () => {
 		expect(prepared).not.toBeNull();
 		expect(await prepared?.play(() => 0)).toBe(true);
 		expect(standby.disposed).toBe(false);
+		renderer.stop();
+	});
+});
+
+describe("PrebakedAvatarRenderer deferred foreground recovery", () => {
+	const origHidden = Object.getOwnPropertyDescriptor(document, "hidden");
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		if (origHidden) {
+			Object.defineProperty(document, "hidden", origHidden);
+		} else {
+			delete (document as unknown as { hidden?: boolean }).hidden;
+		}
+	});
+
+	it("pauses and recovers a deferred staging renderer on visibilitychange after hidden rejection", async () => {
+		let shouldRejectPlay = true;
+		const pauseSpy = vi
+			.spyOn(HTMLMediaElement.prototype, "pause")
+			.mockImplementation(() => {});
+		vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (
+			this: HTMLMediaElement,
+		) {
+			if (shouldRejectPlay) {
+				Object.defineProperty(document, "hidden", {
+					configurable: true,
+					value: true,
+				});
+				return Promise.reject(new DOMException("blocked", "NotAllowedError"));
+			}
+			Object.defineProperty(this, "paused", { configurable: true, value: false });
+			Object.defineProperty(this, "readyState", { configurable: true, value: 4 });
+			Object.defineProperty(this, "videoWidth", { configurable: true, value: 144 });
+			Object.defineProperty(this, "videoHeight", { configurable: true, value: 192 });
+			queueMicrotask(() => this.dispatchEvent(new Event("playing")));
+			return Promise.resolve();
+		});
+
+		const onReady = vi.fn();
+		const onFailure = vi.fn();
+		const renderer = new PrebakedAvatarRenderer({
+			manifest: baseManifest(),
+			locale: "ko-KR",
+			deferDisplay: true,
+			resolveAssetUrl: async (path) => `/nva/jina/${path}`,
+			onInitialPlaybackReady: onReady,
+			onPlaybackFailure: onFailure,
+		});
+		const video = document.createElement("video");
+		renderer.start(video, document.createElement("canvas"));
+
+		await vi.waitFor(() => expect(pauseSpy).toHaveBeenCalled());
+		expect(onReady).not.toHaveBeenCalled();
+		expect(onFailure).not.toHaveBeenCalled();
+
+		// Foreground return unblocks playback and promotes the deferred renderer.
+		shouldRejectPlay = false;
+		Object.defineProperty(document, "hidden", {
+			configurable: true,
+			value: false,
+		});
+		document.dispatchEvent(new Event("visibilitychange"));
+
+		await vi.waitFor(() => expect(onReady).toHaveBeenCalledTimes(1));
+		expect(onFailure).not.toHaveBeenCalled();
+		renderer.stop();
+	});
+
+	it("fails a deferred staging renderer on foreground return when playback remains rejected", async () => {
+		vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+		vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => {
+			return Promise.reject(new DOMException("blocked", "NotAllowedError"));
+		});
+		Object.defineProperty(document, "hidden", {
+			configurable: true,
+			value: true,
+		});
+
+		const onReady = vi.fn();
+		const onFailure = vi.fn();
+		const renderer = new PrebakedAvatarRenderer({
+			manifest: baseManifest(),
+			locale: "ko-KR",
+			deferDisplay: true,
+			resolveAssetUrl: async (path) => `/nva/jina/${path}`,
+			onInitialPlaybackReady: onReady,
+			onPlaybackFailure: onFailure,
+		});
+		renderer.start(document.createElement("video"), document.createElement("canvas"));
+
+		await new Promise((r) => setTimeout(r, 20));
+		expect(onFailure).not.toHaveBeenCalled();
+
+		Object.defineProperty(document, "hidden", {
+			configurable: true,
+			value: false,
+		});
+		document.dispatchEvent(new Event("visibilitychange"));
+
+		await vi.waitFor(() => expect(onFailure).toHaveBeenCalledTimes(1));
+		expect(onReady).not.toHaveBeenCalled();
 		renderer.stop();
 	});
 });

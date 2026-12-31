@@ -8,6 +8,7 @@ import {
 	writeProjectAgent,
 } from "./project-agent-runtime";
 import { projectText } from "./translations";
+import { terminalFontSize } from "../../lib/ui-font-scale";
 import "@xterm/xterm/css/xterm.css";
 
 export interface ProjectAgentTerminalProps {
@@ -56,7 +57,7 @@ export function ProjectAgentTerminal({
 			convertEol: false,
 			cursorBlink: true,
 			fontFamily: '"Cascadia Code", "Fira Code", monospace',
-			fontSize: 13,
+			fontSize: terminalFontSize(13),
 			scrollback: 5000,
 			theme: {
 				background: "#08111f",

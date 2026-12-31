@@ -16,6 +16,7 @@ import {
 	validateAppToolParameters,
 	waitForActiveAppBridge,
 } from "../app-registry";
+import { SKILL_OPEN_APP, executeOpenAppSkill } from "../app-launcher-skill";
 import { SKILL_YOUTUBE_BGM, executeBgmSkill } from "../bgm-skill";
 import { LAB_GATEWAY_URL } from "../config";
 import {
@@ -146,6 +147,7 @@ export interface WorkspaceRpcDeps {
 	appStoreDeps?: AppStoreToolDeps;
 	deployStaticPageImpl?: typeof deployStaticPage;
 	executeBgm?: (args: Record<string, unknown>) => Promise<string>;
+	executeOpenApp?: (args: Record<string, unknown>) => Promise<string>;
 	registry?: Pick<typeof appRegistry, "get" | "list">;
 	dispatchAppTool?: (
 		app: AppDescriptor,
@@ -402,6 +404,14 @@ export function createVivariWorkspaceHandler(deps: WorkspaceRpcDeps = {}) {
 		deps.bridgeWaitTimeoutMs > 0
 			? deps.bridgeWaitTimeoutMs
 			: Math.min(DEFAULT_APP_BRIDGE_WAIT_MS, appToolTimeoutMs);
+	const executeOpenApp =
+		deps.executeOpenApp ??
+		((args: Record<string, unknown>) =>
+			executeOpenAppSkill(args, {
+				listApps: () => registry.list(),
+				setActiveApp: (id) => setActiveApp(id),
+				bridgeTimeoutMs: bridgeWaitTimeoutMs,
+			}));
 	const dispatchAppTool =
 		deps.dispatchAppTool ??
 		(async (
@@ -519,6 +529,20 @@ export function createVivariWorkspaceHandler(deps: WorkspaceRpcDeps = {}) {
 	): Promise<{ output: string; isError: boolean }> {
 		try {
 			const output = await executeBgm(toolArgs);
+			return parseBgmToolOutput(output);
+		} catch (error) {
+			return {
+				output: error instanceof Error ? error.message : String(error),
+				isError: true,
+			};
+		}
+	}
+
+	async function executeOpenAppBridge(
+		toolArgs: Record<string, unknown>,
+	): Promise<{ output: string; isError: boolean }> {
+		try {
+			const output = await executeOpenApp(toolArgs);
 			return parseBgmToolOutput(output);
 		} catch (error) {
 			return {
@@ -653,6 +677,9 @@ export function createVivariWorkspaceHandler(deps: WorkspaceRpcDeps = {}) {
 				if (tool === SKILL_YOUTUBE_BGM.name) {
 					return executeBgmBridge(toolArgs);
 				}
+				if (tool === SKILL_OPEN_APP.name) {
+					return executeOpenAppBridge(toolArgs);
+				}
 				const registeredAppTool = findRegisteredAppTool(registry, tool);
 				if (registeredAppTool) {
 					return executeRegisteredAppTool(registeredAppTool, toolArgs);
@@ -667,6 +694,9 @@ export function createVivariWorkspaceHandler(deps: WorkspaceRpcDeps = {}) {
 				const toolArgs = parseToolArgs(rec.args);
 				if (tool === SKILL_YOUTUBE_BGM.name) {
 					return executeBgmBridge(toolArgs);
+				}
+				if (tool === SKILL_OPEN_APP.name) {
+					return executeOpenAppBridge(toolArgs);
 				}
 				const registeredAppTool = findRegisteredAppTool(registry, tool);
 				if (registeredAppTool) {

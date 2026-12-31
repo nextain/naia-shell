@@ -741,7 +741,7 @@ describe("sync-engine", () => {
 			direction: "bidirectional",
 			rootDirs: ["work", "memory-personal.json"],
 			initialSyncStrategy: "cloud-canonical",
-			remoteFolder: "Documents/luke-adk",
+			remoteFolder: "Documents/naia-adk",
 		});
 
 		expect(res.conflicts).toHaveLength(0);
@@ -758,7 +758,7 @@ describe("sync-engine", () => {
 		expect(remote.has("work/welcome-seed.md")).toBe(false);
 
 		const baseline = await loadSyncBaseline(fs, "google-drive");
-		expect(baseline.remoteFolder).toBe("Documents/luke-adk");
+		expect(baseline.remoteFolder).toBe("Documents/naia-adk");
 	});
 
 	it("uploads OPFS files normally when connecting to a new empty cloud folder even under cloud-canonical strategy", async () => {

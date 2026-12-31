@@ -543,4 +543,85 @@ describe("CanonicalSpeechStage desktop loadAssetBlob fallback parity (0.2.6)", (
 		renderer.stop();
 		video.remove();
 	});
+
+	it("normalizes stacked_alpha keys and fails closed on conflicting aliases in PrebakedAvatarRenderer", async () => {
+		vi.spyOn(HTMLMediaElement.prototype, "canPlayType").mockReturnValue(
+			"probably",
+		);
+		const origUserAgent = navigator.userAgent;
+		Object.defineProperty(navigator, "userAgent", {
+			configurable: true,
+			value: MACOS_SAFARI_UA,
+		});
+		const playedSources: string[] = [];
+		const onPlaybackFailure = vi.fn();
+		const video = document.createElement("video");
+		video.play = vi.fn(async () => {
+			playedSources.push(video.src);
+		});
+		video.pause = vi.fn();
+		video.load = vi.fn();
+		document.body.appendChild(video);
+		const canvas = document.createElement("canvas");
+
+		try {
+			const normalizedManifest: NvaManifest = {
+				nva_version: "0.2",
+				canvas: { width: 144, height: 192, fps: 24 },
+				animations: {
+					idle: { clip: "./clips/idle.mp4", loop: true, can_talk: false },
+				},
+				stacked_alpha: {
+					layout: "color-top-alpha-bottom",
+					clips: {
+						"clips/idle.mp4": "./clips/idle.stacked.mp4",
+					},
+				},
+			};
+			const renderer = new PrebakedAvatarRenderer({
+				manifest: normalizedManifest,
+				locale: "ko-KR",
+				resolveAssetUrl: async (p) => `https://local.test/${p}`,
+				onPlaybackFailure,
+			});
+			renderer.start(video, canvas);
+			await vi.waitFor(() => {
+				expect(playedSources[0]).toBe(
+					"https://local.test/clips/idle.stacked.mp4",
+				);
+			});
+			expect(onPlaybackFailure).not.toHaveBeenCalled();
+			renderer.stop();
+
+			const conflictingManifest: NvaManifest = {
+				...normalizedManifest,
+				stacked_alpha: {
+					layout: "color-top-alpha-bottom",
+					clips: {
+						"/clips/idle.mp4": "clips/missing.stacked.mp4",
+						"./clips/idle.mp4": "clips/idle.stacked.mp4",
+					},
+				},
+			};
+			const badRenderer = new PrebakedAvatarRenderer({
+				manifest: conflictingManifest,
+				locale: "ko-KR",
+				resolveAssetUrl: async (p) => `https://local.test/${p}`,
+				onPlaybackFailure,
+			});
+			badRenderer.start(video, canvas);
+			await vi.waitFor(() => {
+				expect(onPlaybackFailure).toHaveBeenCalledWith(
+					expect.stringContaining("conflicting stacked_alpha key clips/idle.mp4"),
+				);
+			});
+			badRenderer.stop();
+		} finally {
+			Object.defineProperty(navigator, "userAgent", {
+				configurable: true,
+				value: origUserAgent,
+			});
+			video.remove();
+		}
+	});
 });

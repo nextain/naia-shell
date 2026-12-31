@@ -101,7 +101,7 @@ describe("CloudSyncModePrompt", () => {
 				fetchBinding={async () => ({
 					bound: true,
 					provider: "onedrive",
-					remoteFolder: "Documents/luke-adk",
+					remoteFolder: "Documents/naia-adk",
 					access_token: "mobile-auto-token",
 					expires_at: Date.now() + 3600_000,
 				})}
@@ -113,7 +113,7 @@ describe("CloudSyncModePrompt", () => {
 		});
 		expect(
 			screen.getByTestId("cds-bound-device-summary").textContent,
-		).toContain("OneDrive (Documents/luke-adk)");
+		).toContain("OneDrive (Documents/naia-adk)");
 
 		fireEvent.click(screen.getByTestId("cds-mode-choose-cloud"));
 
@@ -122,7 +122,7 @@ describe("CloudSyncModePrompt", () => {
 			JSON.parse(
 				localStorage.getItem("naia-cloud-drive-remote-folders") ?? "{}",
 			).onedrive,
-		).toBe("Documents/luke-adk");
+		).toBe("Documents/naia-adk");
 		expect(useAppStore.getState().activeApp).toBe(CLOUD_DRIVE_SYNC_APP_ID);
 	});
 });

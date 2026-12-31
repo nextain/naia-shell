@@ -177,13 +177,13 @@ describe("WebWorkspace import button click ('docs에 가져오기')", () => {
 		const { container } = render(<WebWorkspace />);
 
 		// Expand work -> docs
-		const workSummary = await screen.findByText(/📁 work/);
+		const workSummary = await screen.findByText("work", { selector: "summary" });
 		fireEvent.click(workSummary);
 		const workDetails = workSummary.closest("details")!;
 		workDetails.open = true;
 		fireEvent(workDetails, new Event("toggle"));
 
-		const docsSummary = await screen.findByText(/📁 docs/);
+		const docsSummary = await screen.findByText("docs", { selector: "summary" });
 		const docsDetails = docsSummary.closest("details")!;
 		docsDetails.open = true;
 		fireEvent(docsDetails, new Event("toggle"));

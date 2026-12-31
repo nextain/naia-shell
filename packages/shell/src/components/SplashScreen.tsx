@@ -33,116 +33,44 @@ export function SplashScreen({
 	}, [minElapsed, ready, onDone]);
 
 	return (
-		<div className={`splash-screen${fading ? " splash-screen--fade" : ""}`}>
-			{/* Circuit flow lines at bottom */}
-			<svg
-				className="splash-circuit"
-				viewBox="0 0 1200 120"
-				preserveAspectRatio="none"
-			>
-				<defs>
-					<linearGradient id="flowGrad1" x1="0%" y1="0%" x2="100%" y2="0%">
-						<stop offset="0%" stopColor="transparent" />
-						<stop offset="40%" stopColor="#22d3ee" stopOpacity="0.6" />
-						<stop offset="60%" stopColor="#22d3ee" stopOpacity="0.6" />
-						<stop offset="100%" stopColor="transparent" />
-					</linearGradient>
-					<linearGradient id="flowGrad2" x1="0%" y1="0%" x2="100%" y2="0%">
-						<stop offset="0%" stopColor="transparent" />
-						<stop offset="30%" stopColor="#06b6d4" stopOpacity="0.4" />
-						<stop offset="70%" stopColor="#06b6d4" stopOpacity="0.4" />
-						<stop offset="100%" stopColor="transparent" />
-					</linearGradient>
-				</defs>
-				{/* Horizontal flowing lines */}
-				<line
-					className="splash-flow-line splash-flow-line--1"
-					x1="0"
-					y1="40"
-					x2="1200"
-					y2="40"
-					stroke="url(#flowGrad1)"
-					strokeWidth="1.5"
-				/>
-				<line
-					className="splash-flow-line splash-flow-line--2"
-					x1="0"
-					y1="65"
-					x2="1200"
-					y2="65"
-					stroke="url(#flowGrad2)"
-					strokeWidth="1"
-				/>
-				<line
-					className="splash-flow-line splash-flow-line--3"
-					x1="0"
-					y1="90"
-					x2="1200"
-					y2="90"
-					stroke="url(#flowGrad1)"
-					strokeWidth="0.8"
-				/>
-				{/* Nodes on lines */}
-				<circle
-					className="splash-flow-node splash-flow-node--1"
-					cx="300"
-					cy="40"
-					r="3"
-					fill="#22d3ee"
-				/>
-				<circle
-					className="splash-flow-node splash-flow-node--2"
-					cx="600"
-					cy="65"
-					r="3"
-					fill="#06b6d4"
-				/>
-				<circle
-					className="splash-flow-node splash-flow-node--3"
-					cx="900"
-					cy="40"
-					r="3"
-					fill="#22d3ee"
-				/>
-				<circle
-					className="splash-flow-node splash-flow-node--4"
-					cx="450"
-					cy="90"
-					r="2.5"
-					fill="#06b6d4"
-				/>
-				<circle
-					className="splash-flow-node splash-flow-node--5"
-					cx="750"
-					cy="90"
-					r="2.5"
-					fill="#22d3ee"
-				/>
-			</svg>
-
+		<output className={`splash-screen${fading ? " splash-screen--fade" : ""}`}>
 			<div className="splash-content">
-				{/* Logo */}
-				<div className="splash-logo-wrap">
-					<div className="splash-logo-spin">
-						<img
-							src="/brand/naia-logo.png"
-							alt="Naia"
-							className="splash-logo-mark"
+				<img src="/brand/naia-logo.png" alt="" className="splash-logo-mark" />
+				<span className="splash-logo-text">Naia</span>
+				<svg
+					className="splash-wordmark"
+					viewBox="0 0 156 52"
+					aria-hidden="true"
+				>
+					<defs>
+						<linearGradient id="naia-ink" x1="0%" y1="25%" x2="100%" y2="75%">
+							<stop stopColor="#ebfaff" />
+							<stop offset=".55" stopColor="#8fe4ff" />
+							<stop offset="1" stopColor="#58efcf" />
+						</linearGradient>
+					</defs>
+					<g
+						fill="none"
+						strokeWidth="8"
+						strokeLinecap="round"
+						strokeLinejoin="round"
+					>
+						<path
+							stroke="url(#naia-ink)"
+							d="M7 45V10Q7 3 12 9L37 43Q41 48 41 41V7
+							M81 31a14 14 0 1 1-28 0a14 14 0 1 1 28 0M81 17v28
+							M97 20v25M141 31a14 14 0 1 1-28 0a14 14 0 1 1 28 0M141 17v22q0 6 7 6"
 						/>
-					</div>
-				</div>
-
-				{/* "Naia" text fade-in */}
-				<div className="splash-logo-text">Naia</div>
-
-				{/* Loading dots */}
-				<div className="splash-dots">
-					<span className="splash-dot" />
-					<span className="splash-dot" />
-					<span className="splash-dot" />
-				</div>
+					</g>
+					<path
+						fill="#62f4de"
+						d="M97 0Q98 5 104 7Q98 8 97 14Q96 8 90 7Q96 5 97 0"
+					/>
+				</svg>
+				<div className="splash-loading" aria-hidden="true" />
 			</div>
 			<span
+				aria-hidden="true"
 				style={{
 					position: "absolute",
 					bottom: 8,
@@ -156,6 +84,6 @@ export function SplashScreen({
 			>
 				{__BUILD_ID__}
 			</span>
-		</div>
+		</output>
 	);
 }

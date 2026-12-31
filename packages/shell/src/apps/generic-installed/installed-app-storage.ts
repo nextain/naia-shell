@@ -1,17 +1,49 @@
+import { isPaidStoreOnlyApp } from "../../lib/app-catalog-ids";
+
 /**
- * R11: per-app key/value storage kept by the shell for sandboxed mini apps.
+ * R11: key/value storage kept by the shell for sandboxed mini apps.
  *
  * Hosted and web mini apps run in an opaque iframe sandbox (no
  * `allow-same-origin`, see GenericInstalledApp). Their own `indexedDB` therefore
- * throws. The shell keeps the sandbox and stores data for them in IndexedDB, keyed
- * by app id so one app can never read another app's data.
+ * throws. Existing free apps (including Character Cards) keep their legacy
+ * app-id storage namespace across login, account switch, and logout. Paid
+ * store-only apps are isolated strictly per authenticated account ID and fail
+ * closed without one so one account or guest can never read another's data.
  */
 
 export interface InstalledAppStorage {
-	get(appId: string, key: string): Promise<unknown>;
-	set(appId: string, key: string, value: unknown): Promise<void>;
-	delete(appId: string, key: string): Promise<void>;
-	keys(appId: string): Promise<string[]>;
+	get(appId: string, key: string, accountId?: string): Promise<unknown>;
+	set(appId: string, key: string, value: unknown, accountId?: string): Promise<void>;
+	delete(appId: string, key: string, accountId?: string): Promise<void>;
+	keys(appId: string, accountId?: string): Promise<string[]>;
+}
+
+/**
+ * Build a storage namespace for `(appId, accountId)`.
+ * Free apps stay on the pre-change `appId` namespace regardless of auth state.
+ * Paid store-only apps require an authenticated account ID and fail closed (`null`)
+ * when absent.
+ */
+export function resolveInstalledAppStorageScope(
+	appId: string,
+	accountId?: string | null,
+): string | null {
+	if (!isPaidStoreOnlyApp(appId)) {
+		return appId;
+	}
+	const trimmedAccount = typeof accountId === "string" ? accountId.trim() : "";
+	if (!trimmedAccount) {
+		return null;
+	}
+	return `account:${encodeURIComponent(trimmedAccount)}:${appId}`;
+}
+
+function requireStorageScope(appId: string, accountId?: string | null): string {
+	const scope = resolveInstalledAppStorageScope(appId, accountId);
+	if (scope === null) {
+		throw new Error("account_required");
+	}
+	return scope;
 }
 
 export const MAX_APP_STORAGE_KEY_CHARS = 200;
@@ -69,15 +101,21 @@ async function withStore<T>(
 }
 
 export const shellIndexedDbAppStorage: InstalledAppStorage = {
-	get: (appId, key) => withStore("readonly", (s) => s.get([appId, key])),
-	set: async (appId, key, value) => {
-		await withStore("readwrite", (s) => s.put(value, [appId, key]));
+	get: async (appId, key, accountId) => {
+		const scope = requireStorageScope(appId, accountId);
+		return withStore("readonly", (s) => s.get([scope, key]));
 	},
-	delete: async (appId, key) => {
-		await withStore("readwrite", (s) => s.delete([appId, key]));
+	set: async (appId, key, value, accountId) => {
+		const scope = requireStorageScope(appId, accountId);
+		await withStore("readwrite", (s) => s.put(value, [scope, key]));
 	},
-	keys: async (appId) => {
-		const range = IDBKeyRange.bound([appId, ""], [appId, "￿"]);
+	delete: async (appId, key, accountId) => {
+		const scope = requireStorageScope(appId, accountId);
+		await withStore("readwrite", (s) => s.delete([scope, key]));
+	},
+	keys: async (appId, accountId) => {
+		const scope = requireStorageScope(appId, accountId);
+		const range = IDBKeyRange.bound([scope, ""], [scope, "￿"]);
 		const all = await withStore("readonly", (s) => s.getAllKeys(range));
 		return all.map((k) => (Array.isArray(k) ? String(k[1]) : String(k)));
 	},
@@ -86,20 +124,27 @@ export const shellIndexedDbAppStorage: InstalledAppStorage = {
 /** In-memory backend for tests and for browsers without IndexedDB. */
 export function createMemoryAppStorage(): InstalledAppStorage {
 	const data = new Map<string, unknown>();
-	const id = (appId: string, key: string) => `${appId}\u0000${key}`;
+	const id = (scope: string, key: string) => `${scope}\u0000${key}`;
 	return {
-		get: async (appId, key) => structuredClone(data.get(id(appId, key))),
-		set: async (appId, key, value) => {
-			data.set(id(appId, key), structuredClone(value));
+		get: async (appId, key, accountId) => {
+			const scope = requireStorageScope(appId, accountId);
+			return structuredClone(data.get(id(scope, key)));
 		},
-		delete: async (appId, key) => {
-			data.delete(id(appId, key));
+		set: async (appId, key, value, accountId) => {
+			const scope = requireStorageScope(appId, accountId);
+			data.set(id(scope, key), structuredClone(value));
 		},
-		keys: async (appId) =>
-			[...data.keys()]
-				.filter((k) => k.startsWith(`${appId}\u0000`))
-				.map((k) => k.slice(appId.length + 1))
-				.sort(),
+		delete: async (appId, key, accountId) => {
+			const scope = requireStorageScope(appId, accountId);
+			data.delete(id(scope, key));
+		},
+		keys: async (appId, accountId) => {
+			const scope = requireStorageScope(appId, accountId);
+			return [...data.keys()]
+				.filter((k) => k.startsWith(`${scope}\u0000`))
+				.map((k) => k.slice(scope.length + 1))
+				.sort();
+		},
 	};
 }
 

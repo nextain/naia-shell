@@ -166,6 +166,24 @@
 					"minBytes": 100
 				}
 			],
+			"webCoreArtifacts": [
+				{
+					"glob": "nsis/*-setup.exe",
+					"minBytes": 15000000
+				},
+				{
+					"glob": "nsis/*-setup.exe.sig",
+					"minBytes": 100
+				},
+				{
+					"glob": "msi/*.msi",
+					"minBytes": 15000000
+				},
+				{
+					"glob": "msi/*.msi.sig",
+					"minBytes": 100
+				}
+			],
 			"steamDepot": {
 				"path": "steam/windows",
 				"entrypoint": "naia-shell.exe",
@@ -177,6 +195,18 @@
 					"bgm-sidecar/dist/bgm-server-bin.js",
 					"bgm-sidecar/dist/youtube-server.js",
 					"bgm-sidecar/node_modules/youtubei.js/package.json",
+					"naia-bridge/package.json",
+					"naia-bridge/bin/naia-bridge.mjs",
+					"naia-bridge/dist/index.js",
+					"naia-bridge/naia-mcp/package.json",
+					"naia-bridge/naia-mcp/bin/naia-mcp.mjs",
+					"naia-bridge/naia-mcp/dist/index.js",
+					"naia-bridge/node_modules/@nextain/naia-mcp/package.json",
+					"naia-distribution.txt"
+				],
+				"webCoreRequiredFiles": [
+					"naia-shell.exe",
+					"node.exe",
 					"naia-bridge/package.json",
 					"naia-bridge/bin/naia-bridge.mjs",
 					"naia-bridge/dist/index.js",
@@ -265,6 +295,20 @@
 					"glob": "appimage/*.AppImage.tar.gz",
 					"minBytes": 150000000
 				}
+			],
+			"webCoreArtifacts": [
+				{
+					"glob": "deb/*.deb",
+					"minBytes": 15000000
+				},
+				{
+					"glob": "rpm/*.rpm",
+					"minBytes": 15000000
+				},
+				{
+					"glob": "appimage/*.AppImage.tar.gz",
+					"minBytes": 15000000
+				}
 			]
 		},
 		"darwin": {
@@ -303,6 +347,16 @@
 				{
 					"glob": "dmg/*.dmg",
 					"minBytes": 193604050
+				}
+			],
+			"webCoreArtifacts": [
+				{
+					"glob": "macos/*.app.tar.gz",
+					"minBytes": 15000000
+				},
+				{
+					"glob": "dmg/*.dmg",
+					"minBytes": 15000000
 				}
 			]
 		}

@@ -78,7 +78,7 @@ for (const viewport of WEB_BGM_VIEWPORTS) {
 		const app = iframe.contentFrame();
 		const create = app.getByRole("button", { name: "만들기", exact: true });
 		const addFile = app.getByRole("button", { name: "파일 추가", exact: true });
-		const apply = app.getByTestId("charcard-start-button");
+		const apply = app.getByTestId("charcard-detail-start-button");
 		await expect(addFile).toBeEnabled();
 		await expectActionRow([create, addFile, apply]);
 		const library = app.getByTestId("charcard-list");

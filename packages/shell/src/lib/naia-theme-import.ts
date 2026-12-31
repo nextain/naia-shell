@@ -266,6 +266,8 @@ export function buildNaiaZipCharacterTheme(
 		nvaModel: stored.nvaModel,
 		ttsProvider: parsed.theme.ttsProvider as CharacterTheme["ttsProvider"],
 		ttsVoice: parsed.theme.ttsVoice,
+		...(!parsed.voiceRef && !parsed.theme.ttsVoice.trim() ? { keepVoice: true as const } : {}),
+		...(!backgroundVideo ? { keepWallpaper: true as const } : {}),
 		...(parsed.theme.mode ? { mode: parsed.theme.mode } : {}),
 		...(backgroundVideo ? { backgroundVideo } : {}),
 		...(backgrounds.length > 0 ? { backgrounds } : {}),

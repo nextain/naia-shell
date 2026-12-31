@@ -13,6 +13,7 @@ import WebWorkspace, {
 	WEB_WORKSPACE_LAST_FILE_KEY,
 } from "../../../apps/workspace/WebWorkspace";
 import { buildEnvironmentSegments } from "../../../components/chat-runtime-utils";
+import { setLocale } from "../../i18n";
 import { WEB_ADK_PATH } from "../web-adk-path";
 
 vi.mock("../../../apps/workspace/Editor", () => ({
@@ -186,7 +187,8 @@ function stubPagesFetch() {
 }
 
 describe("Wave 4.20g: HTML preview publish, private default, direct clock, explorer DnD & auto-expand", () => {
-	beforeEach(() => {
+	beforeEach(async () => {
+		await setLocale("ko");
 		window.localStorage.clear();
 		Object.defineProperty(window, "innerWidth", {
 			configurable: true,
@@ -205,7 +207,7 @@ describe("Wave 4.20g: HTML preview publish, private default, direct clock, explo
 		vi.restoreAllMocks();
 	});
 
-	it("1) renders [페이지 게시] in AxVibePreviewPanel toolbar & desktop viewer header, opening StaticPagesPublishModal with private default", async () => {
+	it("1) offers one HTML publish and download action and opens the private dialog for the selected file", async () => {
 		setupOpfs();
 		window.localStorage.setItem(WEB_WORKSPACE_LAST_FILE_KEY, "work/docs/demo.html");
 
@@ -214,27 +216,23 @@ describe("Wave 4.20g: HTML preview publish, private default, direct clock, explo
 		// Explorer is open on desktop (showExplorer === true)
 		expect(await screen.findByTestId("web-workspace-tree")).toBeInTheDocument();
 
-		// Viewer header [페이지 게시] is visible even when showExplorer is true
-		const viewerPublishBtn = await screen.findByTestId(
-			"web-workspace-viewer-publish-page",
-		);
-		expect(viewerPublishBtn).toBeInTheDocument();
-		expect(viewerPublishBtn.textContent).toContain("페이지 게시");
-
-		// AxVibePreviewPanel toolbar [페이지 게시] button is rendered next to 이 파일 수정 요청
 		const vibePublishBtn = await screen.findByTestId("ax-vibe-publish-page");
+		expect(screen.queryByTestId("web-workspace-publish-page")).toBeNull();
+		expect(screen.queryByTestId("web-workspace-viewer-publish-page")).toBeNull();
+		expect(screen.getAllByRole("button", { name: "내려받기" })).toHaveLength(1);
 		expect(vibePublishBtn).toBeInTheDocument();
-		expect(vibePublishBtn.textContent).toContain("페이지 게시");
+		expect(vibePublishBtn.getAttribute("aria-label")).toContain("페이지 배포");
 
+		expect(screen.getAllByRole("button", { name: "페이지 배포" })).toHaveLength(1);
 		fireEvent.click(vibePublishBtn);
+		expect(await screen.findByRole("dialog", { name: /페이지 배포/ })).toBeInTheDocument();
 
 		// Opens StaticPagesPublishModal with work/docs/demo.html pre-selected and private default
 		expect(
 			await screen.findByTestId("static-pages-modal-card"),
 		).toBeInTheDocument();
-		expect(screen.getByTestId("static-pages-source-path").textContent).toContain(
-			"work/docs/demo.html",
-		);
+		expect(screen.queryByTestId("static-pages-source-path")).toBeNull();
+		expect(screen.queryByTestId("static-pages-scope-folder")).toBeNull();
 		const privateRadio = screen.getByTestId(
 			"static-pages-visibility-private",
 		) as HTMLInputElement;
@@ -349,7 +347,7 @@ describe("Wave 4.20g: HTML preview publish, private default, direct clock, explo
 			);
 		});
 
-		const archiveSummary = await screen.findByText(/📁 archive/);
+		const archiveSummary = await screen.findByTitle("work/archive");
 
 		// Drag work/index.md onto archive folder
 		const makeDragData = (relPath: string) => ({
@@ -371,6 +369,7 @@ describe("Wave 4.20g: HTML preview publish, private default, direct clock, explo
 			expect(workDir.children.has("index.md")).toBe(false);
 		});
 
+		expect(screen.queryByTestId("web-workspace-viewer-publish-page")).toBeNull();
 		// Active file path should update to moved destination
 		await waitFor(() => {
 			expect(
@@ -396,7 +395,7 @@ describe("Wave 4.20g: HTML preview publish, private default, direct clock, explo
 		});
 
 		// Collapse work folder, then create '+ 새 폴더' -> work must auto-expand
-		const workSummary = await screen.findByText(/📁 work/);
+		const workSummary = await screen.findByTitle("work");
 		const workDetails = workSummary.closest("details") as HTMLDetailsElement;
 		expect(workDetails).not.toBeNull();
 		workDetails.open = false;

@@ -110,7 +110,7 @@ export async function pruneWebAgentLogs(
 		const fileMs = parseLogFileDateMs(name);
 		if (fileMs !== null && fileMs < cutoffMs) {
 			if (fs.removeFile) {
-				await fs.removeFile(`${dirPath}/${name}`);
+				await fs.removeFile(`${dirPath}/${name}`, { userInitiated: true });
 				removedCount += 1;
 			}
 		}
@@ -129,7 +129,7 @@ export async function clearWebAgentLogs(
 
 	for (const name of statsBefore.files) {
 		if (fs.removeFile) {
-			await fs.removeFile(`${dirPath}/${name}`);
+			await fs.removeFile(`${dirPath}/${name}`, { userInitiated: true });
 			removedCount += 1;
 		}
 	}

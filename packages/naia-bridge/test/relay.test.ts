@@ -111,9 +111,12 @@ async function createMockOpenAiServer(): Promise<{
 		req.on("data", (c: Buffer) => chunks.push(c));
 		req.on("end", () => {
 			const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
-				messages?: Array<{ content?: string }>;
+				messages?: Array<{ role?: string; content?: string }>;
 			};
-			const prompt = body.messages?.[0]?.content ?? "";
+			const prompt =
+				body.messages?.find((m) => m.role === "user")?.content ??
+				body.messages?.[0]?.content ??
+				"";
 			res.writeHead(200, {
 				"Content-Type": "text/event-stream",
 				"Cache-Control": "no-cache",

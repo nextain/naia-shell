@@ -176,10 +176,18 @@ fn main() {
     println!("cargo:rerun-if-env-changed=NAIA_WEB_AGENT_DIR");
     println!("cargo:rerun-if-env-changed=NAIA_AGENT_PROTO_DIR");
     println!("cargo:rerun-if-env-changed=NAIA_AGENT_SCRIPT");
+    println!("cargo:rerun-if-env-changed=VITE_NAIA_DESKTOP_WEB_CORE");
+    println!("cargo:rerun-if-env-changed=NAIA_INSTALLER_INSTANCE");
+    println!("cargo:rerun-if-env-changed=VITE_NAIA_USE_DEV_GATEWAY");
     let is_mas_channel = env::var("NAIA_BUILD_CHANNEL").as_deref() == Ok("mas");
+    let is_desktop_web_core = matches!(
+        env::var("VITE_NAIA_DESKTOP_WEB_CORE").as_deref(),
+        Ok("1") | Ok("true")
+    );
+    let is_web_core_channel = is_mas_channel || is_desktop_web_core;
     let agent_script: Option<PathBuf> = match env::var("NAIA_AGENT_SCRIPT") {
         Ok(val) if !val.trim().is_empty() => Some(PathBuf::from(val)),
-        _ if is_mas_channel => None,
+        _ if is_web_core_channel => None,
         _ => panic!(
             "NAIA_AGENT_SCRIPT must point to the paired naia-agent scripts/builds/agent-stdio-entry.mjs"
         ),
@@ -194,7 +202,7 @@ fn main() {
     }
     let proto_dir = match env::var("NAIA_AGENT_PROTO_DIR") {
         Ok(val) if !val.trim().is_empty() => PathBuf::from(val),
-        _ if is_mas_channel => {
+        _ if is_web_core_channel => {
             if let Ok(web_agent_dir) = env::var("NAIA_WEB_AGENT_DIR") {
                 PathBuf::from(web_agent_dir).join("src/main/adapters/grpc")
             } else {
@@ -348,7 +356,16 @@ fn main() {
 
     // Set rpath so the binary finds libvosk.so next to itself
     #[cfg(target_os = "linux")]
-    println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN:$ORIGIN/../lib/Naia");
+    {
+        println!("cargo:rerun-if-env-changed=NAIA_INSTALLER_INSTANCE");
+        let is_dev = env::var("NAIA_INSTALLER_INSTANCE").as_deref() == Ok("dev");
+        let rpath = if is_dev {
+            "$ORIGIN:$ORIGIN/../lib/Naia-dev:$ORIGIN/../lib/Naia"
+        } else {
+            "$ORIGIN:$ORIGIN/../lib/Naia:$ORIGIN/../lib/Naia-dev"
+        };
+        println!("cargo:rustc-link-arg=-Wl,-rpath,{rpath}");
+    }
     #[cfg(target_os = "macos")]
     println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path");
 

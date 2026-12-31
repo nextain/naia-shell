@@ -67,6 +67,10 @@ describe("web-slug-guard (Wave 4.16d fail-closed & /app/<slug>)", () => {
 				"/app/nva/jina/thumb.png",
 				"/app/voices/ko.json",
 				"/app/apps/workspace",
+				"/app/settings",
+				"/app/settings/",
+				"/app/local-bridge",
+				"/app/local-bridge/",
 				"/app/__ax_preview/index.html",
 				"/app/favicon.ico",
 				"/app/manifest.webmanifest",
@@ -169,6 +173,27 @@ describe("web-slug-guard (Wave 4.16d fail-closed & /app/<slug>)", () => {
 				ownerUserId: "usr_same_id",
 				currentUserId: "usr_same_id",
 			});
+		});
+		it("never enters slug-owner guard for /app/settings or /app/local-bridge", async () => {
+			const fetchImpl = vi.fn() as unknown as typeof fetch;
+			for (const pathname of [
+				"/app/settings",
+				"/app/settings/",
+				"/app/local-bridge",
+				"/app/local-bridge/",
+			]) {
+				const decision = await verifyWebSlugOwnership({
+					fetchImpl,
+					gatewayUrl: "https://api-dev.naia.land",
+					webBaseUrl: "https://dev.naia.land",
+					authenticatedUserId: null,
+					location: { hostname: "dev.naia.land", pathname },
+				});
+				expect(decision, `expected status=none for ${pathname}`).toEqual({
+					status: "none",
+				});
+			}
+			expect(fetchImpl).not.toHaveBeenCalled();
 		});
 	});
 });

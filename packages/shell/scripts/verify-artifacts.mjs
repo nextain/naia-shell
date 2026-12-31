@@ -73,9 +73,16 @@ export function runCli({
 	platform = process.platform,
 	bundleDir = DEFAULT_BUNDLE_DIR,
 	matrixPath = MATRIX_PATH,
+	env = process.env,
 } = {}) {
 	const matrix = JSON.parse(readFileSync(matrixPath, "utf8"));
-	const artifacts = matrix.os?.[platform]?.artifacts;
+	const isDesktopWebCore =
+		env?.VITE_NAIA_DESKTOP_WEB_CORE === "1" ||
+		env?.VITE_NAIA_DESKTOP_WEB_CORE === "true";
+	const osRow = matrix.os?.[platform];
+	const artifacts = isDesktopWebCore
+		? (osRow?.webCoreArtifacts ?? osRow?.artifacts)
+		: osRow?.artifacts;
 	if (!artifacts) {
 		throw new Error(
 			`[verify-artifacts] 미지원 OS: ${platform} (지원: ${Object.keys(matrix.os ?? {}).join(", ")})`,

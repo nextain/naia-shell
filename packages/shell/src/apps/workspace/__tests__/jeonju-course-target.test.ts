@@ -13,7 +13,7 @@ import {
 
 const target = {
 	version: 1,
-	workspacePath: "D:\\alpha-adk\\projects\\course-site",
+	workspacePath: "D:\\naia-workspace\\projects\\course-site",
 	allowedFiles: ["index.html", "hero.svg"],
 };
 
@@ -21,9 +21,9 @@ describe("Jeonju Discord course target bridge", () => {
 	it("reads only the strict versioned target", async () => {
 		invoke.mockResolvedValueOnce(JSON.stringify(target));
 
-		await expect(readJeonjuCourseTarget("D:\\alpha-adk")).resolves.toEqual(target);
+		await expect(readJeonjuCourseTarget("D:\\naia-workspace")).resolves.toEqual(target);
 		expect(invoke).toHaveBeenCalledWith("read_jeonju_course_target", {
-			adkPath: "D:\\alpha-adk",
+			adkPath: "D:\\naia-workspace",
 		});
 	});
 
@@ -32,7 +32,7 @@ describe("Jeonju Discord course target bridge", () => {
 			JSON.stringify({ ...target, allowedFiles: ["index.html", "secret.txt"] }),
 		);
 
-		await expect(readJeonjuCourseTarget("D:\\alpha-adk")).rejects.toBeInstanceOf(
+		await expect(readJeonjuCourseTarget("D:\\naia-workspace")).rejects.toBeInstanceOf(
 			CourseTargetInvalidError,
 		);
 	});
@@ -42,13 +42,13 @@ describe("Jeonju Discord course target bridge", () => {
 
 		await expect(
 			saveJeonjuCourseTarget(
-				"D:\\alpha-adk",
-				"D:\\alpha-adk\\projects\\course-site",
+				"D:\\naia-workspace",
+				"D:\\naia-workspace\\projects\\course-site",
 			),
 		).resolves.toEqual(target);
 		expect(invoke).toHaveBeenCalledWith("write_jeonju_course_target", {
-			adkPath: "D:\\alpha-adk",
-			workspacePath: "D:\\alpha-adk\\projects\\course-site",
+			adkPath: "D:\\naia-workspace",
+			workspacePath: "D:\\naia-workspace\\projects\\course-site",
 		});
 		expect(invoke.mock.calls[0]?.[1]).not.toHaveProperty("allowedFiles");
 	});
@@ -57,7 +57,7 @@ describe("Jeonju Discord course target bridge", () => {
 		invoke.mockRejectedValueOnce("course_target_not_ready");
 
 		await expect(
-			saveJeonjuCourseTarget("D:\\alpha-adk", "D:\\outside"),
+			saveJeonjuCourseTarget("D:\\naia-workspace", "D:\\outside"),
 		).rejects.toBeInstanceOf(CourseTargetNotReadyError);
 	});
 });

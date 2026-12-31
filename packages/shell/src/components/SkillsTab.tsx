@@ -287,6 +287,7 @@ export function SkillsTab({
 											>
 												<input
 													type="checkbox"
+													data-ui-control="switch"
 													data-testid={`cli-enable-${cli.id}`}
 													checked={enabled.has(cli.id)}
 													onChange={(e) =>
@@ -368,6 +369,7 @@ export function SkillsTab({
 									>
 										<input
 											type="checkbox"
+											data-ui-control="switch"
 											data-testid={`gesture-enable-${gesture.id}`}
 											checked={!disabled}
 											data-usage-event="skills-tab.handle-toggle-gesture-7.select"

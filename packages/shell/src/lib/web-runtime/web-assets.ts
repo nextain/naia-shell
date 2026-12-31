@@ -1,5 +1,6 @@
 import { t } from "../i18n";
 import { isLegacyBundledVrmModel } from "../avatar-presets";
+import { usesWebAgentCore } from "./mas-web-core";
 
 // 웹판 번들 자산 카탈로그 — 기본 작업공간 묶음(naia-settings/vrm-files·background)의
 // 웹판 대응물. 데스크톱은 워크스페이스 naia-settings/에서 invoke 경유로 읽지만,
@@ -14,6 +15,20 @@ let webModeOverride: boolean | null = null;
 export function isWebMode(): boolean {
 	if (webModeOverride !== null) return webModeOverride;
 	return import.meta.env.MODE === "web";
+}
+
+/** 통합 웹 UI(웹·모바일·PC 단일 코어 `VITE_NAIA_DESKTOP_WEB_CORE=1`)를 사용하는가. */
+export function isUnifiedWebUi(): boolean {
+	return usesWebAgentCore();
+}
+
+/** 실제 Tauri 데스크톱 호스트 창 안에서 실행 중인가 (웹/브라우저 제외). */
+export function isTauriDesktopHost(): boolean {
+	return (
+		!isWebMode() &&
+		typeof window !== "undefined" &&
+		"__TAURI_INTERNALS__" in window
+	);
 }
 
 /** 좁은 세로 화면(휴대폰 `data-naia-mobile="true"` 또는 폭 ≤ 600px 세로 뷰포트)인가. 웹·모바일 앱 공통 화면 규칙에 쓴다. */
@@ -63,11 +78,16 @@ function syncMobileWebLayout(): void {
  }
 }
 
-/** 최상위 documentElement에 웹판 여부와 휴대폰 레이아웃을 동기화한다. */
+/** 최상위 documentElement에 웹판/통합 UI 여부와 휴대폰 레이아웃을 동기화한다. */
 export function syncWebModeRootAttribute(): void {
  if (typeof document === "undefined" || !document.documentElement) return;
  if (isWebMode()) document.documentElement.setAttribute("data-naia-web", "true");
  else document.documentElement.removeAttribute("data-naia-web");
+ if (usesWebAgentCore()) {
+  document.documentElement.setAttribute("data-naia-unified", "true");
+ } else {
+  document.documentElement.removeAttribute("data-naia-unified");
+ }
  if (typeof window !== "undefined" && !mobileListenersInstalled) {
   window.addEventListener("resize", syncMobileWebLayout);
   window.addEventListener("orientationchange", syncMobileWebLayout);
@@ -84,7 +104,9 @@ export function setWebAssetsModeForTests(value: boolean | null): void {
 }
 
 export {
+	isDesktopWebCore,
 	isMasWebCore,
+	setDesktopWebCoreForTests,
 	setMasWebCoreForTests,
 	usesWebAgentCore,
 } from "./mas-web-core";
@@ -149,7 +171,7 @@ export function getMediaFormatBadge(pathOrFilename: string): string {
 
 /**
  * 웹판 배경 카탈로그 — dist /backgrounds/* (반복 재생 영상 4종 + 정식 배경 그림 5종).
- * 기본값인 `naia-autumn-office-live.mp4`를 목록 최상단에 배치한다.
+ * 처음 시작할 때는 오로라 별빛 호수를 사용한다. 저장한 선택은 유지한다.
  */
 export const WEB_BACKGROUND_ASSETS: readonly WebBackgroundAsset[] = [
 	{
@@ -249,7 +271,7 @@ export const WEB_NVA_THUMBNAILS: Readonly<Record<string, string>> = {
 	naia: "/nva/naia/speech/neutral-head.png",
 	jina: "/nva/jina/speech/neutral-head.png",
 	"jina-anime": "/nva/jina-anime/speech/neutral-head.png",
-	minho: "/nva/minho/idle.webp",
+	minho: "/nva/minho/speech/neutral-head.png",
 	"minho-anime": "/nva/minho-anime/idle.webp",
 };
 
@@ -261,6 +283,66 @@ export function getWebNvaThumbnailUrl(
 	const key = bundleName.split(/[/\\]/).filter(Boolean).pop()?.toLowerCase() ?? "";
 	const raw = WEB_NVA_THUMBNAILS[key];
 	return raw ? resolveWebPublicAssetUrl(raw, baseOverride) : null;
+}
+
+/**
+ * 기본 NVA 번들의 썸네일 후보 URL 목록 (우선순위순, 중복 제거, `BASE_URL` 반영).
+ * 내장 번들이 아니면 빈 배열을 돌려준다.
+ */
+export function getWebNvaThumbnailCandidates(
+	bundleName: string,
+	baseOverride?: string,
+): string[] {
+	const key = bundleName.split(/[/\\]/).filter(Boolean).pop()?.toLowerCase() ?? "";
+	if (!WEB_NVA_ASSETS.includes(key)) return [];
+	const rawCandidates = [
+		`/nva/${key}/thumbnail.png`,
+		`/nva/${key}/speech/neutral-head.png`,
+		WEB_NVA_THUMBNAILS[key],
+		`/nva/${key}/assets/reference.png`,
+	].filter((item): item is string => Boolean(item));
+	const seen = new Set<string>();
+	const resolved: string[] = [];
+	for (const raw of rawCandidates) {
+		const url = resolveWebPublicAssetUrl(raw, baseOverride);
+		if (!seen.has(url)) {
+			seen.add(url);
+			resolved.push(url);
+		}
+	}
+	return resolved;
+}
+
+/**
+ * 번들 VRM(`/avatars/*.vrm` 또는 `WEB_VRM_ASSETS` 항목)의 정적 `.webp` 썸네일 URL.
+ * OPFS(`opfs://`)나 사용자 지정 로컬 경로는 null을 돌려주어 404 요청을 막는다.
+ */
+export function getBundledVrmThumbnailUrl(
+	pathOrFilename: string,
+	baseOverride?: string,
+): string | null {
+	const trimmed = pathOrFilename.trim();
+	if (!trimmed || trimmed.startsWith("opfs://") || trimmed.includes("..")) {
+		return null;
+	}
+	const matchedAsset = WEB_VRM_ASSETS.find(
+		(asset) => asset.url === trimmed || asset.filename === trimmed,
+	);
+	let filename: string | null = matchedAsset?.filename ?? null;
+	if (!filename) {
+		const normalized = trimmed.startsWith("avatars/") ? `/${trimmed}` : trimmed;
+		if (
+			normalized.startsWith("/avatars/") &&
+			!normalized.slice("/avatars/".length).includes("/") &&
+			/\.vrm$/i.test(normalized)
+		) {
+			filename = normalized.slice("/avatars/".length);
+		}
+	}
+	if (!filename) return null;
+	const stem = filename.replace(/\.vrm$/i, "");
+	if (!stem) return null;
+	return resolveWebPublicAssetUrl(`/avatars/${stem}.webp`, baseOverride);
 }
 
 /** Older web Naia VRM selections resolve to the clothed Naia video avatar. */
@@ -282,7 +364,7 @@ export function isLegacyWebNaiaSelection(
 /** 웹판 아바타 기본값 (config vrmModel이 비었을 때). */
 export const WEB_DEFAULT_VRM = WEB_VRM_ASSETS[0].url;
 /** 웹판 배경 기본값 (config backgroundVideo가 비었을 때, bare 파일명). */
-export const WEB_DEFAULT_BACKGROUND = "naia-autumn-office-live.mp4";
+export const WEB_DEFAULT_BACKGROUND = "naia-starlight-lake-live.mp4";
 /** 웹판 배경 기본값 URL. */
 export const WEB_DEFAULT_BACKGROUND_URL = `/backgrounds/${WEB_DEFAULT_BACKGROUND}`;
 
@@ -367,7 +449,7 @@ export function getWebBasePath(baseOverride?: string): string {
 }
 
 /**
- * 웹 정적 번들 자산 URL(`/avatars/*`, `/backgrounds/*`, `/assets/*`, `/nva/*`, `/brand/*`, `/charcard/*`)을
+ * 웹 정적 번들 자산 URL(`/avatars/*`, `/backgrounds/*`, `/assets/*`, `/nva/*`, `/brand/*`, `/charcard/*`, `/tts/*`)을
  * 현재 Vite `BASE_URL`(`"/"` 또는 `"/app/"`)에 맞게 보정한다.
  * `BASE_URL === "/"` 인 기본/테스트 환경에서는 기존 절대 경로(`"/nva/..."` 등)를 그대로 반환한다.
  */
@@ -383,7 +465,8 @@ export function resolveWebPublicAssetUrl(
 		path.startsWith("backgrounds/") ||
 		path.startsWith("nva/") ||
 		path.startsWith("brand/") ||
-		path.startsWith("charcard/")
+		path.startsWith("charcard/") ||
+		path.startsWith("tts/")
 			? `/${path}`
 			: path;
 	const base = getWebBasePath(baseOverride);
@@ -395,7 +478,8 @@ export function resolveWebPublicAssetUrl(
 		normalized.startsWith("/assets/") ||
 		normalized.startsWith("/nva/") ||
 		normalized.startsWith("/brand/") ||
-		normalized.startsWith("/charcard/")
+		normalized.startsWith("/charcard/") ||
+		normalized.startsWith("/tts/")
 	) {
 		return `${base.slice(0, -1)}${normalized}`;
 	}

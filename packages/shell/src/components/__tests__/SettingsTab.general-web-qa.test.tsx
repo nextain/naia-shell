@@ -43,7 +43,7 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
 	openUrl: vi.fn(),
 }));
 
-function gotoSettingsTab(tab: "profile" | "general") {
+function gotoSettingsTab(tab: "profile" | "general" | "storage") {
 	const btn = document.querySelector<HTMLButtonElement>(
 		`[data-settings-tab="${tab}"]`,
 	);
@@ -76,10 +76,15 @@ describe("Settings > General Web QA fixes", () => {
 			render(<SettingsTab />);
 
 			// Profile tab retains NAIA account management
+			gotoSettingsTab("profile");
 			expect(screen.getByTestId("profile-naia-login")).toBeTruthy();
 
-			// General tab keeps OPFS storage info but omits duplicate Web Account block
+			// Storage and notifications are separate destinations in web settings.
 			gotoSettingsTab("general");
+			fireEvent.click(document.querySelector<HTMLButtonElement>('[data-general-page="notifications"]')!);
+			expect(screen.getByTestId("web-push-settings")).toBeTruthy();
+			expect(screen.queryByTestId("web-account-section")).toBeNull();
+			gotoSettingsTab("storage");
 			expect(
 				screen.getByTestId("web-storage-persist-section"),
 			).toBeTruthy();
@@ -163,12 +168,17 @@ describe("Settings > General Web QA fixes", () => {
 			await setLocale("ko");
 			setWebAssetsModeForTests(true);
 			const memFs = createMemoryWebFs();
+			const datedLog = (daysAgo: number) => {
+				const day = new Date(Date.now() - daysAgo * 86_400_000).toISOString().slice(0, 10);
+				return `naia-adk/logs/agent-${day}.log`;
+			};
+			const currentLog = datedLog(1), oldLog = datedLog(30);
 			await memFs.writeBytes(
-				"naia-adk/logs/agent-2026-11-30.log",
+				currentLog,
 				"[2026-11-30T00:00:00Z] [INFO] latest agent log\n",
 			);
 			await memFs.writeBytes(
-				"naia-adk/logs/agent-2026-10-01.log",
+				oldLog,
 				"[2026-10-01T00:00:00Z] [INFO] old agent log\n",
 			);
 			setWebFsForTests(memFs);
@@ -183,6 +193,7 @@ describe("Settings > General Web QA fixes", () => {
 			try {
 				render(<SettingsTab />);
 				gotoSettingsTab("general");
+				fireEvent.click(document.querySelector<HTMLButtonElement>('[data-general-page="logs"]')!);
 
 				// Stats show 2 log files initially
 				await waitFor(() => {
@@ -217,10 +228,10 @@ describe("Settings > General Web QA fixes", () => {
 					).toContain("1");
 				});
 				expect(
-					await memFs.exists("naia-adk/logs/agent-2026-10-01.log"),
+					await memFs.exists(oldLog),
 				).toBe(false);
 				expect(
-					await memFs.exists("naia-adk/logs/agent-2026-11-30.log"),
+					await memFs.exists(currentLog),
 				).toBe(true);
 
 				// Clicking Clear logs removes remaining logs and updates stats to 0
@@ -231,7 +242,7 @@ describe("Settings > General Web QA fixes", () => {
 					).toContain("0");
 				});
 				expect(
-					await memFs.exists("naia-adk/logs/agent-2026-11-30.log"),
+					await memFs.exists(currentLog),
 				).toBe(false);
 			} finally {
 				window.removeEventListener(

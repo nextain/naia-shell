@@ -199,14 +199,16 @@ export function measureBundle({
 		entryGzipBytes: gzipSync(entry).byteLength,
 		distBytes: directoryBytes(distDirectory),
 	};
-	const isMasWebCore =
+	const isDesktopWebCore =
 		process.env.VITE_NAIA_MAS_WEB_CORE === "1" ||
-		process.env.VITE_NAIA_MAS_WEB_CORE === "true";
+		process.env.VITE_NAIA_MAS_WEB_CORE === "true" ||
+		process.env.VITE_NAIA_DESKTOP_WEB_CORE === "1" ||
+		process.env.VITE_NAIA_DESKTOP_WEB_CORE === "true";
 	const effectiveBudget = {
 		entryRawBytes: budget.entryRawBytes,
 		entryGzipBytes: budget.entryGzipBytes,
 		distBytes:
-			isMasWebCore && Number.isSafeInteger(budget.masDistBytes) && budget.masDistBytes > 0
+			isDesktopWebCore && Number.isSafeInteger(budget.masDistBytes) && budget.masDistBytes > 0
 				? budget.masDistBytes
 				: budget.distBytes,
 	};

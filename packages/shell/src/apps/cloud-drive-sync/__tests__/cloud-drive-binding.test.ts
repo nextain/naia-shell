@@ -28,7 +28,7 @@ describe("cloud-drive-binding", () => {
 				JSON.stringify({
 					bound: true,
 					provider: "onedrive",
-					remoteFolder: "Documents/luke-adk",
+					remoteFolder: "Documents/naia-adk",
 					access_token: "od-fresh-access",
 					expires_at: Date.now() + 3600_000,
 				}),
@@ -41,7 +41,7 @@ describe("cloud-drive-binding", () => {
 			expect.objectContaining({
 				bound: true,
 				provider: "onedrive",
-				remoteFolder: "Documents/luke-adk",
+				remoteFolder: "Documents/naia-adk",
 				access_token: "od-fresh-access",
 			}),
 		);
@@ -64,7 +64,7 @@ describe("cloud-drive-binding", () => {
 			JSON.parse(
 				localStorage.getItem("naia-cloud-drive-remote-folders") ?? "{}",
 			).onedrive,
-		).toBe("Documents/luke-adk");
+		).toBe("Documents/naia-adk");
 	});
 
 	it("saves and deletes account binding via PUT and DELETE", async () => {

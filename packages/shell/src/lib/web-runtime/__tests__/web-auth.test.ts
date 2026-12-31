@@ -9,6 +9,7 @@ import {
 	hasNaiaKey,
 	loadConfig,
 } from "../../config";
+import { DEFAULT_PULIP_VOICE } from "../../tts/pulip-voice-constants";
 import { bootWebRuntimeAndModel } from "../auto-install";
 import { WEB_ADK_PATH, webAdkOpfsPath } from "../web-adk-path";
 import { setWebAssetsModeForTests } from "../web-assets";
@@ -385,8 +386,7 @@ describe("web-auth (item 5)", () => {
 		expect(replaceSlug).toHaveBeenCalledWith("/visual-agent/demo-user");
 		expect(loadConfig()).toMatchObject({
 			provider: "nextain",
-			ttsProvider: "nextain",
-			ttsVoice: "ko-KR-SunHi:DragonHDLatestNeural",
+			ttsProvider: "browser",
 			onboardingComplete: true,
 		});
 
@@ -408,6 +408,34 @@ describe("web-auth (item 5)", () => {
 			naiaUserId: "usr_portal_8",
 		});
 		expect(replaceApp).toHaveBeenCalledWith("/app");
+	});
+
+	it("keeps brand-new web logins on free PulipTTS (seori) instead of silently upgrading to paid nextain TTS", async () => {
+		localStorage.clear();
+		startWebLoginRedirect({
+			origin: "https://dev.naia.land",
+			pathname: "/app",
+			lang: "ko",
+			state: "fresh-pulip-login-state",
+			navigate: () => {},
+		});
+		const replaceFresh = vi.fn();
+		const res = await consumeWebAuthCallbackFromLocation(
+			{
+				pathname: "/app/auth/callback",
+				search: "",
+				hash: "#key=gw-fresh-pulip-user-123&user_id=usr_fresh_pulip&state=fresh-pulip-login-state",
+			},
+			replaceFresh,
+		);
+		expect(res.ok).toBe(true);
+		expect(loadConfig()).toMatchObject({
+			provider: "nextain",
+			ttsEnabled: true,
+			ttsProvider: "pulip",
+			ttsVoice: DEFAULT_PULIP_VOICE,
+		});
+		expect(loadConfig()?.ttsProvider).not.toBe("nextain");
 	});
 
 	it("consumes key, state, and user_id from URL hash (#) on /auth/callback and cleans URL to '/'", async () => {
@@ -1285,6 +1313,62 @@ describe("Capacitor mobile deep-link OAuth", () => {
 			}
 			localStorage.clear();
 			sessionStorage.clear();
+		}
+	});
+});
+
+describe("standalone loopback portal probe guard (syncWebAuthFromPortalSession)", () => {
+	it("skips POST /api/gateway/web-key on bare 127.0.0.1 when no fetchImpl is injected, while *.naia.land and injected fetchImpl still fetch normally", async () => {
+		const mod = await import("../web-auth");
+		localStorage.clear();
+		mod.resetPortalSyncGuardForTests();
+
+		const globalFetchSpy = vi
+			.spyOn(globalThis, "fetch")
+			.mockResolvedValue(new Response(JSON.stringify({ key: "gw-portal-key-123456" }), { status: 200 }));
+
+		const origLocation = window.location;
+		try {
+			// 1. Bare 127.0.0.1 without fetchImpl -> skips probe cleanly (zero fetch calls)
+			Object.defineProperty(window, "location", {
+				configurable: true,
+				value: { ...origLocation, hostname: "127.0.0.1", origin: "http://127.0.0.1:41234", pathname: "/app" },
+			});
+			const loopbackRes = await mod.syncWebAuthFromPortalSession();
+			expect(loopbackRes).toEqual({ ok: false, status: "unauthenticated" });
+			expect(globalFetchSpy).not.toHaveBeenCalled();
+
+			// 2. Explicit injected fetchImpl still works even on 127.0.0.1
+			mod.resetPortalSyncGuardForTests();
+			const injectedFetch = vi.fn().mockResolvedValue(
+				new Response(null, { status: 401 }),
+			);
+			const injectedRes = await mod.syncWebAuthFromPortalSession({ fetchImpl: injectedFetch });
+			expect(injectedRes).toEqual({ ok: false, status: "unauthenticated" });
+			expect(injectedFetch).toHaveBeenCalledTimes(1);
+
+			// 3. Hosted *.naia.land without fetchImpl still fetches /api/gateway/web-key normally
+			mod.resetPortalSyncGuardForTests();
+			Object.defineProperty(window, "location", {
+				configurable: true,
+				value: { ...origLocation, hostname: "dev.naia.land", origin: "https://dev.naia.land", pathname: "/app" },
+			});
+			globalFetchSpy.mockResolvedValueOnce(new Response(null, { status: 401 }));
+			const hostedRes = await mod.syncWebAuthFromPortalSession();
+			expect(hostedRes).toEqual({ ok: false, status: "unauthenticated" });
+			expect(globalFetchSpy).toHaveBeenCalledTimes(1);
+			expect(globalFetchSpy).toHaveBeenCalledWith(
+				mod.PORTAL_WEB_KEY_ENDPOINT,
+				expect.objectContaining({ method: "POST", credentials: "same-origin" }),
+			);
+		} finally {
+			Object.defineProperty(window, "location", {
+				configurable: true,
+				value: origLocation,
+			});
+			mod.resetPortalSyncGuardForTests();
+			localStorage.clear();
+			vi.restoreAllMocks();
 		}
 	});
 });

@@ -2,8 +2,30 @@ import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import type { AppContext } from "../lib/app-registry";
 import { isKioskDemo } from "../lib/kiosk-demo/flag";
-import { isWebMode } from "../lib/web-runtime/web-assets";
+import { isWebMode, usesWebAgentCore } from "../lib/web-runtime/web-assets";
 import { usage, usageAppScreen } from "../lib/usage-runtime";
+
+/**
+ * Resolve an initial built-in app id from a unified web/desktop-core SPA pathname.
+ * Maps `/app/settings`, `/settings` -> `"settings"`, and `/app/local-bridge`,
+ * `/local-bridge` -> `"local-bridge"`. Returns `null` for `/`, `/app`, or any other path.
+ */
+export function resolveInitialAppFromLocation(pathname?: string): string | null {
+	const raw =
+		typeof pathname === "string"
+			? pathname
+			: typeof window !== "undefined"
+				? window.location.pathname
+				: "";
+	const normalized = raw.trim().replace(/\/+$/, "") || "/";
+	if (normalized === "/app/settings" || normalized === "/settings") {
+		return "settings";
+	}
+	if (normalized === "/app/local-bridge" || normalized === "/local-bridge") {
+		return "local-bridge";
+	}
+	return null;
+}
 
 function requestBrowserVisibilitySync() {
 	window.dispatchEvent(new Event("naia-browser-visibility-sync"));
@@ -70,23 +92,63 @@ interface AppState {
 	/** Optional Settings sub-tab requested when opening the Settings view (e.g. "brain"). */
 	requestedSettingsTab: string | null;
 	setRequestedSettingsTab: (tab: string | null) => void;
-	openSettingsTab: (tab: string) => void;
+	/** Narrow charcard deep-link focus: only "nva-manage" (avatar) or "theme-import" (persona). */
+	requestedSettingsFocus: string | null;
+	setRequestedSettingsFocus: (focus: string | null) => void;
+	/** Trusted return target for a charcard deep-link (allowlisted app id). */
+	requestedReturnApp: string | null;
+	setRequestedReturnApp: (appId: string | null) => void;
+	openSettingsTab: (
+		tab: string,
+		opts?: { focus?: string | null; returnApp?: string | null },
+	) => void;
 	/** TTS (text-to-speech) enabled toggle — persisted to config on change. */
 	ttsEnabled: boolean;
 	setTtsEnabled: (enabled: boolean) => void;
 	toggleTtsEnabled: () => void;
 }
 
+const INITIAL_ACTIVE_APP = usesWebAgentCore()
+	? resolveInitialAppFromLocation()
+	: null;
+
 export const useAppStore = create<AppState>((set, get) => ({
-	activeApp: null,
-	activatedApps: [],
+	activeApp: INITIAL_ACTIVE_APP,
+	activatedApps: INITIAL_ACTIVE_APP ? [INITIAL_ACTIVE_APP] : [],
 	closedApps: [],
 	appInstanceEpoch: {},
 	requestedSettingsTab: null,
 	setRequestedSettingsTab: (tab) => set({ requestedSettingsTab: tab }),
-	openSettingsTab: (tab) => {
-		set({ requestedSettingsTab: tab });
+	requestedSettingsFocus: null,
+	setRequestedSettingsFocus: (focus) => set({ requestedSettingsFocus: focus }),
+	requestedReturnApp: null,
+	setRequestedReturnApp: (appId) => set({ requestedReturnApp: appId }),
+	openSettingsTab: (tab, opts) => {
+		// Preserve a single authorized charcard role across the charcard deep-link.
+		// Navigation to settings from the card app must not silently drop the
+		// hosted role: keep the charcard-owned context, restore it after the
+		// switch, and remember where to return.
+		const before = get();
+		const preserved =
+			before.activeAppContextOwnerId === "land.naia.charcard" &&
+			before.activeAppContext?.type === "charcard"
+				? {
+						ctx: before.activeAppContext,
+						owner: before.activeAppContextOwnerId,
+					}
+				: null;
+		set({
+			requestedSettingsTab: tab,
+			requestedSettingsFocus: opts?.focus ?? null,
+			requestedReturnApp: opts?.returnApp ?? null,
+		});
 		get().setActiveApp("settings");
+		if (preserved?.ctx) {
+			set({
+				activeAppContext: preserved.ctx,
+				activeAppContextOwnerId: preserved.owner,
+			});
+		}
 	},
 	setActiveApp: (id) => {
 		if (
@@ -111,12 +173,23 @@ export const useAppStore = create<AppState>((set, get) => ({
 				: state.closedApps;
 		// Clear only the transient active-app slot; persistent contexts (bgm)
 		// must survive the switch so background music favorites stay available.
+		// A single authorized charcard role survives charcard<->settings/home
+		// navigation so opening avatar/theme or going home does not silently
+		// drop it. Switching to any other app still clears it, and an explicit
+		// end/delete/close clears it. Other transient contexts always clear.
+		const charcardOwned =
+			state.activeAppContextOwnerId === "land.naia.charcard" &&
+			state.activeAppContext?.type === "charcard";
+		const keepCharcard =
+			charcardOwned &&
+			(id === "settings" || id === "land.naia.charcard" || id === null);
 		set({
 			activeApp: id,
 			activatedApps: nextActivated,
 			closedApps: nextClosed,
-			activeAppContext: null,
-			activeAppContextOwnerId: null,
+			...(keepCharcard
+				? {}
+				: { activeAppContext: null, activeAppContextOwnerId: null }),
 		});
 		if (!isWebMode() && id === "browser" && current !== "browser") {
 			requestBrowserVisibilitySync();

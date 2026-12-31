@@ -97,6 +97,18 @@ export function normalizeRetiredVoiceConfig(config: AppConfig): {
 		raw.ttsProvider = "edge";
 		remove("ttsVoice");
 		changed = true;
+	} else if (
+		ttsProvider === "naia-local-voice" ||
+		ttsProvider === "naia-local-bridge"
+	) {
+		// VoxCPM2 local/bridge TTS is retired from service routing;
+		// migrate persisted configs cleanly to free PulipTTS ("pulip"),
+		// or Naia Cloud ("nextain") in kiosk demo mode (FR-WEB-KIOSK-R3.2).
+		raw.ttsProvider = isKioskDemo() ? "nextain" : "pulip";
+		if (raw.localVoiceEnabled === true) {
+			raw.localVoiceEnabled = false;
+		}
+		changed = true;
 	}
 	if (
 		typeof raw.sttProvider === "string" &&
@@ -244,6 +256,7 @@ export function localeToSttLanguage(locale: string): string {
 }
 
 export type TtsProviderId =
+	| "pulip"
 	| "browser"
 	| "edge"
 	| "nextain"
@@ -329,6 +342,10 @@ export interface AppConfig {
 	subLlmProvider?: ProviderId;
 	subLlmModel?: string;
 	subLlmBaseUrl?: string;
+	/** Dedicated vision provider used when the main model is text-only (Slice M2). Non-secret, eligible for Master Bridge settings sync. */
+	visionProvider?: ProviderId;
+	/** Dedicated vision model ID used when the main model is text-only (Slice M2). Non-secret, eligible for Master Bridge settings sync. */
+	visionModel?: string;
 	/** API key for an explicit sub-brain provider. Stored only in the secure store. */
 	subLlmApiKey?: string;
 	subLlmCredentialRef?: string;
@@ -344,7 +361,7 @@ export interface AppConfig {
 	/**
 	 * NVA 토킹 아바타용 cascade 런타임(output_cascade façade) URL.
 	 * 비면 정적 idle 루프만(입 안 움직임). 설정 시 발화를 이 런타임에 보내 립싱크 스트림을 받는다.
-	 * 예: http://127.0.0.1:8910(로컬 임베드) 또는 http://100.91.187.24:8910(원격 GPU PC).
+	 * 예: http://127.0.0.1:8910(로컬 임베드) 또는 http://100.64.0.10:8910(원격 GPU PC).
 	 * SoT: .agents/progress/naia-os-cascade-talking-avatar-2026-07-01.md
 	 */
 	cascadeRuntimeUrl?: string;
@@ -372,6 +389,8 @@ export interface AppConfig {
 	customBgs?: string[];
 	sttProvider?: SttProviderId;
 	sttModel?: string;
+	/** Opt-in full-duplex voice barge-in during TTS playback. Default false (half-duplex echo-safe mode). */
+	voiceBargeInEnabled?: boolean;
 	ttsEnabled?: boolean;
 	ttsVoice?: string;
 	ttsProvider?: TtsProviderId;
@@ -708,6 +727,16 @@ function normalizeLocalRuntimeConfig(config: AppConfig): AppConfig {
 		delete normalized.localVoiceMigrationNotice;
 	}
 	if (normalized.nvaModel === "naia-anime") normalized.nvaModel = "naia";
+	// Normalize official realistic Minho aliases to canonical "minho".
+	// Preserve "minho-anime", user paths, and desktop packages.
+	if (
+		isWebMode() &&
+		/^(?:av-(?:def|default)-)?minho(?:-original)?$/.test(
+			normalized.nvaModel ?? "",
+		)
+	) {
+		normalized.nvaModel = "minho";
+	}
 	return normalized;
 }
 
@@ -758,17 +787,30 @@ export function loadConfig(): AppConfig | null {
 			) {
 				config.sttProvider = "web-speech";
 			}
-			// Web keeps browser speechSynthesis, Naia Cloud ("nextain"), or paired
-			// NAIA Local Bridge voice ("naia-local-bridge"). Anything else needs a desktop host.
+			// Web keeps PulipTTS ("pulip", default), OS speechSynthesis ("browser"),
+			// or Naia Cloud ("nextain"). Retired VoxCPM2 providers ("naia-local-bridge",
+			// "naia-local-voice") and any desktop-only provider normalize cleanly to "pulip".
 			if (!config.ttsProvider) {
-				config.ttsProvider = isKioskDemo() ? "nextain" : "browser";
+				config.ttsProvider = isKioskDemo() ? "nextain" : "pulip";
 			} else if (
 				!isKioskDemo() &&
+				config.ttsProvider !== "pulip" &&
 				config.ttsProvider !== "browser" &&
-				config.ttsProvider !== "nextain" &&
-				config.ttsProvider !== "naia-local-bridge"
+				config.ttsProvider !== "nextain"
 			) {
-				config.ttsProvider = "browser";
+				config.ttsProvider = "pulip";
+			} else if (!isKioskDemo() && config.ttsProvider === "browser") {
+				// Backward-compatible migration: legacy saved `"browser"` with a PulipTTS
+				// built-in voice or custom ONNX voice migrates cleanly to `"pulip"`.
+				const savedVoice = config.ttsVoice?.trim().toLowerCase() ?? "";
+				if (
+					savedVoice === "pulip" ||
+					savedVoice === "seori" ||
+					savedVoice === "baram" ||
+					savedVoice.startsWith("custom:")
+				) {
+					config.ttsProvider = "pulip";
+				}
 			}
 		} else if (!config.sttProvider) {
 			const isLinux = navigator.userAgent.includes("Linux");

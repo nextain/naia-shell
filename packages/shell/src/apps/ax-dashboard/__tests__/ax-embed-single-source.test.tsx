@@ -53,8 +53,8 @@ describe("single-source @naia-adk/dashboard/embed wiring", () => {
 		expect(index).not.toContain("@naia-adk/dashboard/embed");
 		expect(index).not.toContain("virtual:ax-embed-css");
 	});
-	it("pins WEB_ADK_COMMIT to c65260eb996eb6ff603690d9a0336d1af5e28336", () => {
-		expect(WEB_ADK_COMMIT).toBe("c65260eb996eb6ff603690d9a0336d1af5e28336");
+	it("pins WEB_ADK_COMMIT to bbdf430a2e1ca660b46b7ebb5bde35cc030e5084", () => {
+		expect(WEB_ADK_COMMIT).toBe("bbdf430a2e1ca660b46b7ebb5bde35cc030e5084");
 	});
 });
 

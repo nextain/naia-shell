@@ -5,6 +5,17 @@ import {
 	findExecutableInPath,
 	validateSessionId,
 } from "./adapters.js";
+import {
+	normalizeReasoningEffort,
+	type ReasoningEffort,
+} from "./master-state-contract.js";
+import {
+	AGY_FALLBACK_MODELS,
+	CLAUDE_FALLBACK_MODELS,
+	CODEX_FALLBACK_MODELS,
+	GROK_FALLBACK_MODELS,
+	MUSE_FALLBACK_MODELS,
+} from "./model-defaults.js";
 
 export const ADAPTER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
@@ -16,6 +27,8 @@ export interface CliInvocationRequest {
 	model?: string;
 	sessionId?: string;
 	autoApprove?: boolean;
+	reasoning_effort?: string;
+	reasoningEffort?: ReasoningEffort;
 }
 
 export interface CliInvocationOptions {
@@ -55,7 +68,17 @@ export interface CliAgentAdapter {
 	readonly outputFormat: CliOutputFormat;
 	readonly envAllow?: readonly string[];
 	readonly builtin?: boolean;
+	readonly defaultModel?: string;
+	readonly models?: readonly string[];
+	readonly supportedEfforts?: readonly ReasoningEffort[];
 	readonly capabilities?: CliAgentAdapterCapabilities;
+	/**
+	 * For CLIs with no stdin prompt mode. ExecutionManager writes the prompt to
+	 * a 0600 temp file in os.tmpdir(), appends `<flag> <path>` to argv and
+	 * deletes the file when the turn ends. The prompt text never enters argv,
+	 * so a prompt starting with `-` cannot be parsed as a CLI option.
+	 */
+	readonly promptFileFlag?: string;
 	detectBinary(options?: FindExecutableOptions): Promise<string | null>;
 	buildInvocation(
 		req: CliInvocationRequest,
@@ -93,6 +116,9 @@ export interface DetectedCliAdapterDescriptor {
 	stdinMode: CliStdinMode;
 	outputFormat: CliOutputFormat;
 	builtin: boolean;
+	defaultModel?: string;
+	models?: string[];
+	supportedEfforts?: ReasoningEffort[];
 }
 
 export function validateAdapterId(id: string): boolean {
@@ -142,6 +168,31 @@ function normalizeValidSessionId(candidate: string | null): string | null {
 	if (!candidate) return null;
 	const trimmed = candidate.trim();
 	return validateSessionId(trimmed) ? trimmed : null;
+}
+
+const MUSE_SESSION_UUID_RE =
+	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** `muse exec --json` records carry the session as `stream: { kind: "session", id }`. */
+export function extractMuseSessionId(line: string): string | null {
+	const trimmed = line.trim();
+	if (!trimmed.startsWith("{")) return null;
+	try {
+		const parsed = JSON.parse(trimmed) as unknown;
+		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+			const stream = (parsed as Record<string, unknown>).stream;
+			if (stream && typeof stream === "object" && !Array.isArray(stream)) {
+				const record = stream as Record<string, unknown>;
+				if (record.kind === "session" && typeof record.id === "string") {
+					const valid = normalizeValidSessionId(record.id);
+					if (valid) return valid;
+				}
+			}
+		}
+	} catch {
+		return null;
+	}
+	return defaultExtractSessionId(line);
 }
 
 export function defaultExtractSessionId(
@@ -306,6 +357,9 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 		stdinMode: "ndjson",
 		outputFormat: "jsonl",
 		builtin: true,
+		defaultModel: AGY_FALLBACK_MODELS[0]?.id ?? "gemini-4-neon-high",
+		models: AGY_FALLBACK_MODELS.map((m) => m.id),
+		supportedEfforts: ["low", "medium", "high", "xhigh"],
 		capabilities: { streaming: true, resume: true, mcp: false },
 		detectBinary: (opts) => resolveCommandBinary("agy", opts),
 		buildInvocation: (req, options = {}) => {
@@ -315,6 +369,8 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 			}
 			if (req.sessionId) argv.push("--resume", req.sessionId);
 			if (req.model) argv.push("--model", req.model);
+			const effort = normalizeReasoningEffort(req.reasoningEffort ?? req.reasoning_effort);
+			if (effort) argv.push("--effort", effort);
 			return argv;
 		},
 		encodeStdin: (prompt) => encodePromptForMode(prompt, "ndjson"),
@@ -329,6 +385,9 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 		stdinMode: "text",
 		outputFormat: "jsonl",
 		builtin: true,
+		defaultModel: CLAUDE_FALLBACK_MODELS[0]?.id ?? "claude-opus-5-5",
+		models: CLAUDE_FALLBACK_MODELS.map((m) => m.id),
+		supportedEfforts: ["low", "medium", "high"],
 		capabilities: { streaming: true, resume: true, mcp: true },
 		detectBinary: (opts) => resolveCommandBinary("claude", opts),
 		buildInvocation: (req, options = {}) => {
@@ -355,6 +414,8 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 			}
 			if (req.sessionId) argv.push("--resume", req.sessionId);
 			if (req.model) argv.push("--model", req.model);
+			const effort = normalizeReasoningEffort(req.reasoningEffort ?? req.reasoning_effort);
+			if (effort && effort !== "xhigh") argv.push("--effort", effort);
 			return argv;
 		},
 		encodeStdin: (prompt) => prompt,
@@ -369,10 +430,14 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 		stdinMode: "text",
 		outputFormat: "jsonl",
 		builtin: true,
+		defaultModel: CODEX_FALLBACK_MODELS[0]?.id ?? "gpt-6.2-sol",
+		models: CODEX_FALLBACK_MODELS.map((m) => m.id),
+		supportedEfforts: ["low", "medium", "high", "xhigh"],
 		capabilities: { streaming: true, resume: true, mcp: true },
 		detectBinary: (opts) => resolveCommandBinary("codex", opts),
 		buildInvocation: (req, options = {}) => {
 			const approveAllowed = Boolean(req.autoApprove && options.allowAutoApprove);
+			const effort = normalizeReasoningEffort(req.reasoningEffort ?? req.reasoning_effort);
 			const pushMcpArgs = (argv: string[]) => {
 				if (options.mcpServerCommand) {
 					argv.push(
@@ -393,6 +458,7 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 					argv.push("-c", 'approval_policy="never"');
 				}
 				pushMcpArgs(argv);
+				if (effort) argv.push("-c", `model_reasoning_effort=${effort}`);
 				if (req.model) argv.push("-m", req.model);
 				argv.push(req.sessionId, "-");
 				return argv;
@@ -404,6 +470,7 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 				argv.push("-s", "workspace-write");
 			}
 			pushMcpArgs(argv);
+			if (effort) argv.push("-c", `model_reasoning_effort=${effort}`);
 			if (req.model) argv.push("-m", req.model);
 			argv.push("-");
 			return argv;
@@ -420,6 +487,9 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 		stdinMode: "text",
 		outputFormat: "jsonl",
 		builtin: true,
+		defaultModel: "opencode-default",
+		models: [],
+		supportedEfforts: [],
 		capabilities: { streaming: true, resume: true, mcp: false },
 		detectBinary: (opts) => resolveCommandBinary("opencode", opts),
 		buildInvocation: (req) => {
@@ -432,7 +502,71 @@ export function createBuiltinCliPresets(): CliAgentAdapter[] {
 		extractSessionId: (line) => defaultExtractSessionId(line),
 	};
 
-	return [agy, claude, codex, opencode];
+	// Grok Build CLI (xAI). Contract follows the published headless-mode docs:
+	// `--prompt-file` triggers headless mode (piped stdin is not read as the
+	// prompt), `--output-format streaming-json` emits JSONL events.
+	const grok: CliAgentAdapter = {
+		id: "grok",
+		label: "Grok CLI",
+		command: "grok",
+		args: ["--output-format", "streaming-json"],
+		stdinMode: "none",
+		outputFormat: "jsonl",
+		builtin: true,
+		defaultModel: GROK_FALLBACK_MODELS[0]?.id ?? "grok-4.6",
+		models: GROK_FALLBACK_MODELS.map((m) => m.id),
+		supportedEfforts: [],
+		capabilities: { streaming: true, resume: true, mcp: false },
+		promptFileFlag: "--prompt-file",
+		detectBinary: (opts) => resolveCommandBinary("grok", opts),
+		buildInvocation: (req, options = {}) => {
+			const argv = ["--output-format", "streaming-json"];
+			if (req.autoApprove && options.allowAutoApprove) {
+				argv.push("--always-approve");
+			}
+			if (req.sessionId) argv.push("--resume", req.sessionId);
+			if (req.model) argv.push("--model", req.model);
+			return argv;
+		},
+		encodeStdin: () => "",
+		extractSessionId: (line) => defaultExtractSessionId(line),
+	};
+
+	// Muse Code (verified against `muse exec --help`, 1.4.28): no stdin prompt
+	// mode and a positional prompt starting with `-` is rejected, so the prompt
+	// goes through `--prompt-file`. `--session-id <UUID>` both creates and
+	// continues a session; non-UUID ids are a usage error and are left out.
+	const muse: CliAgentAdapter = {
+		id: "muse",
+		label: "Muse CLI",
+		command: "muse",
+		args: ["exec", "--json", "--disable-request-user-input"],
+		stdinMode: "none",
+		outputFormat: "jsonl",
+		builtin: true,
+		defaultModel: MUSE_FALLBACK_MODELS[0]?.id ?? "muse-ember-1.1",
+		models: MUSE_FALLBACK_MODELS.map((m) => m.id),
+		supportedEfforts: [],
+		capabilities: { streaming: true, resume: true, mcp: false },
+		promptFileFlag: "--prompt-file",
+		detectBinary: (opts) => resolveCommandBinary("muse", opts),
+		buildInvocation: (req, options = {}) => {
+			// The bridge cannot answer a request_user_input prompt mid-run.
+			const argv = ["exec", "--json", "--disable-request-user-input"];
+			if (req.autoApprove && options.allowAutoApprove) {
+				argv.push("--disable-approval");
+			}
+			if (req.sessionId && MUSE_SESSION_UUID_RE.test(req.sessionId)) {
+				argv.push("--session-id", req.sessionId);
+			}
+			if (req.model) argv.push("--model", req.model);
+			return argv;
+		},
+		encodeStdin: () => "",
+		extractSessionId: (line) => extractMuseSessionId(line),
+	};
+
+	return [agy, claude, codex, grok, muse, opencode];
 }
 
 export interface CliAdapterRegistryOptions {
@@ -551,6 +685,11 @@ export class CliAdapterRegistry {
 					stdinMode: adapter.stdinMode,
 					outputFormat: adapter.outputFormat,
 					builtin: adapter.builtin === true,
+					...(adapter.defaultModel ? { defaultModel: adapter.defaultModel } : {}),
+					...(adapter.models ? { models: [...adapter.models] } : {}),
+					...(adapter.supportedEfforts
+						? { supportedEfforts: [...adapter.supportedEfforts] }
+						: {}),
 				};
 			}),
 		);

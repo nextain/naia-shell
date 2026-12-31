@@ -1,0 +1,226 @@
+.widget-bar,
+.widget-controls label,
+.widget-controls fieldset > div,
+.app-bar-return {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+}
+.widget-bar,
+.app-bar-return {
+	position: relative;
+	border-radius: 28px;
+	border: 1px solid var(--glass-border);
+	color: var(--text-primary);
+	background: var(--glass-bg);
+	backdrop-filter: blur(24px) saturate(140%);
+	min-height: 46px;
+	padding: 0 5px;
+}
+.app-bar--home .app-bar-home__capsule {
+	border: 0;
+	padding: 0;
+	background: none;
+	backdrop-filter: none;
+	overflow: visible;
+	margin-left: auto;
+	max-width: none;
+	z-index: 5;
+}
+.app-bar--home .app-bar-home__menu-btn {
+	min-height: 46px;
+}
+.app-bar--home[data-music-side="right"] > .bgm-player {
+	margin-left: auto;
+}
+.app-bar--home[data-music-side="right"] .app-bar-home__capsule {
+	margin-left: 0;
+}
+.app-bar--home[data-music="hidden"] > .bgm-player {
+	display: none;
+}
+.app-bar--home[data-music="small"]
+	> .bgm-player
+	> .bgm-player-controls
+	> :not(.bgm-icon):not(audio):not(iframe):not(video) {
+	display: none;
+}
+.app-bar--home[data-music="small"] > .bgm-player {
+	padding: 0;
+	min-width: 46px;
+	min-height: 46px;
+	justify-content: center;
+}
+.widget-bar button,
+.app-bar-return {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 5px;
+	cursor: pointer;
+	min-height: 44px;
+	min-width: 44px;
+	border: 0;
+	border-radius: 24px;
+	color: var(--text-primary);
+	font: inherit;
+	font-size: calc(16px * var(--ui-font-scale, 1));
+}
+.widget-bar button {
+	background: transparent;
+	padding: 0 7px;
+}
+.widget-bar button:hover {
+	background: var(--hover-bg);
+}
+.widget-bar time {
+	font-variant-numeric: tabular-nums;
+	font-weight: 600;
+	font-size: calc(16px * var(--ui-font-scale, 1));
+	padding-inline: 4px;
+}
+.widget-bar [data-track-id="web.widget-bar.clock"] { padding: 0 3px; }
+.widget-bar [data-track-id="web.widget-bar.clock"] svg { display: none; }
+.hud-control b {
+	font-size: calc(14px * var(--ui-font-scale, 1));
+}
+.widget-controls {
+	display: grid;
+	gap: 3px;
+	margin-block: 10px;
+}
+.widget-controls label {
+	min-height: 52px;
+	gap: 12px;
+	color: var(--text-primary);
+	cursor: pointer;
+}
+:root:not([data-naia-controls]) .widget-controls input[role="switch"] {
+	appearance: none;
+	display: block;
+	margin-left: auto;
+	min-width: 48px;
+	width: 48px;
+	height: 28px;
+	padding: 3px;
+	background: var(--text-secondary);
+	border-radius: 20px;
+	cursor: pointer;
+	border: 0;
+}
+:root:not([data-naia-controls]) .widget-controls input[role="switch"]::before {
+	content: "";
+	width: 22px;
+	height: 22px;
+	display: block;
+	border-radius: 50%;
+	background: var(--bg-secondary);
+}
+:root:not([data-naia-controls]) .widget-controls input[role="switch"]:checked {
+	background: var(--accent-color);
+}
+:root:not([data-naia-controls]) .widget-controls input[role="switch"]:checked::before {
+	transform: translateX(20px);
+}
+.widget-controls fieldset {
+	margin: 14px 0 4px;
+	padding: 0;
+	border: 0;
+	min-width: 0;
+}
+.widget-controls legend {
+	margin-bottom: 9px;
+}
+.widget-controls fieldset > div {
+	border-radius: 17px;
+	background: var(--hover-bg);
+	padding: 4px;
+	flex-wrap: wrap;
+}
+.widget-controls button {
+	flex: 1;
+	min-height: 44px;
+	padding: 5px 12px;
+	border: 0;
+	border-radius: 14px;
+	background: transparent;
+	color: var(--text-primary);
+	cursor: pointer;
+	font-size: calc(16px * var(--ui-font-scale, 1));
+}
+.widget-controls button[aria-pressed="true"] {
+	color: var(--accent-color);
+	background: var(--bg-secondary);
+	box-shadow: 0 2px 8px rgb(14 33 60 / 9%);
+}
+.widget-bar:empty {
+	display: none;
+}
+.app-bar-return {
+	padding-inline: 12px;
+}
+.web-mobile-menu .widget-bar {
+	position: fixed;
+	left: 8px;
+	top: max(env(safe-area-inset-top), 8px);
+}
+
+@media (max-width: 610px) {
+	.web-mobile-menu .web-mobile-menu-apps span {
+		display: none;
+	}
+	.web-mobile-menu .web-mobile-menu-apps {
+		min-width: 44px;
+		width: 44px;
+		padding: 0;
+		justify-content: center;
+	}
+	.web-mobile-menu .widget-bar {
+		max-width: calc(100vw - 128px);
+		gap: 0;
+	}
+	.web-mobile-menu .widget-bar button {
+		padding: 0 3px;
+	}
+	.web-mobile-menu .widget-bar time {
+		font-size: calc(15px * var(--ui-font-scale, 1));
+	}
+	.web-mobile-menu .widget-bar:has(.web-credit) [data-track-id="web.widget-bar.clock"] svg { display: block; }
+	.web-mobile-menu .widget-bar:has(.web-credit) time {
+		display: none;
+	}
+}
+@media (max-width: 360px) {
+	.web-mobile-menu .widget-bar [data-track-id="web.widget-bar.clock"] svg { display: block; }
+	.web-mobile-menu .widget-bar time {
+		display: none;
+	}
+}
+
+.web-mobile-menu .mobile-music-widget {
+	display: grid;
+	place-items: center;
+	position: fixed;
+	top: calc(max(8px, env(safe-area-inset-top)) + 56px);
+	left: 8px;
+	height: 46px;
+	width: 62px;
+	min-width: 44px;
+	padding: 0;
+	cursor: pointer;
+	background: var(--glass-bg);
+	backdrop-filter: blur(24px);
+	border: 1px solid var(--glass-border);
+	border-radius: 24px;
+	color: var(--text-primary);
+}
+.web-mobile-menu .mobile-music-widget[data-size="small"] {
+	width: 46px;
+}
+.web-mobile-menu .mobile-music-widget[data-side="right"] {
+	left: auto;
+	right: 8px;
+}
+
+
+.widget-controls input[role="switch"] { margin-inline-start: auto; }

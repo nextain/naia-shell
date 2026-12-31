@@ -2,10 +2,15 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 const SENSITIVE_KEY_RE =
-	/authorization|token|secret|apikey|api_key|password|passwd|pairingcode|pairing_code|privatekey|private_key|cookie|credential|approvalcode|approval_code/i;
+	/authorization|token|secret|apikey|api_key|password|passwd|pairingcode|pairing_code|privatekey|private_key|cookie|credential|approvalcode|approval_code|bootstrapcode|bootstrap_code|naia_ctrl|^x-naia-/i;
 
 const SECRET_STRING_PATTERNS: Array<[RegExp, string]> = [
-	[/\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/gi, "Bearer [REDACTED]"],
+	[/\b(cookie|set-cookie)\s*:\s*[^\r\n]*/gi, "$1: [REDACTED]"],
+	[/\b(x-naia-[\w-]+)\s*:\s*[^\s,'";]+/gi, "$1: [REDACTED]"],
+	[/\b(authorization)\s*:(?!\s*Bearer\s)\s*[^\r\n,;'"]+/gi, "$1: [REDACTED]"],
+	[/\bnaia_ctrl=[^\s;,"']+/gi, "naia_ctrl=[REDACTED]"],
+	[/\b(bootstrapCode|bootstrap_code|naia_ctrl|controlToken|token|secret|password|x-naia-[\w-]+)(\s*[=:]\s*)[^\s&,;]+/gi, "$1$2[REDACTED]"],
+	[/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]"],
 	[/\b(?:sk|pk|rk)-(?:live|test|ant|proj)?[-_A-Za-z0-9]{10,}/g, "[REDACTED_KEY]"],
 	[/\b(?:AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|naia_[A-Za-z0-9_-]{12,}|nat_[A-Za-z0-9_-]{12,})\b/g, "[REDACTED_KEY]"],
 ];
@@ -79,6 +84,18 @@ export class AuditLogger {
 	private readonly now: () => number;
 	private currentDate: string | null = null;
 	private writeQueue: Promise<void> = Promise.resolve();
+	private recent: AuditLogEntry[] = [];
+	private listeners = new Set<(entry: AuditLogEntry) => void>();
+
+	subscribe(listener: (entry: AuditLogEntry) => void): (() => void) | null {
+		if (this.listeners.size >= 8) return null;
+		this.listeners.add(listener);
+		return () => { this.listeners.delete(listener); };
+	}
+
+	getRecentRedacted(tail: number): AuditLogEntry[] {
+		return structuredClone(this.recent.slice(-Math.max(1, Math.min(200, Number.isFinite(tail) ? Math.floor(tail) : 1))));
+	}
 
 	constructor(options: AuditLoggerOptions) {
 		this.stateDir = path.resolve(options.stateDir);
@@ -135,6 +152,12 @@ export class AuditLogger {
 			mode: 0o600,
 		});
 		await fs.chmod(this.filePath, 0o600);
+		const safe = sanitized as AuditLogEntry;
+		this.recent.push(safe);
+		if (this.recent.length > 200) this.recent.shift();
+		for (const listener of this.listeners) {
+			try { listener(structuredClone(safe)); } catch { /* isolate subscribers */ }
+		}
 	}
 
 	private async pruneRotatedFiles(nowMs: number): Promise<void> {

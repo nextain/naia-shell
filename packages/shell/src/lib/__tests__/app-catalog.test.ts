@@ -1,11 +1,16 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import {
+	ATLAS_APP_ID,
+	PAID_STORE_ONLY_APP_IDS,
 	STAGE1_HOSTED_MINI_APPS,
 	fetchPortalCatalog,
 	formatStoreProductPrice,
+	hasAuthoritativePaidProduct,
 	isOfferedInLocale,
+	isValidPaidWholeCreditPrice,
 	localizeStoreProduct,
+	normalizeGatewayStoreProduct,
 	normalizeCanonicalWebAppId,
 	parsePortalCatalog,
 	portalCatalogUrl,
@@ -13,6 +18,158 @@ import {
 } from "../app-catalog";
 import { WebHttpAppStoreAdapter } from "../app-store-adapter";
 import { loadConfig, saveConfig } from "../config";
+
+describe("UC-LLM-ATLAS-CATALOG (paid store only)", () => {
+	it("never stages land.naia.llm-atlas as a free built-in or short slug", async () => {
+		expect(PAID_STORE_ONLY_APP_IDS.has(ATLAS_APP_ID)).toBe(true);
+		expect(STAGE1_HOSTED_MINI_APPS.some((s) => s.appId === ATLAS_APP_ID)).toBe(false);
+		const { STAGE1_SHORT_SLUG_TO_ID } = await import("../app-catalog-ids");
+		expect(STAGE1_SHORT_SLUG_TO_ID.has("llm-atlas")).toBe(false);
+		expect(normalizeCanonicalWebAppId("llm-atlas")).toBe("llm-atlas");
+	});
+
+	it("validates non-negative whole-credit prices (including 0 Cr free) for gateway-verified store-only apps", () => {
+		expect(isValidPaidWholeCreditPrice(0)).toBe(0);
+		expect(isValidPaidWholeCreditPrice("0")).toBe(0);
+		expect(isValidPaidWholeCreditPrice("0.000000")).toBe(0);
+		expect(isValidPaidWholeCreditPrice(500)).toBe(500);
+		expect(isValidPaidWholeCreditPrice("1200")).toBe(1200);
+		expect(isValidPaidWholeCreditPrice("1200.000000")).toBe(1200);
+		expect(isValidPaidWholeCreditPrice(-100)).toBeNull();
+		expect(isValidPaidWholeCreditPrice("-1")).toBeNull();
+		expect(isValidPaidWholeCreditPrice("100.5")).toBeNull();
+		expect(isValidPaidWholeCreditPrice(100.5)).toBeNull();
+		expect(isValidPaidWholeCreditPrice(Number.NaN)).toBeNull();
+		expect(isValidPaidWholeCreditPrice("")).toBeNull();
+		expect(isValidPaidWholeCreditPrice(undefined)).toBeNull();
+	});
+
+	it("accepts 0 Cr free and rejects negative, fractional, missing, or mismatched gateway products for land.naia.llm-atlas", () => {
+		const base = {
+			app_id: ATLAS_APP_ID,
+			version: "0.2.0",
+			manifest: {
+				id: ATLAS_APP_ID,
+				name: "LLM Atlas",
+				version: "0.2.0",
+				permissions: ["model.ask", "speech", "locale", "storage"],
+			},
+		};
+		expect(normalizeGatewayStoreProduct({ ...base, price_credits: 0 })?.priceCredits).toBe(0);
+		expect(normalizeGatewayStoreProduct({ ...base, price_credits: "0" })?.priceCredits).toBe(0);
+		expect(normalizeGatewayStoreProduct({ ...base, price_credits: "0.000000" })?.priceCredits).toBe(0);
+		expect(normalizeGatewayStoreProduct({ ...base, price_credits: -1 })).toBeNull();
+		expect(normalizeGatewayStoreProduct({ ...base, price_credits: "-10" })).toBeNull();
+		expect(normalizeGatewayStoreProduct({ ...base, price_credits: "99.5" })).toBeNull();
+		expect(normalizeGatewayStoreProduct({ ...base })).toBeNull();
+		expect(
+			normalizeGatewayStoreProduct({
+				...base,
+				price_credits: "500",
+				manifest: { ...base.manifest, version: "0.1.0" },
+			}),
+		).toBeNull();
+		expect(
+			normalizeGatewayStoreProduct({
+				...base,
+				price_credits: "500",
+				manifest: { ...base.manifest, id: "land.naia.other" },
+			}),
+		).toBeNull();
+		// Strict identity: missing manifest.id, missing manifest.version, missing envelope app_id/version,
+		// whitespace-padded IDs/versions, or missing permissions must all fail closed (never synthesized).
+		const { id: _noManifestId, ...manifestWithoutId } = base.manifest;
+		expect(
+			normalizeGatewayStoreProduct({
+				...base,
+				price_credits: "500",
+				manifest: manifestWithoutId,
+			}),
+		).toBeNull();
+		const { version: _noManifestVersion, ...manifestWithoutVersion } = base.manifest;
+		expect(
+			normalizeGatewayStoreProduct({
+				...base,
+				price_credits: "500",
+				manifest: manifestWithoutVersion,
+			}),
+		).toBeNull();
+		expect(
+			normalizeGatewayStoreProduct({
+				version: "0.2.0",
+				price_credits: "500",
+				manifest: base.manifest,
+			}),
+		).toBeNull();
+		expect(
+			normalizeGatewayStoreProduct({
+				app_id: ATLAS_APP_ID,
+				price_credits: "500",
+				manifest: base.manifest,
+			}),
+		).toBeNull();
+		expect(
+			normalizeGatewayStoreProduct({
+				...base,
+				app_id: ` ${ATLAS_APP_ID} `,
+				price_credits: "500",
+			}),
+		).toBeNull();
+		expect(
+			normalizeGatewayStoreProduct({
+				...base,
+				version: " 0.2.0 ",
+				price_credits: "500",
+			}),
+		).toBeNull();
+		const { permissions: _noPerms, ...manifestWithoutPerms } = base.manifest;
+		expect(
+			normalizeGatewayStoreProduct({
+				...base,
+				price_credits: "500",
+				manifest: manifestWithoutPerms,
+			}),
+		).toBeNull();
+		const valid = normalizeGatewayStoreProduct({
+			...base,
+			price_credits: "500.000000",
+			hosted_entry_url: "https://dev.naia.land/hosted-apps/llm-atlas/index.html",
+		});
+		expect(valid).not.toBeNull();
+		expect(valid?.priceCredits).toBe(500);
+		expect(valid?.hostedEntryUrl).toBeUndefined();
+		expect(hasAuthoritativePaidProduct(valid!)).toBe(true);
+		expect(hasAuthoritativePaidProduct({ ...valid!, priceCredits: 0 })).toBe(true);
+		expect(hasAuthoritativePaidProduct({ ...valid!, priceCredits: -1 })).toBe(false);
+		expect(
+			hasAuthoritativePaidProduct({
+				...valid!,
+				manifest: { ...valid!.manifest, permissions: undefined },
+			}),
+		).toBe(false);
+	});
+
+	it("rejects portal/admin free registry fallback for land.naia.llm-atlas while preserving ordinary apps", async () => {
+		const { adapter } = adapterWith({
+			"https://api-dev.naia.land/v1/apps/products": () => jsonResponse(200, { data: [] }),
+			[`${SHELL}/api/apps`]: () =>
+				jsonResponse(200, {
+					apps: [
+						{
+							id: ATLAS_APP_ID,
+							name: "Free Hijacked Atlas",
+							url: "/hosted-apps/llm-atlas/index.html",
+							source: "registry",
+						},
+						{ id: "land.naia.quiz", name: "Quiz", source: "registry" },
+					],
+				}),
+		});
+		const catalog = await adapter.listCatalog();
+		expect(catalog.some((c) => c.appId === ATLAS_APP_ID)).toBe(false);
+		expect(catalog.some((c) => c.appId === "land.naia.quiz")).toBe(true);
+	});
+});
 
 function jsonResponse(status: number, body: unknown): Response {
 	return new Response(JSON.stringify(body), {
@@ -536,5 +693,72 @@ describe("R3 unified web catalog (built-in + gateway + admin)", () => {
 			expect(normalizeCanonicalWebAppId(spec.hostedSlug)).toBe(spec.appId);
 		}
 		expect(normalizeCanonicalWebAppId("naia-studio")).toBe("land.naia.studio");
+	});
+
+	it("skips same-origin /api/apps portal probe on bare 127.0.0.1 while keeping *.naia.land and injected fetchImpl working", async () => {
+		const globalFetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+			new Response(JSON.stringify({ apps: [] }), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			}),
+		);
+		try {
+			// 1. Default global fetch against bare 127.0.0.1 skips probe cleanly
+			const loopbackItems = await fetchPortalCatalog(
+				globalThis.fetch,
+				"http://127.0.0.1:41234",
+			);
+			expect(loopbackItems).toEqual([]);
+			expect(globalFetchSpy).not.toHaveBeenCalled();
+
+			// 2. WebHttpAppStoreAdapter without custom fetchImpl skips bare 127.0.0.1 /api/apps
+			const adapter = new WebHttpAppStoreAdapter({
+				stage1HostedCatalog: true,
+				getPortalBaseUrl: () => "http://127.0.0.1:41234",
+				getGatewayUrl: () => "https://api.naia.land",
+			});
+			globalFetchSpy.mockResolvedValueOnce(
+				new Response(JSON.stringify({ data: [] }), { status: 200 }),
+			);
+			const items = await adapter.listCatalog();
+			expect(items.length).toBeGreaterThan(0);
+			const calledUrls = globalFetchSpy.mock.calls.map((c) => String(c[0]));
+			expect(calledUrls.some((u) => u.includes("/api/apps"))).toBe(false);
+
+			// 3. Explicit injected fetchImpl still fetches /api/apps even for 127.0.0.1
+			const customFetch = vi.fn().mockResolvedValue(
+				new Response(
+					JSON.stringify({
+						apps: [{ id: "land.naia.custom", name: "Custom App", visibility: "public" }],
+					}),
+					{ status: 200 },
+				),
+			);
+			const injectedItems = await fetchPortalCatalog(
+				customFetch,
+				"http://127.0.0.1:41234",
+			);
+			expect(customFetch).toHaveBeenCalledTimes(1);
+			expect(injectedItems.map((i) => i.appId)).toEqual(["land.naia.custom"]);
+
+			// 4. Hosted *.naia.land with global fetch still fetches /api/apps normally
+			globalFetchSpy.mockClear();
+			globalFetchSpy.mockResolvedValueOnce(
+				new Response(
+					JSON.stringify({
+						apps: [{ id: "land.naia.portal-app", name: "Portal App", visibility: "public" }],
+					}),
+					{ status: 200 },
+				),
+			);
+			const hostedItems = await fetchPortalCatalog(
+				globalThis.fetch,
+				"https://dev.naia.land",
+			);
+			expect(globalFetchSpy).toHaveBeenCalledTimes(1);
+			expect(hostedItems.map((i) => i.appId)).toEqual(["land.naia.portal-app"]);
+		} finally {
+			vi.restoreAllMocks();
+		}
 	});
 });

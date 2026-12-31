@@ -26,7 +26,7 @@ import { fetchNaiaChatModels } from "../llm/small-model";
 import { Logger } from "../logger";
 import { makeOnboardingSession } from "../onboarding-core";
 import { applyNaiaCloudModelDefaults, effectiveMainRole } from "../slots/model";
-import { getDefaultDragonVoiceForLocale } from "../tts/dragon-voice-defaults";
+import { DEFAULT_PULIP_VOICE } from "../tts/pulip-voice-constants";
 import { emitWebEvent } from "./event-bus";
 import {
 	dispatchOpfsAccountSessionLock,
@@ -34,7 +34,7 @@ import {
 } from "./opfs-account-session-bus";
 import { WEB_ADK_PATH, webAdkOpfsPath } from "./web-adk-path";
 import { readWebAppInstallId, WEB_APP_INSTALL_PARAM } from "./web-app-install-link";
-import { getWebBasePath, isWebMode } from "./web-assets";
+import { getWebBasePath, isDesktopWebCore, isWebMode } from "./web-assets";
 import { getWebFs } from "./web-fs";
 import { hasWebResetPendingOnboarding } from "./web-reset";
 import { INITIAL_WEB_WORKSPACE_CONFIG } from "./web-workspace-commands";
@@ -167,6 +167,7 @@ export function isWebLoginGateDisabled(envOverride?: string): boolean {
  * 즉시 체험할 수 있도록 기본값은 끔(`false`)이며, `VITE_NAIA_WEB_LOGIN_REQUIRED=1` 일 때만 강제한다.
  */
 export function isWebLoginRequired(envOverride?: string): boolean {
+	if (isDesktopWebCore()) return false;
 	if (webLoginRequiredOverride !== null) return webLoginRequiredOverride;
 	if (!isWebMode()) return false;
 	const raw =
@@ -459,23 +460,17 @@ export async function completeWebNaiaLogin(
 			});
 	const useCloudDefault = !kiosk && usesCloudDefault(existing);
 	const existingMain = existing ? effectiveMainRole(existing) : undefined;
-	const shouldUpgradeToDragonVoice =
-		!kiosk &&
-		!existing?.ttsVoice &&
-		(!existing?.ttsProvider || existing.ttsProvider === "browser");
-	const dragonDefaultVoice = getDefaultDragonVoiceForLocale(
-		existing?.locale || getLocale(),
-	);
+	const shouldSeedPulipVoice = !kiosk && !existing?.ttsProvider;
 	let next: AppConfig = {
 		...(existing ?? {}),
 		provider: existingMain?.provider || existing?.provider || "nextain",
 		model: existingMain?.model || existing?.model || getDefaultLlmModel("nextain"),
 		apiKey: existing?.apiKey ?? "",
-		...(shouldUpgradeToDragonVoice
+		...(shouldSeedPulipVoice
 			? {
 					ttsEnabled: existing?.ttsEnabled ?? true,
-					ttsProvider: "nextain" as const,
-					ttsVoice: dragonDefaultVoice,
+					ttsProvider: "pulip" as const,
+					ttsVoice: existing?.ttsVoice || DEFAULT_PULIP_VOICE,
 				}
 			: {}),
 		naiaUserId: nextUserId,
@@ -846,6 +841,15 @@ export async function verifyKioskDemoWebAuth(opts?: {
 	return { ok: false, reason: "lookup-failed" };
 }
 
+function isBareLoopbackHost(hostname?: string | null): boolean {
+	const normalized = (hostname ?? "").trim().toLowerCase();
+	return (
+		normalized === "127.0.0.1" ||
+		normalized === "::1" ||
+		normalized === "[::1]"
+	);
+}
+
 /**
  * 동일 출처 포털 세션 쿠키(`POST /api/gateway/web-key`)로 `/app` 로그인 키를 자동 동기화한다.
  * - 동시 호출은 단일 요청(`inFlightPortalSync`)으로 병합한다.
@@ -876,6 +880,18 @@ export async function syncWebAuthFromPortalSession(opts?: {
 				lastPortalSyncResult ?? { ok: false, status: "unauthenticated" }
 			);
 		}
+	}
+
+	// Standalone local static web builds served on bare loopback IPs (127.0.0.1 / [::1])
+	// have no co-hosted naia.land Next.js portal; skip the guaranteed-404 probe cleanly.
+	if (
+		!opts?.fetchImpl &&
+		typeof window !== "undefined" &&
+		isBareLoopbackHost(window.location?.hostname)
+	) {
+		portalSyncAttempted = true;
+		lastPortalSyncResult = { ok: false, status: "unauthenticated" };
+		return lastPortalSyncResult;
 	}
 
 	portalSyncAttempted = true;

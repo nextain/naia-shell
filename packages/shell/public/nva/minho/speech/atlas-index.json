@@ -1,0 +1,2102 @@
+{
+  "version": "1",
+  "entries": {
+    "alveolar>alveolar": {
+      "offset": 0,
+      "length": 288639,
+      "sha256": "8a1ac5ab089006f88f2ab16c561228270a77cf23aa6b3d785d85e336c0d7b24f",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>alveolar>alveolar": {
+      "offset": 288639,
+      "length": 288603,
+      "sha256": "a743c48d0f5e3d1ad61f110bccb1754e112c0ed4ad1eaf461360d1167d35f9a4",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>alveolar>vowel-mid": {
+      "offset": 577242,
+      "length": 288596,
+      "sha256": "7df117bb7d2cf357b92dea4a48300f23ac02b38f814062b5bb5a79549be13c2c",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>alveolar>vowel-open": {
+      "offset": 865838,
+      "length": 288589,
+      "sha256": "46530a9f1413444b5d580d0ada16b550b0439740a066a374cd530705fbf8ae93",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>alveolar>vowel-round": {
+      "offset": 1154427,
+      "length": 288609,
+      "sha256": "c0aa4289d09719820d9f226d91de1af51b84fd8146eae5a860412e24f410051f",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>alveolar>vowel-spread": {
+      "offset": 1443036,
+      "length": 288623,
+      "sha256": "3cbf7e8ba7672c8711730c85b4633d5f34ccbd62bc7da8511017446de7e0cfb5",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>closed": {
+      "offset": 1731659,
+      "length": 288322,
+      "sha256": "a228648130d648e8ebe746f50cd46fad0d9953adc6d2f342f0d69bb3ae3cc1dd",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>dental": {
+      "offset": 2019981,
+      "length": 288751,
+      "sha256": "98b8c10c5d508b93c004d8907f5e0f5cc70922e45685dcbd58ed161547a72605",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>glottal": {
+      "offset": 2308732,
+      "length": 289154,
+      "sha256": "cd2a4723cb1c8f32c12eb4df0d416bcee3b2db4bbc3010807d55255989617e76",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>glottal>vowel-open": {
+      "offset": 2597886,
+      "length": 289114,
+      "sha256": "eb4b837d9da222b92114cef01b11732cc1aa75c6faaeeba4fa6578caf1baa311",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>glottal>vowel-round": {
+      "offset": 2887000,
+      "length": 289131,
+      "sha256": "b0ec03e6bbc643220b4691f311ab3d969bd9a8c4e9543ce282008fa3a6dc3e01",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>labiodental": {
+      "offset": 3176131,
+      "length": 288633,
+      "sha256": "935944a330a91555a4cb1b25dfb57e5f1cf9d44cc5897973cb496cf8cf61c73a",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>palatal": {
+      "offset": 3464764,
+      "length": 288635,
+      "sha256": "14818ed42f0dd24cd6975495ab0b4aa43f1713e2e41615c926984036dba5ff24",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>postalveolar": {
+      "offset": 3753399,
+      "length": 288618,
+      "sha256": "69a7bde03eef563e94753137d792622868cbf9755c8cde81373d6b39aefeea55",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>sil": {
+      "offset": 4042017,
+      "length": 288286,
+      "sha256": "f9d787cb79066a6a8a3b4d8c9fd4df456c5eb4c4e73f2c51d083c1f2d9391ee6",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>velar": {
+      "offset": 4330303,
+      "length": 288447,
+      "sha256": "57efb7328cc1cb2680fdaad8b0572139e675a75048df31551ce591f8a7456eaa",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>vowel-mid": {
+      "offset": 4618750,
+      "length": 288610,
+      "sha256": "5ea639ac732aee18fdebe7784af00f6afbefb3d26d884d849e5e44e4c0688b66",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>vowel-mid>alveolar": {
+      "offset": 4907360,
+      "length": 288557,
+      "sha256": "cdd4909337d1f958da4ea2be83a26b8bf629b410b12f5c8bc0181c4b703f8e05",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>vowel-mid>closed": {
+      "offset": 5195917,
+      "length": 288527,
+      "sha256": "f2fa5208271a51b3c95cf61ed18af8fa153c246b165724ba6a930706aa1502b1",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>vowel-mid>postalveolar": {
+      "offset": 5484444,
+      "length": 288537,
+      "sha256": "ef9eabaa55a6aa9660e221c3ade14061bec37ade65e54f921db58894154da638",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>vowel-mid>velar": {
+      "offset": 5772981,
+      "length": 288501,
+      "sha256": "0fb102aa228d6f336913895138cdbc8e918412bd841416b1e5e4dcac859c8aac",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>vowel-open": {
+      "offset": 6061482,
+      "length": 289360,
+      "sha256": "760ffdcab83ab801c228a64bb172003b1391b30098ddd3db2f603f26491c73d4",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>vowel-open>alveolar": {
+      "offset": 6350842,
+      "length": 289403,
+      "sha256": "2f21545df1c4da36f30913978e1f777226f9f16891575a94e0cf16268b7ade9f",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>vowel-open>velar": {
+      "offset": 6640245,
+      "length": 289460,
+      "sha256": "8b7e552dfa8110648b28e20fef42b239280d364952e63107d671072b03c1581b",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>vowel-open>vowel-spread": {
+      "offset": 6929705,
+      "length": 289350,
+      "sha256": "ecc76f926f4f74f59ea824181d025b4a121951ab2c989f08c89686176c17496d",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>vowel-round": {
+      "offset": 7219055,
+      "length": 288223,
+      "sha256": "11f87d8f78fb92b9cb23b81dcf56149ee97bc790dc60f07345c0503d4de8e7ee",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>vowel-round>alveolar": {
+      "offset": 7507278,
+      "length": 288279,
+      "sha256": "0b68ca77fb2fca9112c442c007f6d40d54cdcfdf3f65f074a2c738392c35fe6e",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>vowel-round>postalveolar": {
+      "offset": 7795557,
+      "length": 288223,
+      "sha256": "424e37d0777f9f8e24f707740f9ab19b11216bebd0a791b376083c6a72ec6619",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>vowel-round>vowel-round": {
+      "offset": 8083780,
+      "length": 288233,
+      "sha256": "1da54a75141bd1716a6fd989dbffb8dafb8e9637d332e8283ae09f7ba971434f",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>vowel-round>vowel-spread": {
+      "offset": 8372013,
+      "length": 288287,
+      "sha256": "21c4165d8a31dedc6e00ce5e2f985c61c93b49f30815ddf6cc2f5a484b067cb4",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>vowel-spread": {
+      "offset": 8660300,
+      "length": 288861,
+      "sha256": "8004f4c2ff3a5443fe1b738295372dd05f858a6754e2a00e32c61d8c1d419f3e",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>vowel-spread>alveolar": {
+      "offset": 8949161,
+      "length": 288986,
+      "sha256": "708adae4292bd50eb383efc63ad58494ee34aa8d99b11cd3ba2bc763f729233a",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>vowel-spread>closed": {
+      "offset": 9238147,
+      "length": 288978,
+      "sha256": "e30c3eee275f95a62c78bc82557683b17212fa8b295b4d319c874ef58c059bf7",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>vowel-spread>postalveolar": {
+      "offset": 9527125,
+      "length": 289043,
+      "sha256": "a48de6b8ebfee88cc25bb35a696199a3f39565194170387c9e66ac62ae1c17ab",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>vowel-spread>velar": {
+      "offset": 9816168,
+      "length": 289063,
+      "sha256": "b3650a55152e62c98c1aec2521c615f0d32e5fa34c70b7f68495b6b366280fec",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>vowel-spread>vowel-mid": {
+      "offset": 10105231,
+      "length": 289015,
+      "sha256": "8de21b203f76e9d293c5d32d4b0d076edde9f48f0517168281c6fec81666d4b7",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "alveolar>vowel-spread>vowel-spread": {
+      "offset": 10394246,
+      "length": 289010,
+      "sha256": "6473e3b68978db62e8df7aa2540f56f674f3edfa4f74f5d285691a8e73324978",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "closed>alveolar": {
+      "offset": 10683256,
+      "length": 288369,
+      "sha256": "88deb748a6006627038dc00f6c30d587cc741bdcf9371182f5a5bac6132b61c6",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "closed>closed": {
+      "offset": 10971625,
+      "length": 288153,
+      "sha256": "421443005379093016f1200c5f53ef4dde82756e679375c11291f006c7b755e9",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "closed>dental": {
+      "offset": 11259778,
+      "length": 288463,
+      "sha256": "4baff66fe9dd971b7184231604e722aa17d75eadb464100d9c045f605f5c3a2f",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "closed>glottal": {
+      "offset": 11548241,
+      "length": 288929,
+      "sha256": "4103ce2fcfa3a0ab58755d823c919c0616a6af3f6d6c7ce17d479c933a64b9d9",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "closed>labiodental": {
+      "offset": 11837170,
+      "length": 288351,
+      "sha256": "df5a9f68dd68923cd61c0e3d09b532007ca51307b1cfa13b66765ffc5698890b",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "closed>palatal": {
+      "offset": 12125521,
+      "length": 288339,
+      "sha256": "9e2bb7fc3a4ef27646aab0ba8f4a6d4385dced5458e2dea6d12e64bac547a654",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "closed>postalveolar": {
+      "offset": 12413860,
+      "length": 288349,
+      "sha256": "e1cc09d9c646c9d7717c63fb01a77f0a84ba7518e30e62147ee617eb0f6cde1d",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "closed>sil": {
+      "offset": 12702209,
+      "length": 288009,
+      "sha256": "6d3e2fecd22e690a25ece6e76eeffd6b4d34966863acae5d8d8062757b2db67a",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "closed>velar": {
+      "offset": 12990218,
+      "length": 288141,
+      "sha256": "1b940e5daeec9ed20449a21b8b5227eb5371c461e8b88049b2f51a2db9e4d435",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "closed>vowel-mid": {
+      "offset": 13278359,
+      "length": 288236,
+      "sha256": "ae9b781c666a3c6e5fc39d88a3aa85d8da530f0d311a7372a955853d0e75b4ad",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "closed>vowel-mid>alveolar": {
+      "offset": 13566595,
+      "length": 288357,
+      "sha256": "5a094c17325938242f03e55d8e8af51c705abdec872d36ff120c2b4c56d80dbb",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "closed>vowel-open": {
+      "offset": 13854952,
+      "length": 289051,
+      "sha256": "4e6419e04f2147b8b2ed3d59a989930d5a4df1803e89b3c5cddcdca50e104bc2",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "closed>vowel-open>alveolar": {
+      "offset": 14144003,
+      "length": 289142,
+      "sha256": "50c9c541c33d6f3059e4f51ef06dc7e9a48b31125521b3f855be30eec1c3bc7e",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "closed>vowel-round": {
+      "offset": 14433145,
+      "length": 287864,
+      "sha256": "35913391751746176fac7bccccacb878ea9581da8de1fd126b1a20353ea0f774",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "closed>vowel-spread": {
+      "offset": 14721009,
+      "length": 288706,
+      "sha256": "1f7a8104b63eedef0063ae8bd29089bb23a71048966f73633af80e0a4e212004",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "dental>alveolar": {
+      "offset": 15009715,
+      "length": 288818,
+      "sha256": "9d9d9f7539add0bc7b35ebf3e9f33e548afd9b584dc38c547b9153bd23305daf",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "dental>closed": {
+      "offset": 15298533,
+      "length": 288523,
+      "sha256": "35247f131a1c7fb2270a9f6519f5836ee9a8d09ad6979921bd4407d9f62e1eed",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "dental>dental": {
+      "offset": 15587056,
+      "length": 288851,
+      "sha256": "cf0ac3ebbebfe099caeb8fa3a6ccab11b32da94f5310a34caab8cf1bd11ac907",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "dental>glottal": {
+      "offset": 15875907,
+      "length": 289250,
+      "sha256": "165782cc7943ddf2cb1e755cf81320d9016f4d28bfee4bec3cfa56c50cd816cb",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "dental>labiodental": {
+      "offset": 16165157,
+      "length": 288770,
+      "sha256": "32df11c9f996ac4023e3e33e8c55bf49314dc18905e146e7e9b904f455f72b74",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "dental>palatal": {
+      "offset": 16453927,
+      "length": 288757,
+      "sha256": "1213021ef1bc7c0a25d4567c43ada01bc7fe3777c24737ca7f4c7f11618b90fa",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "dental>postalveolar": {
+      "offset": 16742684,
+      "length": 288750,
+      "sha256": "8685ee5eaa6497325b5a23520335c4e686ce4cf05515846f2895ba1c6b014635",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "dental>sil": {
+      "offset": 17031434,
+      "length": 288525,
+      "sha256": "cedc4099a469e78bc0cd1d02536de4133ccfe4c8c1ea3e062a92062ee3452c8f",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "dental>velar": {
+      "offset": 17319959,
+      "length": 288604,
+      "sha256": "de4207b76bd1814de73dd6bb1850ed6733b616c47fb4a5a340e09995ca914a4d",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "dental>vowel-mid": {
+      "offset": 17608563,
+      "length": 288852,
+      "sha256": "fe53847851e3f2643189b81b57cd0fbca06880783b0eb3802a3072c3cf0ea43f",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "dental>vowel-open": {
+      "offset": 17897415,
+      "length": 289525,
+      "sha256": "3b083e7a9597ebe416ab29591adfc7edd7052363de29aa62c1d73942fb15bc4e",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "dental>vowel-round": {
+      "offset": 18186940,
+      "length": 288428,
+      "sha256": "9d3f64ca696c6fdb1b5111fca1f5eb43948b22dd1222d1d61ab3a0392c936013",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "dental>vowel-spread": {
+      "offset": 18475368,
+      "length": 289156,
+      "sha256": "de568ef21588076edb64422c89d325ef3ac0e5571f492b4d4c5671e4d5855201",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "glottal>alveolar": {
+      "offset": 18764524,
+      "length": 289032,
+      "sha256": "19f46198e096716c6c583467ed5f228993a4d3677d2ffe22b557737b828c5a3f",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "glottal>closed": {
+      "offset": 19053556,
+      "length": 288713,
+      "sha256": "b435c4d14a0c10899b183e917bcbd08174487bf6ddfb6986f3f3c1dbefda4936",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "glottal>dental": {
+      "offset": 19342269,
+      "length": 289114,
+      "sha256": "e75784a4a19d615180ebc73b9e67512c47a25d5784293783a701137a24df3ae0",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "glottal>glottal": {
+      "offset": 19631383,
+      "length": 289667,
+      "sha256": "b14307ba2531be4b456b0e617064d51d6e4844844981746dd6086df3c1a623a3",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "glottal>labiodental": {
+      "offset": 19921050,
+      "length": 289039,
+      "sha256": "f645bd61d15cf710ad87271097a2e0ce331d2bf74f20709869e32128e062cf2c",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "glottal>palatal": {
+      "offset": 20210089,
+      "length": 289093,
+      "sha256": "24af98b2ef7ffd47f20ca756b755dd722235d3332aaa8a2f6ed863b968d646d1",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "glottal>postalveolar": {
+      "offset": 20499182,
+      "length": 288952,
+      "sha256": "5ca14f3f88c1787737bfe981d0c18870f87e56f028bdb072ff32374b346c5036",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "glottal>sil": {
+      "offset": 20788134,
+      "length": 288678,
+      "sha256": "7afa8c1bb36348ade42bdfbd1ccda6ac839e4bf03668e38b2bc2e4fad30ed969",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "glottal>velar": {
+      "offset": 21076812,
+      "length": 288850,
+      "sha256": "2e38b61b2c2c10971003693e569a3d321295ba23aaed7d01f884327e2650543a",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "glottal>vowel-mid": {
+      "offset": 21365662,
+      "length": 289125,
+      "sha256": "b5542bc30cf542bea6740301bac20d063596ff57ef504ebf3975042d3e33bc85",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "glottal>vowel-open": {
+      "offset": 21654787,
+      "length": 289917,
+      "sha256": "54625b4c8cd403aa7b500d24b8ebeeed2fa107332ff02ff1cabb8fed2b180733",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "glottal>vowel-open>alveolar": {
+      "offset": 21944704,
+      "length": 289885,
+      "sha256": "13de8f09e151838a5e539a7d43fa0e199b1f1ea994dd3820cde38c75cf904912",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "glottal>vowel-round": {
+      "offset": 22234589,
+      "length": 288639,
+      "sha256": "14a9795bcc7c02bef16b8efa103a901297edeb88bb09e53adc44cd728187b8bb",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "glottal>vowel-spread": {
+      "offset": 22523228,
+      "length": 289376,
+      "sha256": "4e22f9c5b6673ee84512866b487a145806381a4a47767bc9ecb3ec8958640f5d",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "labiodental>alveolar": {
+      "offset": 22812604,
+      "length": 288609,
+      "sha256": "10bd69a66f246cf9a5558845435be35f63e466b8bc44ba058f3baae2a9dd5a77",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "labiodental>closed": {
+      "offset": 23101213,
+      "length": 288412,
+      "sha256": "14d624cca1e11f18836da2572516daa4c8212c149f1396aac9e79cdf4d8a746c",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "labiodental>dental": {
+      "offset": 23389625,
+      "length": 288687,
+      "sha256": "f05f187589582e8476f2578a8c4e79a7f59f250baee568a23a2cbffe72a93846",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "labiodental>glottal": {
+      "offset": 23678312,
+      "length": 289112,
+      "sha256": "f3902e99c40c2f9e8b066b73f58720b53ab684dbf0efef16c9e0097acae05cc4",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "labiodental>labiodental": {
+      "offset": 23967424,
+      "length": 288519,
+      "sha256": "bfb05a60a1e3c7d08a45352a53b0e3721094dca2916314ddb0f6830ba17b5fbe",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "labiodental>palatal": {
+      "offset": 24255943,
+      "length": 288537,
+      "sha256": "3e29ff0b531bc4216f5bdf180b8360c11b41937498721960dfa3aa1b3030d5d9",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "labiodental>postalveolar": {
+      "offset": 24544480,
+      "length": 288586,
+      "sha256": "8fa26f9a7249f05aeb30c2ff29afb7a2d4f23e11c80909e71597e88661e26a60",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "labiodental>sil": {
+      "offset": 24833066,
+      "length": 288277,
+      "sha256": "25874bfd5865ea79417a78be6fbc0aeabb8a150e7b19a9daf0a32dac9f741046",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "labiodental>velar": {
+      "offset": 25121343,
+      "length": 288471,
+      "sha256": "c4d21e3b398539017e0bae3ec5f61dff7105712a7ae48f61cd8f41513560c9b8",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "labiodental>vowel-mid": {
+      "offset": 25409814,
+      "length": 288485,
+      "sha256": "0c1abf80104eb59f642fd9d6da869e1905fafbdd86ff6b69c3fe3d9ead8e3efc",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "labiodental>vowel-open": {
+      "offset": 25698299,
+      "length": 289334,
+      "sha256": "c8b502b46590a862563dda0b09bc78e61342703799509e5caee618d1669c507e",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "labiodental>vowel-round": {
+      "offset": 25987633,
+      "length": 288142,
+      "sha256": "1c07301678931ae18c14e70e9487a375866a141747a217225dd059f93edc56cc",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "labiodental>vowel-spread": {
+      "offset": 26275775,
+      "length": 288957,
+      "sha256": "32ebd27efef343bde00202634f110b569ac31acc71b00458446b9b0e53bdfd4c",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "palatal>alveolar": {
+      "offset": 26564732,
+      "length": 288696,
+      "sha256": "3d5b9efe3a9b5c2f6abdf824f703e9b3d271093bea97e554a4d06010ee614368",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "palatal>closed": {
+      "offset": 26853428,
+      "length": 288471,
+      "sha256": "6b4f4f2ea56fc7fd3e40236f8bc4b2d68893b9aabe222297e5a37c59c854dcfa",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "palatal>dental": {
+      "offset": 27141899,
+      "length": 288808,
+      "sha256": "44771c982cd7c7b61739031182f1bb2f0bbcd91e69934f7ddc008ef0ff50687c",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "palatal>glottal": {
+      "offset": 27430707,
+      "length": 289218,
+      "sha256": "7f46a8e068f5feaf2d2c2a8be217c533c02d9eba58ac177be5a9c6a99ccd9bb5",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "palatal>labiodental": {
+      "offset": 27719925,
+      "length": 288572,
+      "sha256": "d310dc4d776361a459593c812343e5dc08fc3dba8c2774cac4f234670cadb121",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "palatal>palatal": {
+      "offset": 28008497,
+      "length": 288673,
+      "sha256": "98becc207fb524753c88e1cc2f5d6223ff7676c6575e693b1dfee7a81f0ee45c",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "palatal>postalveolar": {
+      "offset": 28297170,
+      "length": 288736,
+      "sha256": "fc2ab613c57c255aa8e7dff01d7b097dd7a5e5e1bd833cc343e66f47273f50d8",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "palatal>sil": {
+      "offset": 28585906,
+      "length": 288509,
+      "sha256": "558ea3d976a635bc2aca5af0bc54cca3f9ea5a95c5ed0101f3470696e031dcb5",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "palatal>velar": {
+      "offset": 28874415,
+      "length": 288457,
+      "sha256": "72b249a4a1d8f4f7279b44c3f6b72446c792f55e2242c9a3d5634d3425aff570",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "palatal>vowel-mid": {
+      "offset": 29162872,
+      "length": 288585,
+      "sha256": "092d1475ac381f0fd8fe4cd774446b6d849c7e279be44f344ee66389b41fca5a",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "palatal>vowel-open": {
+      "offset": 29451457,
+      "length": 289293,
+      "sha256": "cb4d036edfe97e8237ff9c775aa310fd1d0c41b50b1779265fe6d14b2ec23247",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "palatal>vowel-round": {
+      "offset": 29740750,
+      "length": 288349,
+      "sha256": "d175ebc290b781f75219c11801668306944e025e6abc960dc1e010b6f3aa5bfa",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "palatal>vowel-spread": {
+      "offset": 30029099,
+      "length": 289019,
+      "sha256": "0252cd059014a4e8a2c3771aec003f594b1f60716504ac5280d4b392a55f4ca8",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "postalveolar>alveolar": {
+      "offset": 30318118,
+      "length": 288653,
+      "sha256": "82e0fa00bdf05788e7b82ddb0cc5b0f60146ca866302b9549835253d81ba8abd",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "postalveolar>closed": {
+      "offset": 30606771,
+      "length": 288373,
+      "sha256": "58c2b0eda6e5e8b3277abf6f74f53c9b337b1fd709a909d491be9336fa1d1ce8",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "postalveolar>dental": {
+      "offset": 30895144,
+      "length": 288692,
+      "sha256": "689f9b6689c67a5e629e794d4b03a5f1ef57c611fec7138675602fa52a12dc3e",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "postalveolar>glottal": {
+      "offset": 31183836,
+      "length": 289066,
+      "sha256": "38a98a4b299fbd70f8ac4fcbbc234ff4d185a8f601bfb705e35ff4184224d01a",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "postalveolar>glottal>vowel-spread": {
+      "offset": 31472902,
+      "length": 289186,
+      "sha256": "5e649c36954eac8a0246356db0a7abac4fb505cf2d05ecaddaf8b9d8c33ea5a8",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "postalveolar>labiodental": {
+      "offset": 31762088,
+      "length": 288518,
+      "sha256": "73ffa9718bc44957367d49b0cfda621ea6010f85f3e838a66b8b9bf353ade5e4",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "postalveolar>palatal": {
+      "offset": 32050606,
+      "length": 288562,
+      "sha256": "2402c51104f102ff61a1f4b50f1de665cc2cd99e39eed948ff13d28250604669",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "postalveolar>postalveolar": {
+      "offset": 32339168,
+      "length": 288627,
+      "sha256": "eef43703d18c080b104e4c0f24a331bb31bc7deef2de4828fab058872c366646",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "postalveolar>sil": {
+      "offset": 32627795,
+      "length": 288276,
+      "sha256": "da2e27a92c9ebdac8ddef63c049ec6464cb76e0c2a4d01bd953b72b9a83698b5",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "postalveolar>velar": {
+      "offset": 32916071,
+      "length": 288478,
+      "sha256": "e1ec7c6f2960b18663933ea570a54bf7092efec7b3dc9653a1f0c3c000a54dc5",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "postalveolar>vowel-mid": {
+      "offset": 33204549,
+      "length": 288551,
+      "sha256": "734b7a2b07bde4e854d0768c2d29bee45e799f3240324c843b40eb8af21118f2",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "postalveolar>vowel-open": {
+      "offset": 33493100,
+      "length": 289302,
+      "sha256": "87902816bb99d0ffe082ba3ce905247a9385e4e048548f0e86e35c1d1bf4f15f",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "postalveolar>vowel-open>closed": {
+      "offset": 33782402,
+      "length": 289275,
+      "sha256": "dc5cf2966148fa773b5c9d6f70541cf2ce61a98dd873ff3c6d2157d17a8399d7",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "postalveolar>vowel-open>vowel-spread": {
+      "offset": 34071677,
+      "length": 289286,
+      "sha256": "8fc327c734a7c7bd6decc5b974977b9dbccfdcd2a7590c50fd80584a38c3ac6e",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "postalveolar>vowel-round": {
+      "offset": 34360963,
+      "length": 288152,
+      "sha256": "32274c04407ff16d08723f9c0c62cfb64d956a5fab444786649c4c4fbac789d3",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "postalveolar>vowel-spread": {
+      "offset": 34649115,
+      "length": 288980,
+      "sha256": "bd454db53b6e1aacd5f18792516c093ca8f751698a66794283b902c159c3142b",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "postalveolar>vowel-spread>alveolar": {
+      "offset": 34938095,
+      "length": 288997,
+      "sha256": "8e37f4b4684d1501a34619166c2dedd13a8c7bb687f1198368041cb2884c2f6f",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "sil>alveolar": {
+      "offset": 35227092,
+      "length": 288414,
+      "sha256": "138a38613e392564f74ca2be60244ad62ca5c833812d0382790e38461fd41fa4",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "sil>closed": {
+      "offset": 35515506,
+      "length": 288204,
+      "sha256": "d7b9bbd395979ed068bfc262261f548e323d724858838dc9dc61b374850c4263",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "sil>dental": {
+      "offset": 35803710,
+      "length": 288502,
+      "sha256": "622aa4f9028bbb69e11941c2019ea11b4ffc8dd28680d2066a8de2c3976b31b7",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "sil>glottal": {
+      "offset": 36092212,
+      "length": 288984,
+      "sha256": "2748192d02e6378f8ced95a97e572023c54bb8a3fa9dede458e00b09ae79b771",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "sil>labiodental": {
+      "offset": 36381196,
+      "length": 288287,
+      "sha256": "798921658ca29ced326a93075df2f903eb34ac3c538ee47936502f9bf41f4d2c",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "sil>palatal": {
+      "offset": 36669483,
+      "length": 288371,
+      "sha256": "26800d9c835d3ea31ac414dafeb956d0a5cd29e88639e77e8980c49eeb65eb1b",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "sil>postalveolar": {
+      "offset": 36957854,
+      "length": 288436,
+      "sha256": "b329f2be2a093e81fa5d7314637648ef300f807a5d94e4734b3727530a07fbd5",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "sil>sil": {
+      "offset": 37246290,
+      "length": 288221,
+      "sha256": "2f6b68b8819a8552d8d6942a67132e379a8aa052dd047af586d5263251142cd5",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "sil>velar": {
+      "offset": 37534511,
+      "length": 288171,
+      "sha256": "f75edaedd66c19ec9799fc6d4a3576805d5fc839da4738527d0d74bf6cb04c4f",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "sil>vowel-mid": {
+      "offset": 37822682,
+      "length": 288300,
+      "sha256": "8fcddaf7628ec2d2e3b914fad05801f3789e726be2c97ab845ad3851237eb87a",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "sil>vowel-open": {
+      "offset": 38110982,
+      "length": 289231,
+      "sha256": "4990a00b777bd9bef01afe641e34ad7eed39cc450c33d09250af17377070efda",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "sil>vowel-round": {
+      "offset": 38400213,
+      "length": 288106,
+      "sha256": "48dac7ba589dd09d1ec69f5e33a061a1e2a6fd33afb73d36dc75462a239432b1",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "sil>vowel-spread": {
+      "offset": 38688319,
+      "length": 288683,
+      "sha256": "f53ee90f4a2326d7c1fb512a21b99be7860943f76dc1ca3f704f47410181979a",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "velar>alveolar": {
+      "offset": 38977002,
+      "length": 288376,
+      "sha256": "bfdbaded7f09f148887dab6bd208a0f0164a6a297b73cde21be5bc17f6d3b0e5",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "velar>alveolar>vowel-spread": {
+      "offset": 39265378,
+      "length": 288412,
+      "sha256": "b55408651e67fab2555f1b9c2cf2e1e5cc07c63bf21eded2c66950f80defa2da",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "velar>closed": {
+      "offset": 39553790,
+      "length": 288103,
+      "sha256": "0f84e88998d2be1a5028e2ad561b9ae64742f731fd20a2e6b478570b96fa9ace",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "velar>dental": {
+      "offset": 39841893,
+      "length": 288543,
+      "sha256": "17ae352500748aa5e98b28373460ace52579af1a61df8a034c6c383277e3a916",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "velar>glottal": {
+      "offset": 40130436,
+      "length": 288846,
+      "sha256": "5c88edc8ce80222abb9dd63a2bc07766e63cd9d76c137e5657c7fc62589f07ba",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "velar>labiodental": {
+      "offset": 40419282,
+      "length": 288311,
+      "sha256": "ca58dc42541ecb7d1cdab05776498dcbaa4ff02db178b7b2683dcd7694221008",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "velar>palatal": {
+      "offset": 40707593,
+      "length": 288322,
+      "sha256": "2048cd39b26dbad683d26deb268acc1559a3f546aad18417cbc67eacec13519b",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "velar>postalveolar": {
+      "offset": 40995915,
+      "length": 288485,
+      "sha256": "c37f6e07adb42c14937b3b3db7b52051765ec5aa90f05a309a3ff8dd59c93145",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "velar>sil": {
+      "offset": 41284400,
+      "length": 288113,
+      "sha256": "39f2728b5fa4437a21e68868e64181d069e59517568eaf8965634e4bbde3650f",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "velar>velar": {
+      "offset": 41572513,
+      "length": 288177,
+      "sha256": "cc42993d4d90736aed7de98a04db9dc19ffcbb67f0e280575d269e329c857a12",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "velar>vowel-mid": {
+      "offset": 41860690,
+      "length": 288384,
+      "sha256": "79dfb71bf3afc4706a2c358d0cdabcbd96bbc5ecadc856e1545ec764f3be8440",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "velar>vowel-mid>alveolar": {
+      "offset": 42149074,
+      "length": 288377,
+      "sha256": "6246dbfbc2afdf245ffa1a3c0376e5901bf01e1682b8e535f5d4beee8b48dcd3",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "velar>vowel-open": {
+      "offset": 42437451,
+      "length": 289236,
+      "sha256": "eef22951d2202e85564142a3f950b9f5bd4e454dfe2dcfab01bd9d523ccc8182",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "velar>vowel-round": {
+      "offset": 42726687,
+      "length": 288102,
+      "sha256": "65b8c5300e24f23fcdb174aaa59e89ced15c28b481e1edf648d62359803ac817",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "velar>vowel-spread": {
+      "offset": 43014789,
+      "length": 288644,
+      "sha256": "50a9eb31a44501ce1ca69e929e5591d2e7ab3bd95f48be16196f6f74c33b9aa0",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-mid>alveolar": {
+      "offset": 43303433,
+      "length": 288546,
+      "sha256": "dd01464cc53f0b710e29ee4a74e16894a6841ddc26ce7f64b30a02f56f1378df",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-mid>alveolar>alveolar": {
+      "offset": 43591979,
+      "length": 288541,
+      "sha256": "676e40ede2edfc88560d867a6c39856e3bc100794b91112366c17ec46f589646",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-mid>alveolar>vowel-mid": {
+      "offset": 43880520,
+      "length": 288709,
+      "sha256": "acf82f688913c812b9dc6e3a121f14052cf82de5d93e828cbd297b08e94ba7b5",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-mid>alveolar>vowel-open": {
+      "offset": 44169229,
+      "length": 288590,
+      "sha256": "973720ea7efdae9aa7386338ea300d1de0bea1e86c5cdd9ead8e4f79f3b4cac6",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-mid>alveolar>vowel-round": {
+      "offset": 44457819,
+      "length": 288646,
+      "sha256": "e1548f7871d2702e29b2c9883800d67d99d57e9975c3f337fba6358e1e717468",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-mid>alveolar>vowel-spread": {
+      "offset": 44746465,
+      "length": 288633,
+      "sha256": "37bc57cd25cf5851e18da55a98adba9782b16b53552661bf756f529792a3e413",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-mid>closed": {
+      "offset": 45035098,
+      "length": 288421,
+      "sha256": "544ee66ed5b16f1d8e9969805b902b211f420a7924510657b0469b4db7597640",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-mid>dental": {
+      "offset": 45323519,
+      "length": 288628,
+      "sha256": "49e4bc194211535fe0436cd51e877f61826c21fece7edff8a567d929ac8e098c",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-mid>glottal": {
+      "offset": 45612147,
+      "length": 289133,
+      "sha256": "8be7ca9501a4080b1fe2d4f4f5194ec444d3e237fdb7c801f1e638d4ffcf3089",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-mid>labiodental": {
+      "offset": 45901280,
+      "length": 288550,
+      "sha256": "5893c79850569fd5dbc819afa9493def08653f61e75f89413e49815c7ba2af26",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-mid>palatal": {
+      "offset": 46189830,
+      "length": 288503,
+      "sha256": "c6c8876a2214637fa55132426ec5d6a5c76362468d986f0f0ab79a416958f53a",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-mid>postalveolar": {
+      "offset": 46478333,
+      "length": 288459,
+      "sha256": "1a24fad706c10639c81c92c8bfe88fd96689d99b407387261508800e6166f36e",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-mid>postalveolar>vowel-open": {
+      "offset": 46766792,
+      "length": 288614,
+      "sha256": "43da3e6829f9e879f176ec258a539e550e11619e976d2539e0cf7c1a3958cf92",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-mid>postalveolar>vowel-spread": {
+      "offset": 47055406,
+      "length": 288568,
+      "sha256": "bd999e47a4e770144fdb07e413df62f12fc762a18ea4d456e6331e5f4ed4f8fe",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-mid>sil": {
+      "offset": 47343974,
+      "length": 288476,
+      "sha256": "58ffa8659bc2a42733aafe1f938d666073c86e6d9ea463d3616173adf9298dbb",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-mid>velar": {
+      "offset": 47632450,
+      "length": 288426,
+      "sha256": "92cd71d27490e482b38138587cc6e7fe6cde9e6f9655261b5e9e17be84e6ee59",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-mid>velar>alveolar": {
+      "offset": 47920876,
+      "length": 288502,
+      "sha256": "6bf5bf3192884a5ab1c68ab4607ece27ab6ca99a537511da3a87ce92cda97740",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-mid>vowel-mid": {
+      "offset": 48209378,
+      "length": 288542,
+      "sha256": "34950821162b01723509f54d611235537ff4e4dec35e0ca4ecc6ec6ed27ed657",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-mid>vowel-open": {
+      "offset": 48497920,
+      "length": 289332,
+      "sha256": "a6c312cf899e24e3ba560b1a3050390f604617c40eba0629659428409d940310",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-mid>vowel-round": {
+      "offset": 48787252,
+      "length": 288269,
+      "sha256": "ce35bbcdb1f4eb15e34320a4ab2a8a9bad3747f04e5e0e5c08c916f2a9366b2e",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-mid>vowel-spread": {
+      "offset": 49075521,
+      "length": 288883,
+      "sha256": "adfb1cc3036180973f6b5ba0a71251eadb960c4766e4630070e90bffafa4e112",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-open>alveolar": {
+      "offset": 49364404,
+      "length": 289348,
+      "sha256": "a25459f21951fa12407624a3c5e9e20c7f93953543c33dde352119ff762dbc2c",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-open>alveolar>alveolar": {
+      "offset": 49653752,
+      "length": 289389,
+      "sha256": "ea67e5108fedcd76021d307645ae2946f3a4ea3121b7e24ad99ceb5f20899433",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-open>alveolar>vowel-mid": {
+      "offset": 49943141,
+      "length": 289392,
+      "sha256": "2b330de642bc331066fd632abe8acdce75806d332329da19cd9423cbfe10dcc6",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-open>alveolar>vowel-spread": {
+      "offset": 50232533,
+      "length": 289367,
+      "sha256": "67c798cd2f5a04a9a8087b12073c17b678c1a216edaee69ee3653e50a108f426",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-open>closed": {
+      "offset": 50521900,
+      "length": 289131,
+      "sha256": "d88dad045871e46ccec86dd4a2a5128b8d01b9c0edcc21f1e1db190fb487fc0c",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-open>closed>vowel-mid": {
+      "offset": 50811031,
+      "length": 288985,
+      "sha256": "3276700da7adb2cd4a95d47a5e5b8933bcfd5f07b6cf2f30fce74e0e9f6bf9bc",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-open>dental": {
+      "offset": 51100016,
+      "length": 289386,
+      "sha256": "d80d1d702ea1b4e1f8edc24df9a51ab1db036681448a706ad8032c30dc473f5b",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-open>glottal": {
+      "offset": 51389402,
+      "length": 290221,
+      "sha256": "fd4c9363cc67d7e0beff5ef21d4604c8454d7bc6be97dd6a14bc8f15cf4a3bb6",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-open>labiodental": {
+      "offset": 51679623,
+      "length": 289358,
+      "sha256": "b72f6a4120370621b2561aa7fa01fe7485df2f87b96a46ee0d83a7e33861cf51",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-open>palatal": {
+      "offset": 51968981,
+      "length": 289276,
+      "sha256": "a14a8a56477329062e7d5b7596d68a43f2234ca00a4b6a217968d99bba794c05",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-open>postalveolar": {
+      "offset": 52258257,
+      "length": 289297,
+      "sha256": "4da3c4a9d3cc6a20208f0a3970c33d867182f71b6ec6936f7561bd8e1d8bc9fb",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-open>postalveolar>vowel-open": {
+      "offset": 52547554,
+      "length": 289304,
+      "sha256": "dcc0e15268d6e3777dd249d8e017198970c541e3b0b64838e343ed221485e4f9",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-open>sil": {
+      "offset": 52836858,
+      "length": 289010,
+      "sha256": "414c86ffe06a93e624c185be4453a336fce3fe29d873b80217313fa72a003553",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-open>velar": {
+      "offset": 53125868,
+      "length": 289151,
+      "sha256": "a9891a24cf2d34b33e4aa96205ce91c8c7a6b62e7e57a79cff89553622ae8184",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-open>vowel-mid": {
+      "offset": 53415019,
+      "length": 289328,
+      "sha256": "90384b283920f13b9e6158a3f29cb2260417a37c329edbee51c55877fc5807e8",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-open>vowel-open": {
+      "offset": 53704347,
+      "length": 290314,
+      "sha256": "1fb62050866ec90dbf980842466747c123ad0f8936376a7bf660af1e09e513aa",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-open>vowel-round": {
+      "offset": 53994661,
+      "length": 289051,
+      "sha256": "880968e5949e61f115e000893821f61cd1662f5d4ec19d9718964810da2fcf24",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-open>vowel-spread": {
+      "offset": 54283712,
+      "length": 289860,
+      "sha256": "4fa14337b6ae600f66fa0a1cf194e964df5fffd24b8113193c513ad3a2d7ca51",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-open>vowel-spread>alveolar": {
+      "offset": 54573572,
+      "length": 289778,
+      "sha256": "49cb04bf38cad39655f7a8fc8a027b8d630736cc43cbd68e278c366021bb4fb5",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-round>alveolar": {
+      "offset": 54863350,
+      "length": 288352,
+      "sha256": "de64b0fd98d72b6687fc8ed2323c7f1325574886cef8305f612984ecef05e3c2",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-round>alveolar>alveolar": {
+      "offset": 55151702,
+      "length": 288266,
+      "sha256": "cee4d691f96317f7cde8eb86c57fb4a2b78f47052ee9db73467c88aa50442376",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-round>alveolar>velar": {
+      "offset": 55439968,
+      "length": 288248,
+      "sha256": "4dcf2e41c77c2ca66db45fd65b09e125ead27e733a10b2bb355b92c3157d495b",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-round>alveolar>vowel-mid": {
+      "offset": 55728216,
+      "length": 288359,
+      "sha256": "046a68e82c2bb7b83a258fd78152400648d53b6040374ed285f6d06f3f6ae353",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-round>alveolar>vowel-round": {
+      "offset": 56016575,
+      "length": 288284,
+      "sha256": "f6c9ec9ef62577e99933236f9b6296155c87e59c74af6a525c47de3955ddca4b",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-round>alveolar>vowel-spread": {
+      "offset": 56304859,
+      "length": 288329,
+      "sha256": "a05749a089fdb7cb48c98a32d2ffcd45116994fafe1993db9b6b08a37b1b0f25",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-round>closed": {
+      "offset": 56593188,
+      "length": 287996,
+      "sha256": "a954fbd559c7f0051a10f78442a489ffc5590019953a85b794af77e688328e42",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-round>dental": {
+      "offset": 56881184,
+      "length": 288475,
+      "sha256": "3c4da942323d3f8d40a43f2f2af1f1eeb4d6fd01f3891198bb02b029d39f008c",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-round>glottal": {
+      "offset": 57169659,
+      "length": 288646,
+      "sha256": "1cf3262797c65e2675d92ed0c8f52d8e98c7b142c083428420563ac050737f21",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-round>labiodental": {
+      "offset": 57458305,
+      "length": 288266,
+      "sha256": "eb7121c684d25d14e703996b6b64fc5f013e0f3216b886f482adbd97fe21918c",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-round>palatal": {
+      "offset": 57746571,
+      "length": 288257,
+      "sha256": "c68a2456a60e585087cdbfbf80692e3425e3ca6aab1cfb4a9bea4b4809590791",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-round>postalveolar": {
+      "offset": 58034828,
+      "length": 288300,
+      "sha256": "6015f67eae758782931aa1a23be2f7e9d9d7078efed33d3fc4fb0f688cfb387b",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-round>postalveolar>vowel-open": {
+      "offset": 58323128,
+      "length": 288311,
+      "sha256": "521617bc63bf7121e72901740a6314cfd37a5da26e617532d97201bcaf1166d7",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-round>sil": {
+      "offset": 58611439,
+      "length": 288002,
+      "sha256": "062782db0b67756b90333fb5f59683bd1518cdb054fb5a513e33d8e7a2af802a",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-round>velar": {
+      "offset": 58899441,
+      "length": 288087,
+      "sha256": "98d9014032e0ee1bb29ab85c03e6c9f6c25cc73fe0676f74711f44bd5c88c5af",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-round>vowel-mid": {
+      "offset": 59187528,
+      "length": 288225,
+      "sha256": "c6a13f1ede5f85de5aba7f13d1dbbefcd3ada9767c2020cd629dde7cf3b2796d",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-round>vowel-mid>alveolar": {
+      "offset": 59475753,
+      "length": 288220,
+      "sha256": "13ca0f5ed739a6b0e1735d4da1830e9b91e2b2ec89db80b35b84f7e8a606e368",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-round>vowel-open": {
+      "offset": 59763973,
+      "length": 288962,
+      "sha256": "42389192cbd17c9a1897c2099d374878431e8d56bcb9c85617f06e4662c0b116",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-round>vowel-round": {
+      "offset": 60052935,
+      "length": 287831,
+      "sha256": "d5698d45a8c20d28f163e40a094a75c50070ebf80254b943f1537ee62bea364b",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-round>vowel-round>alveolar": {
+      "offset": 60340766,
+      "length": 287922,
+      "sha256": "a74a0e214a1b47552df16565cb2a2e8f57fd5a526280fe60d82969a534817d0d",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-round>vowel-spread": {
+      "offset": 60628688,
+      "length": 288679,
+      "sha256": "c95e8f6108fc5f623fb3232280c1a8a4a5f73c26b2fdff1a0a1d9816da283ad9",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-round>vowel-spread>vowel-spread": {
+      "offset": 60917367,
+      "length": 288551,
+      "sha256": "c1d9a923df7888762bcaf9cda32fbf1fa5d3c31122457af35e9dff64635f3a91",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-spread>alveolar": {
+      "offset": 61205918,
+      "length": 288943,
+      "sha256": "1ed3ea79700653350842a4c3ea63cdc4e300c3f6db2f477362d44640a5025b5b",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-spread>alveolar>alveolar": {
+      "offset": 61494861,
+      "length": 288973,
+      "sha256": "4689ed7bddb4df7aea5cdbdf3e39287ae253af50e3c130143d1a8790b243cd97",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-spread>alveolar>vowel-mid": {
+      "offset": 61783834,
+      "length": 288967,
+      "sha256": "4100dcff71ca435afc9c5e3824149f39e255e9580440af0073e1d3eca7aef7cf",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-spread>alveolar>vowel-open": {
+      "offset": 62072801,
+      "length": 288863,
+      "sha256": "9848724d9fef8a3f05bd6f912ef1ef92e98afc980ee321e3f8b4b77fa890422d",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-spread>alveolar>vowel-round": {
+      "offset": 62361664,
+      "length": 288920,
+      "sha256": "ff8715b165d7e08ae39889d6661c033c5def164d1bc94d2fc45f532600178bdb",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-spread>alveolar>vowel-spread": {
+      "offset": 62650584,
+      "length": 288845,
+      "sha256": "0e06124744d5cb0d7622f83c1dbb8f5522c4294a35d809aaef7817238c83be12",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-spread>closed": {
+      "offset": 62939429,
+      "length": 288669,
+      "sha256": "84c02afa4935a380c417456902c8053fb8b6de50ff9e5d2722ee39c83397f874",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-spread>dental": {
+      "offset": 63228098,
+      "length": 289051,
+      "sha256": "e682a70b394784a7f99151782dff110eebf0563aa9dac02524356882b0681cfd",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-spread>glottal": {
+      "offset": 63517149,
+      "length": 289406,
+      "sha256": "1ec7aa4644b9b723e82619d0d366c80c9a20e7d3422c32ad23126e894aefa13f",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-spread>labiodental": {
+      "offset": 63806555,
+      "length": 288795,
+      "sha256": "c44769d76c93fd799ceec33f27dac746c2d18482c9e002c39846690d49fbd9c6",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-spread>palatal": {
+      "offset": 64095350,
+      "length": 288815,
+      "sha256": "4cfd644397f82209ef8147561065755d7fcd2e6c8f4ffb55a9b936b155e63c90",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-spread>postalveolar": {
+      "offset": 64384165,
+      "length": 288985,
+      "sha256": "5195b44b72e646b4efd1a97bbf34328d5c111b087e1a699319bfe8c2ec6847f2",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-spread>postalveolar>vowel-open": {
+      "offset": 64673150,
+      "length": 288894,
+      "sha256": "5fe94e1658e30c0a458bf16a23849a04c527a60a7faf6c388935ec8cc2390ddf",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-spread>sil": {
+      "offset": 64962044,
+      "length": 288701,
+      "sha256": "3dc6432c293305f154b3c1465518dc3f8718095c505a5526a6f3db74e2ea8a24",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-spread>velar": {
+      "offset": 65250745,
+      "length": 288713,
+      "sha256": "dd80d7a57b42fcccc67b4a5df9dcb07f4d2785e8c3b40e4411593cc00fe599de",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-spread>vowel-mid": {
+      "offset": 65539458,
+      "length": 288781,
+      "sha256": "60527180371dc567ce897f9f9681c170eec95a07a2c540bb759c2607a4f5e0f5",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-spread>vowel-mid>alveolar": {
+      "offset": 65828239,
+      "length": 288879,
+      "sha256": "0410e14f9a39bf0efd79e8f9af9a92d2194ab0cfcc77b95af285bbcad44831b5",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-spread>vowel-open": {
+      "offset": 66117118,
+      "length": 289599,
+      "sha256": "bc4c4a8cd7104aa24a1ed058d9f68492438166d5260e106e895eedcc020bac88",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-spread>vowel-round": {
+      "offset": 66406717,
+      "length": 288564,
+      "sha256": "302f6d39eadc772816eed5bc2772d1447c7a2224d538a32e537c5f005f8ce286",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-spread>vowel-spread": {
+      "offset": 66695281,
+      "length": 289161,
+      "sha256": "99489814bf41242fafe38f746f692c3620ab5eec0cfb7eb5cc38a4f42e891f79",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    },
+    "vowel-spread>vowel-spread>alveolar": {
+      "offset": 66984442,
+      "length": 289259,
+      "sha256": "2fa26144a8af1fb77fcf7f77cb9752656f863c777001a1ecd7caeadba9b081e8",
+      "frames": 5,
+      "fps": 25,
+      "codec": "vp09.00.10.08",
+      "lossless": true
+    }
+  }
+}

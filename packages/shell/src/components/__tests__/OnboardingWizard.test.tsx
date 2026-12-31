@@ -112,10 +112,11 @@ vi.mock("../../lib/onboarding-core", () => ({
 	})),
 }));
 
-// Mock getLocale to return "ko" so Korean strings are used
+const mockedLocale = vi.hoisted(() => ({ current: "ko" as string }));
+// Mock getLocale to return mockedLocale.current (default "ko")
 vi.mock("../../lib/i18n", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("../../lib/i18n")>();
-	return { ...actual, getLocale: () => "ko" as any };
+	return { ...actual, getLocale: () => mockedLocale.current as any };
 });
 
 import { useAppStore } from "../../stores/app";
@@ -241,6 +242,7 @@ describe("OnboardingWizard", () => {
 	});
 
 	afterEach(() => {
+		mockedLocale.current = "ko";
 		coreOnboarding.enabled = false;
 		coreOnboarding.completeWith.mockClear();
 		setWebAssetsModeForTests(null);
@@ -476,7 +478,7 @@ describe("OnboardingWizard", () => {
 		const { invoke } = await import("@tauri-apps/api/core");
 		const preview = vi.fn();
 		window.addEventListener("naia-avatar-preview", preview);
-		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
+		localStorage.setItem("naia-adk-path", "D:\\naia-workspace");
 		(invoke as ReturnType<typeof vi.fn>).mockImplementation(
 			(cmd: string, args?: { subdir?: string }) => {
 				if (cmd === "detect_gpu_vram") return Promise.resolve(8);
@@ -541,7 +543,7 @@ describe("OnboardingWizard", () => {
 
 	it("uses a video frame instead of a play glyph for video backgrounds", async () => {
 		const { invoke } = await import("@tauri-apps/api/core");
-		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
+		localStorage.setItem("naia-adk-path", "D:\\naia-workspace");
 		(invoke as ReturnType<typeof vi.fn>).mockImplementation(
 			(cmd: string, args?: { subdir?: string }) => {
 				if (cmd === "list_naia_assets") {
@@ -649,35 +651,11 @@ describe("OnboardingWizard", () => {
 		expect(JSON.stringify(config)).not.toContain('"gemini');
 	});
 
-	it("actually starts VoxCPM2 from the voice step instead of only saving a preference", async () => {
+	it("configures free PulipTTS without invoking install_voxcpm2_runtime or start_voxcpm2 during desktop onboarding", async () => {
 		localStorage.setItem("naia-adk-path", "/adk-voxcpm2");
 		const { invoke } = await import("@tauri-apps/api/core");
-		let installed = false;
-		let cascadeStarted = false;
 		(invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string) => {
 			if (cmd === "detect_gpu_vram") return Promise.resolve(16);
-			if (cmd === "voxcpm2_installation_status") {
-				return Promise.resolve({
-					phase: cascadeStarted ? "ready" : "ready-to-start",
-					ready: cascadeStarted,
-					canStart: installed,
-					summary: "ok",
-					steps: installed ? [] : [{ actionAvailable: true }],
-				});
-			}
-			if (cmd === "install_voxcpm2_runtime") {
-				installed = true;
-				return Promise.resolve(true);
-			}
-			if (cmd === "start_voxcpm2") {
-				cascadeStarted = true;
-				return Promise.resolve(
-					JSON.stringify({
-						facade_port: 8910,
-						services: [{ kind: "tts" }],
-					}),
-				);
-			}
 			return defaultInvoke(cmd);
 		});
 
@@ -711,15 +689,14 @@ describe("OnboardingWizard", () => {
 		await act(async () => {
 			await Promise.resolve();
 			await Promise.resolve();
-			await Promise.resolve();
 		});
 
-		expect(invoke).toHaveBeenCalledWith("start_voxcpm2", {
-			expectedLoaderProfile: "windows_trt_6g",
-			// 고르지 않은 기본 상태 — 런타임이 여유로 고른다 (#537).
-			gpuIndex: null,
-		});
-		expect(invoke).toHaveBeenCalledWith("install_voxcpm2_runtime");
+		expect(invoke).not.toHaveBeenCalledWith(
+			"start_voxcpm2",
+			expect.anything(),
+		);
+		expect(invoke).not.toHaveBeenCalledWith("start_voxcpm2");
+		expect(invoke).not.toHaveBeenCalledWith("install_voxcpm2_runtime");
 		expect(screen.getByRole("button", { name: /Host voice on/ })).toBeDefined();
 
 		clickNextByClass();
@@ -731,32 +708,17 @@ describe("OnboardingWizard", () => {
 		});
 
 		const config = JSON.parse(localStorage.getItem("naia-config") || "{}");
-		expect(config.ttsProvider).toBe("naia-local-voice");
-		expect(config.localVoiceEnabled).toBe(true);
+		expect(config.ttsProvider).toBe("pulip");
+		expect(config.ttsProvider).not.toBe("naia-local-voice");
+		expect(config.localVoiceEnabled).toBe(false);
 		expect(config.ttsEnabled).toBe(true);
 	});
 
-	it("keeps the logged-in gateway credential when VoxCPM2 entitlement is rejected", async () => {
+	it("keeps the logged-in gateway credential intact when toggling local voice in onboarding", async () => {
 		localStorage.setItem("naia-adk-path", "/adk-voxcpm2");
 		const { invoke } = await import("@tauri-apps/api/core");
-		let installed = false;
 		(invoke as ReturnType<typeof vi.fn>).mockImplementation((cmd: string) => {
 			if (cmd === "detect_gpu_vram") return Promise.resolve(16);
-			if (cmd === "voxcpm2_installation_status") {
-				return Promise.resolve({
-					phase: "ready-to-start",
-					ready: false,
-					canStart: installed,
-					summary: "ok",
-					steps: installed ? [] : [{ actionAvailable: true }],
-				});
-			}
-			if (cmd === "install_voxcpm2_runtime") {
-				installed = true;
-				return Promise.resolve(true);
-			}
-			if (cmd === "start_voxcpm2")
-				return Promise.reject(new Error("voxcpm2_entitlement_rejected"));
 			return defaultInvoke(cmd);
 		});
 
@@ -785,18 +747,10 @@ describe("OnboardingWizard", () => {
 		await act(async () => {
 			await Promise.resolve();
 			await Promise.resolve();
-			await Promise.resolve();
 		});
 
-		await vi.waitFor(() => {
-			expect(invoke).toHaveBeenCalledWith("start_voxcpm2", {
-				expectedLoaderProfile: "windows_trt_6g",
-				gpuIndex: null,
-			});
-			expect(
-				screen.getByText(/installation failed|설치에 실패했습니다/i),
-			).toBeDefined();
-		});
+		expect(invoke).not.toHaveBeenCalledWith("start_voxcpm2", expect.anything());
+		expect(invoke).not.toHaveBeenCalledWith("install_voxcpm2_runtime");
 		expect(localStorage.getItem("naia-remote-key")).toBe("gw-member");
 		expect(localStorage.getItem("naia-remote-user-id")).toBe("member-1");
 		expect(invoke).not.toHaveBeenCalledWith(
@@ -804,7 +758,7 @@ describe("OnboardingWizard", () => {
 			expect.objectContaining({ name: "naiaKey" }),
 		);
 		expect(
-			screen.getByRole("button", { name: /Turn on host voice/ }),
+			screen.getByRole("button", { name: /Host voice on/ }),
 		).toBeDefined();
 	});
 
@@ -905,7 +859,7 @@ describe("OnboardingWizard", () => {
 				return Promise.resolve({ balance: 1_000_000 });
 			return defaultInvoke(cmd);
 		});
-		localStorage.setItem("naia-adk-path", "D:\\alpha-adk\\projects\\naia-adk");
+		localStorage.setItem("naia-adk-path", "D:\\naia-workspace\\projects\\naia-adk");
 		renderAtAgentName();
 		await act(async () => {
 			await Promise.resolve();
@@ -981,7 +935,7 @@ describe("OnboardingWizard", () => {
 		expect(config.naiaUserId).toBe("user-1");
 		expect(config.userName).toBe("Alex");
 		expect(config.agentName).toBe("Mochi");
-		expect(config.workspaceRoot).toBe("D:\\alpha-adk\\projects\\naia-adk");
+		expect(config.workspaceRoot).toBe("D:\\naia-workspace\\projects\\naia-adk");
 		expect(config.localGpuTier).toBeUndefined();
 		expect(invoke).toHaveBeenCalledWith(
 			"secure_store_set",
@@ -989,7 +943,7 @@ describe("OnboardingWizard", () => {
 				name: "naiaKey",
 				value: "gw-test-key",
 				expectedStorePath: expect.stringContaining(
-					"D:\\alpha-adk\\projects\\naia-adk",
+					"D:\\naia-workspace\\projects\\naia-adk",
 				),
 			}),
 		);
@@ -1107,7 +1061,7 @@ describe("OnboardingWizard", () => {
 			previewEvents.push((e as CustomEvent).detail);
 		};
 		window.addEventListener("naia-avatar-preview", onPreview);
-		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
+		localStorage.setItem("naia-adk-path", "D:\\naia-workspace");
 		(invoke as ReturnType<typeof vi.fn>).mockImplementation(
 			(cmd: string, args?: { subdir?: string }) => {
 				if (cmd === "detect_gpu_vram") return Promise.resolve(8);
@@ -1146,7 +1100,7 @@ describe("OnboardingWizard", () => {
 		expect(previewEvents.at(-1)).toEqual({
 			provider: "vrm",
 			model: "03-OL_Woman.vrm",
-			modelPath: "D:\\alpha-adk\\naia-settings\\vrm-files\\03-OL_Woman.vrm",
+			modelPath: "D:\\naia-workspace\\naia-settings\\vrm-files\\03-OL_Woman.vrm",
 		});
 
 		// Navigate forward to background, then back to character — VRM must remain selected and not emit NVA
@@ -1178,8 +1132,51 @@ describe("OnboardingWizard", () => {
 		const config = JSON.parse(localStorage.getItem("naia-config") || "{}");
 		expect(config.avatarProvider).toBe("vrm");
 		expect(config.vrmModel).toBe(
-			"D:\\alpha-adk\\naia-settings\\vrm-files\\03-OL_Woman.vrm",
+			"D:\\naia-workspace\\naia-settings\\vrm-files\\03-OL_Woman.vrm",
 		);
 		window.removeEventListener("naia-avatar-preview", onPreview);
 	});
+
+	it.each(["ko", "en"] as const)(
+		"#1 regression: persists ttsProvider='pulip' and ttsVoice='seori' across %s onboarding even if base had nextain/browser",
+		async (locale) => {
+			mockedLocale.current = locale;
+			setWebAssetsModeForTests(true);
+			localStorage.setItem(
+				"naia-config",
+				JSON.stringify({
+					provider: "nextain",
+					model: "gpt-6-luna",
+					ttsProvider: "nextain",
+					ttsVoice: "ko-KR-SunHiNeural",
+					onboardingComplete: false,
+				}),
+			);
+			try {
+				renderAtAgentName();
+				await act(async () => {
+					await Promise.resolve();
+				});
+				advanceFromAgentNameToProvider();
+				// Skip provider login -> Step voice
+				fireEvent.click(screen.getByTestId("onboarding-provider-later"));
+				flush();
+				// Advance from voice without picking cloud/OS voice -> complete
+				clickNextByClass();
+				fireEvent.click(
+					screen.getByRole("button", { name: /시작하기|Get Started/ }),
+				);
+				await act(async () => {
+					for (let i = 0; i < 10; i++) await Promise.resolve();
+				});
+
+				const config = JSON.parse(localStorage.getItem("naia-config") || "{}");
+				expect(config.ttsEnabled).toBe(true);
+				expect(config.ttsProvider).toBe("pulip");
+				expect(config.ttsVoice).toBe("seori");
+			} finally {
+				setWebAssetsModeForTests(null);
+			}
+		},
+	);
 });

@@ -23,6 +23,7 @@ import {
 	WEB_DEFAULT_NVA,
 	WEB_DEFAULT_VRM,
 	WEB_NVA_ASSETS,
+	WEB_NVA_THUMBNAILS,
 	WEB_VRM_ASSETS,
 	getMediaFormatBadge,
 	getWebBasePath,
@@ -83,11 +84,11 @@ describe("web bundled catalogs", () => {
 		]);
 		expect(WEB_BACKGROUND_ASSETS.map((asset) => asset.label)).toEqual([
 			"가을 사무실",
-			"별빛 호수",
+			"오로라 별빛 호수",
 			"비 오는 작업실",
 			"하늘 정원",
 			"가을 사무실",
-			"별빛 호수",
+			"오로라 별빛 호수",
 			"비 오는 작업실",
 			"강변 해돋이",
 			"하늘 정원",
@@ -134,6 +135,50 @@ describe("web bundled catalogs", () => {
 		expect(WEB_DEFAULT_NVA).toBe("naia");
 	});
 
+	it("ships thumbnail, manifest.json, and clips/idle.webm on disk for every WEB_NVA_ASSETS bundle", () => {
+		const publicDir = resolve(__dirname, "../../../../public");
+		for (const bundle of WEB_NVA_ASSETS) {
+			const thumbnail = WEB_NVA_THUMBNAILS[bundle];
+			expect(
+				thumbnail,
+				`missing WEB_NVA_THUMBNAILS entry for ${bundle}`,
+			).toBeTruthy();
+			const relThumbnail = thumbnail.replace(/^\/+/, "");
+			expect(
+				existsSync(resolve(publicDir, relThumbnail)),
+				`missing thumbnail on disk: ${relThumbnail}`,
+			).toBe(true);
+			expect(
+				existsSync(resolve(publicDir, "nva", bundle, "manifest.json")),
+				`missing manifest.json on disk for ${bundle}`,
+			).toBe(true);
+			expect(
+				existsSync(resolve(publicDir, "nva", bundle, "clips", "idle.webm")),
+				`missing clips/idle.webm on disk for ${bundle}`,
+			).toBe(true);
+		}
+	});
+
+	it("normalizes official web Minho aliases to minho while preserving minho-anime and user paths", () => {
+		setWebAssetsModeForTests(true);
+		for (const nvaModel of [
+			"minho",
+			"minho-original",
+			"av-def-minho",
+			"av-default-minho",
+			"av-def-minho-original",
+			"av-default-minho-original",
+			"opfs://user/minho",
+		]) {
+			localStorage.setItem("naia-config", JSON.stringify({ nvaModel }));
+			expect(loadConfig()?.nvaModel).toBe(
+				nvaModel.includes("/") ? nvaModel : "minho",
+			);
+		}
+		localStorage.setItem("naia-config", JSON.stringify({ nvaModel: "minho-anime" }));
+		expect(loadConfig()?.nvaModel).toBe("minho-anime");
+	});
+
 	it("maps saved naia-anime nvaModel to naia when reading config", () => {
 		localStorage.setItem(
 			"naia-config",
@@ -168,14 +213,18 @@ describe("web bundled catalogs", () => {
 		).toBe(false);
 	});
 
-	it("defaults to the animated autumn office", () => {
+	it("defaults to the official aurora lake while keeping the autumn office available", () => {
 		expect(WEB_DEFAULT_VRM).toBe(WEB_VRM_ASSETS[0].url);
-		expect(WEB_DEFAULT_BACKGROUND).toBe("naia-autumn-office-live.mp4");
+		expect(WEB_DEFAULT_BACKGROUND).toBe("naia-starlight-lake-live.mp4");
 		expect(
 			WEB_BACKGROUND_ASSETS.find(
 				(asset) => asset.filename === WEB_DEFAULT_BACKGROUND,
 			)?.kind,
 		).toBe("video");
+		expect(WEB_BACKGROUND_ASSETS).toEqual(expect.arrayContaining([
+			expect.objectContaining({ filename: "naia-starlight-lake.webp", kind: "image" }),
+			expect.objectContaining({ filename: "naia-autumn-office-live.mp4", kind: "video" }),
+		]));
 		expect(WEB_DEFAULT_BACKGROUND_URL).toBe(
 			`/backgrounds/${WEB_DEFAULT_BACKGROUND}`,
 		);

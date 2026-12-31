@@ -67,6 +67,7 @@ import {
 import { webGatewayBaseUrl } from "./gateway-url";
 import {
 	WEB_APP_TOOL_NAMES,
+	WEB_NOT_YET_TOOL_NAMES,
 	WEB_TIME_TOOL_NAME,
 	makeWebTimeExecutor,
 	withWebAppTools,
@@ -92,6 +93,10 @@ import type { EncryptedAccountOpfsStore } from "../src/lib/web-runtime/opfs-encr
 import { makeAccountOpfsSessionManager } from "../src/lib/web-runtime/opfs-session-key";
 import { WssRelayTransport } from "../src/lib/wss-relay-transport";
 import { makeOpenAICompatProvider } from "./openai-compat-provider";
+import {
+	type StagedTurnAttachmentItem,
+	createStagedTurnAttachmentStore,
+} from "./staged-turn-attachments";
 import {
 	COMPACTION_STATE_DIR,
 	COMPACTION_STATE_FILE,
@@ -314,6 +319,8 @@ let localBridgeConfig: WebBridgeConfig | null = null;
 let pushedSnapshot: AdkSnapshot | null = null;
 let masNativeAdk = false;
 let onPushedSnapshotChanged: ((next: AdkSnapshot | null) => void) | null = null;
+const stagedTurnAttachments = createStagedTurnAttachmentStore();
+let activeChatRequestId: string | null = null;
 
 type MasAdkRpcMethod =
 	| "memory_save_fact"
@@ -692,6 +699,32 @@ self.addEventListener("message", (event: MessageEvent) => {
 	if (
 		data &&
 		typeof data === "object" &&
+		data.kind === "stage_turn_attachments"
+	) {
+		if (typeof data.requestId === "string" && Array.isArray(data.items)) {
+			stagedTurnAttachments.stage(
+				data.requestId,
+				data.items as readonly StagedTurnAttachmentItem[],
+			);
+		}
+		return;
+	}
+	if (
+		data &&
+		typeof data === "object" &&
+		data.kind === "clear_turn_attachments"
+	) {
+		if (typeof data.requestId === "string") {
+			stagedTurnAttachments.clear(data.requestId);
+			if (activeChatRequestId === data.requestId) {
+				activeChatRequestId = null;
+			}
+		}
+		return;
+	}
+	if (
+		data &&
+		typeof data === "object" &&
 		data.kind === "naia-agent-adk-snapshot"
 	) {
 		if (typeof data.masNativeAdk === "boolean") {
@@ -873,6 +906,7 @@ self.addEventListener("message", (event: MessageEvent) => {
 		const refresh = async (rawLine: string) => {
 			try {
 				const parsed = JSON.parse(rawLine) as {
+					requestId?: unknown;
 					provider?: {
 						baseUrl?: unknown;
 						labGatewayUrl?: unknown;
@@ -880,6 +914,9 @@ self.addEventListener("message", (event: MessageEvent) => {
 						naiaKey?: unknown;
 					};
 				};
+				if (typeof parsed?.requestId === "string" && parsed.requestId.trim()) {
+					activeChatRequestId = parsed.requestId.trim();
+				}
 				if (parsed?.provider && typeof parsed.provider === "object") {
 					updateWebSearchConfig(parsed.provider);
 				}
@@ -1301,7 +1338,11 @@ self.addEventListener("message", (event: MessageEvent) => {
 						supportsTools: true,
 						...(localFetch ? { fetch: localFetch } : {}),
 					});
-					return localOpenAi.chat(config, messages, opts);
+					const hydratedMessages = stagedTurnAttachments.hydrateMessages(
+						messages,
+						activeChatRequestId,
+					);
+					return localOpenAi.chat(config, hydratedMessages, opts);
 				}
 				if (config.provider !== "nextain")
 					throw new Error(`Unsupported web provider: ${config.provider}`);
@@ -1329,7 +1370,11 @@ self.addEventListener("message", (event: MessageEvent) => {
 						}),
 					};
 				}
-				return cachedNextainProvider.provider.chat(config, messages, opts);
+				const hydratedMessages = stagedTurnAttachments.hydrateMessages(
+					messages,
+					activeChatRequestId,
+				);
+				return cachedNextainProvider.provider.chat(config, hydratedMessages, opts);
 			},
 		};
 
@@ -2416,6 +2461,49 @@ self.addEventListener("message", (event: MessageEvent) => {
 				return { output: msg, isError: true };
 			}
 		};
+		const registeredAppSkills = new Map<
+			string,
+			Array<{
+				name: string;
+				description: string;
+				parameters: Record<string, unknown>;
+			}>
+		>();
+		const getReservedToolNames = (): Set<string> => {
+			const reserved = new Set<string>([
+				webBgmToolSpec.name,
+				webSearchToolSpec.name,
+				...WEB_NOT_YET_TOOL_NAMES,
+			]);
+			for (const spec of baseToolExecutor.specs()) reserved.add(spec.name);
+			for (const spec of webBridgeExecutor.specs()) reserved.add(spec.name);
+			return reserved;
+		};
+		const getRegisteredAppSkillSpecs = (): Array<{
+			name: string;
+			description: string;
+			parameters: Record<string, unknown>;
+		}> => {
+			if (registeredAppSkills.size === 0) return [];
+			const reserved = getReservedToolNames();
+			const seen = new Set<string>();
+			const out: Array<{
+				name: string;
+				description: string;
+				parameters: Record<string, unknown>;
+			}> = [];
+			for (const list of registeredAppSkills.values()) {
+				for (const spec of list) {
+					if (reserved.has(spec.name) || seen.has(spec.name)) continue;
+					seen.add(spec.name);
+					out.push(spec);
+				}
+			}
+			return out;
+		};
+		const hasRegisteredAppSkill = (name: string): boolean =>
+			getRegisteredAppSkillSpecs().some((spec) => spec.name === name);
+
 		const withWebBgm = (
 			execute: typeof baseToolExecutor.execute,
 		): typeof baseToolExecutor.execute =>
@@ -2428,7 +2516,9 @@ self.addEventListener("message", (event: MessageEvent) => {
 								opts,
 								WEB_AX_APPROVAL_TOOL_TIMEOUT_MS,
 							)
-						: !isKioskDemo() && call.name === WEB_SEARCH_TOOL_NAME
+						: !isKioskDemo() && hasRegisteredAppSkill(call.name)
+							? executeShellDelegatedTool(call, opts, WEB_APP_TOOL_TIMEOUT_MS)
+							: !isKioskDemo() && call.name === WEB_SEARCH_TOOL_NAME
 							? (async () => {
 									if (localBridgeConfig?.baseUrl && localBridgeConfig?.token) {
 										try {
@@ -2519,6 +2609,7 @@ self.addEventListener("message", (event: MessageEvent) => {
 						webBgmToolSpec,
 						webSearchToolSpec,
 						...webBridgeExecutor.specs(),
+						...getRegisteredAppSkillSpecs(),
 					],
 					execute: withWebBgm(baseToolExecutor.execute),
 				};
@@ -2529,6 +2620,14 @@ self.addEventListener("message", (event: MessageEvent) => {
 				const parsed = JSON.parse(event.data);
 				if (parsed && typeof parsed === "object") {
 					if (
+						parsed.type === "cancel_stream" &&
+						typeof parsed.requestId === "string"
+					) {
+						stagedTurnAttachments.clear(parsed.requestId);
+						if (activeChatRequestId === parsed.requestId) {
+							activeChatRequestId = null;
+						}
+					} else if (
 						parsed.type === "creds_update" &&
 						(parsed.provider === "nextain" || !parsed.provider)
 					) {
@@ -2546,6 +2645,65 @@ self.addEventListener("message", (event: MessageEvent) => {
 							apiKey: parsed.apiKey,
 							naiaKey: parsed.naiaKey,
 						});
+					} else if (
+						parsed.type === "app_skills" &&
+						typeof parsed.appId === "string"
+					) {
+						const rawTools = Array.isArray(parsed.tools) ? parsed.tools : [];
+						const sanitized: Array<{
+							name: string;
+							description: string;
+							parameters: Record<string, unknown>;
+						}> = [];
+						for (const item of rawTools) {
+							if (!item || typeof item !== "object" || Array.isArray(item)) {
+								continue;
+							}
+							const rec = item as Record<string, unknown>;
+							const name = typeof rec.name === "string" ? rec.name.trim() : "";
+							const description =
+								typeof rec.description === "string"
+									? rec.description.trim()
+									: "";
+							if (!name || !name.startsWith("skill_") || !description) {
+								continue;
+							}
+							const parameters =
+								rec.parameters &&
+								typeof rec.parameters === "object" &&
+								!Array.isArray(rec.parameters)
+									? (rec.parameters as Record<string, unknown>)
+									: { type: "object", properties: {} };
+							sanitized.push({ name, description, parameters });
+						}
+						if (sanitized.length > 0) {
+							registeredAppSkills.set(parsed.appId, sanitized);
+						} else {
+							registeredAppSkills.delete(parsed.appId);
+						}
+						if (typeof parsed.requestId === "string") {
+							port.postMessage(
+								JSON.stringify({
+									type: "app_skills_result",
+									requestId: parsed.requestId,
+									ok: true,
+								}),
+							);
+						}
+					} else if (
+						parsed.type === "app_skills_clear" &&
+						typeof parsed.appId === "string"
+					) {
+						registeredAppSkills.delete(parsed.appId);
+						if (typeof parsed.requestId === "string") {
+							port.postMessage(
+								JSON.stringify({
+									type: "app_skills_result",
+									requestId: parsed.requestId,
+									ok: true,
+								}),
+							);
+						}
 					}
 				}
 				if (
@@ -2575,6 +2733,25 @@ self.addEventListener("message", (event: MessageEvent) => {
 		const relayOuterPort = {
 			postMessage(data: unknown) {
 				if (typeof data === "string") {
+					if (data.includes('"finish"') || data.includes('"error"')) {
+						try {
+							const parsed = JSON.parse(data) as {
+								type?: unknown;
+								requestId?: unknown;
+							};
+							if (
+								(parsed?.type === "finish" || parsed?.type === "error") &&
+								typeof parsed.requestId === "string"
+							) {
+								stagedTurnAttachments.clear(parsed.requestId);
+								if (activeChatRequestId === parsed.requestId) {
+									activeChatRequestId = null;
+								}
+							}
+						} catch {
+							// ignore
+						}
+					}
 					port.postMessage(patchAuthErrorWireCode(data));
 					return;
 				}

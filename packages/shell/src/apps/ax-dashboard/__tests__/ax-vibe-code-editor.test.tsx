@@ -1,13 +1,16 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
+import { setLocale } from "../../../lib/i18n";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	AxVibeCodeEditor,
 	detectVibeLanguage,
 	getVibeLanguageExtension,
 } from "../AxVibeCodeEditor";
 import { AxVibePreviewPanel } from "../AxVibePreviewPanel";
+
+beforeEach(() => setLocale("ko"));
 
 afterEach(() => {
 	cleanup();

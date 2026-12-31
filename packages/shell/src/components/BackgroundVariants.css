@@ -1,0 +1,40 @@
+.settings-background-variants {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.75rem), 1fr));
+	align-items: stretch;
+	gap: .375rem;
+	inline-size: 100%;
+	min-inline-size: 0;
+	margin-block: .25rem .75rem;
+	padding: .25rem;
+	border-radius: 1rem;
+	background-color: color-mix(in srgb, currentColor 5%, transparent);
+}
+.settings-background-variants > button {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: .5rem;
+	min-inline-size: 0;
+	min-block-size: max(var(--ui-hit, 44px), 3rem);
+	padding: .625rem .75rem;
+	border: 1px solid transparent;
+	border-radius: .8rem;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	line-height: 1.4;
+	overflow-wrap: anywhere;
+	cursor: pointer;
+}
+.settings-background-variants > button svg { flex: none; }
+.settings-background-variants > button[aria-pressed="true"] {
+	border-color: color-mix(in srgb, currentColor 35%, transparent);
+	background-color: color-mix(in srgb, var(--accent, currentColor) 17%, transparent);
+	font-weight: 650;
+}
+.settings-background-variants > button:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+.settings-background-variants > button:disabled { cursor: progress; }
+@media (forced-colors: active) {
+	.settings-background-variants > button[aria-pressed="true"] { border: 2px solid Highlight; }
+}

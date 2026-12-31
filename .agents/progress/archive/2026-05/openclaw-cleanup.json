@@ -42,7 +42,7 @@
       "agent/src/gateway/__tests__/path-resolver.test.ts — openclaw.json 폴백 테스트 케이스 제거"
     ]
   },
-  "next_session_start_command": "grep -r openclaw d:/alpha-adk/projects/naia-os --include='*.ts' --include='*.yaml' --include='*.md' --include='*.json' --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist --exclude-dir=target 2>/dev/null | grep -v CHANGELOG",
+  "next_session_start_command": "grep -r openclaw <workspace-root>/projects/naia-os --include='*.ts' --include='*.yaml' --include='*.md' --include='*.json' --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist --exclude-dir=target 2>/dev/null | grep -v CHANGELOG",
   "issue_239_scope": {
     "title": "arch(shell-agent): naia-agent as standalone CLI + shell settings UI + browser/tab tools",
     "description": "naia-agent는 독립 CLI(standalone)이면서 shell CLI로도 이용 가능. naia-shell에서 naia-agent 설정 전부 관리 가능해야 함. shell에서 브라우저 및 전용 탭 도구 사용 가능하게 확장.",

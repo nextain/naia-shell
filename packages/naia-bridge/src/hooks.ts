@@ -8,6 +8,28 @@ const DATA_PRIVATE_RE = /(^|\/)data-private(\/|$)/i;
 const EXTRACT_LINE_RE =
 	/(?:^|\b)(?:decision|decided|prefer|preference|promise|agreed|commit|commitment|결정|선호|약속|합의|원칙)(?:\b|[:：])/i;
 
+const MODEL_IDENTITY_QUESTION_RE =
+	/(?:무슨\s*모델|어떤\s*모델|모델명|모델이\s*뭐|무슨\s*ai|어떤\s*ai|넌\s*누구|너는\s*누구|정체가\s*뭐|what\s+model\s+are\s+you|which\s+model\s+are\s+you|what\s+llm|your\s+model\s+name|who\s+are\s+you|who\s+made\s+you|who\s+created\s+you)/i;
+
+const MODEL_IDENTITY_CLAIM_RE =
+	/(?:저는\s*\*{0,2}(?:qwen|gemma|muse|claude|gpt|gemini|llama|chatgpt|deepseek|mistral)|i(?:\s*am|'m)\s*\*{0,2}(?:qwen|gemma|muse|claude|gpt|gemini|llama|chatgpt|deepseek|mistral)\b|(?:알리바바|alibaba|google|구글|meta|메타|openai|anthropic)\s*(?:그룹|에서|ai)?.*(?:개발한|만든|developed|created).*(?:언어\s*모델|language\s*model|ai|어시스턴트|assistant))/i;
+
+/**
+ * Returns true if the text is a model/creator self-identification question or
+ * an assistant model/vendor identity claim that must not leak across model switches.
+ */
+export function isModelIdentityMemoryText(text: string): boolean {
+	if (!text) return false;
+	return MODEL_IDENTITY_QUESTION_RE.test(text) || MODEL_IDENTITY_CLAIM_RE.test(text);
+}
+
+/**
+ * Returns true if either the user prompt or assistant reply involves model/creator identity.
+ */
+export function isModelIdentityTurn(userText: string, assistantText: string): boolean {
+	return isModelIdentityMemoryText(userText) || isModelIdentityMemoryText(assistantText);
+}
+
 export interface MemoryStoreRecordLike {
 	id: string;
 	namespace: string;
@@ -118,6 +140,16 @@ function buildInjectedBlock(items: Array<{ content: string }>, maxChars: number)
 }
 
 function extractTurnSummary(userText: string, assistantText: string): string | null {
+	const userLines = userText
+		.split(/\r?\n/)
+		.map((l) => l.trim())
+		.filter((l) => l.length > 0);
+	const hasExplicitUserLine = userLines.some((line) => EXTRACT_LINE_RE.test(line));
+
+	if (isModelIdentityTurn(userText, assistantText) && !hasExplicitUserLine) {
+		return null;
+	}
+
 	const combinedLines = `${userText}\n${assistantText}`
 		.split(/\r?\n/)
 		.map((l) => l.trim())
@@ -285,10 +317,16 @@ export function createTurnMemoryHooks(options: TurnMemoryHooksOptions): TurnMemo
 			}
 
 			const namespace = input.namespace ?? defaultNamespace;
-			const hits = await options.memoryStore.searchMemory({
+			const rawHits = await options.memoryStore.searchMemory({
 				query,
 				namespace,
 				limit: searchLimit,
+			});
+			const hits = rawHits.filter((hit) => {
+				const isAutoTurn =
+					(Array.isArray(hit.tags) && hit.tags.includes("auto-turn")) ||
+					hit.content.trimStart().startsWith("Q:");
+				return !(isAutoTurn && isModelIdentityMemoryText(hit.content));
 			});
 			const injectedBlock = buildInjectedBlock(hits, maxInjectChars);
 			if (!injectedBlock) {

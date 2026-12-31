@@ -9,7 +9,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { NaiaTool } from "./app-registry";
 import { Logger } from "./logger";
-import { isMasWebCore, isWebMode, usesWebAgentCore } from "./web-runtime/web-assets";
+import { isDesktopWebCore, isWebMode, usesWebAgentCore } from "./web-runtime/web-assets";
 import { getWebChatEngine } from "./web-runtime/web-engine-select";
 import { filterModelFacingTools } from "./model-facing-tools";
 import type {
@@ -20,7 +20,7 @@ import type {
 
 export function usesBridgeChatCore(): boolean {
 	return (
-		isMasWebCore() || (!isWebMode() && getWebChatEngine() === "local-bridge")
+		isDesktopWebCore() || (!isWebMode() && getWebChatEngine() === "local-bridge")
 	);
 }
 
@@ -91,14 +91,33 @@ async function listenMasWebEvent<T = unknown>(
 async function listenAgentResponse<T = string>(
 	cb: (event: { payload: T }) => void,
 ): Promise<() => void> {
-	if (usesBridgeChatCore()) {
+	if (isWebMode() || usesBridgeChatCore()) {
 		return listenMasWebEvent<T>("agent_response", cb);
 	}
 	return listen<T>("agent_response", cb);
 }
 
+const NON_CHAT_COMPAT_EVENT_TYPES = new Set([
+	"app_skills_result",
+	"speech_profile_configured",
+]);
+
+function isNonChatCompatAgentEvent(payload: unknown): boolean {
+	if (typeof payload !== "string" || !payload.startsWith("{")) return false;
+	try {
+		const parsed = JSON.parse(payload) as { type?: unknown };
+		return (
+			typeof parsed.type === "string" &&
+			NON_CHAT_COMPAT_EVENT_TYPES.has(parsed.type)
+		);
+	} catch {
+		return false;
+	}
+}
+
 let _coreChat: ReturnType<typeof makeShellChatService> | null = null;
 let _coreChatBridge: boolean | null = null;
+const _pendingCoreTextResetRequestIds = new Set<string>();
 function coreChat() {
 	const useBridge = usesBridgeChatCore();
 	if (!_coreChat || _coreChatBridge !== useBridge) {
@@ -109,10 +128,48 @@ function coreChat() {
 			// 드롭돼 스트리밍이 영원히 ▌ 에 멈춤 — UC1 E2E 가 잡은 실 버그). invoke 는 시그니처 동일이라 그대로.
 			live: {
 				invoke: useBridge ? masAgentInvoke : invoke,
-				listen: (event, cb) =>
-					useBridge
-						? listenMasWebEvent(event, (e) => cb(e.payload))
-						: listen(event, (e) => cb((e as { payload: unknown }).payload)),
+				listen: (event, cb) => {
+					const forward = (payload: unknown) => {
+						if (event === "agent_response" && isNonChatCompatAgentEvent(payload)) {
+							return;
+						}
+						let resetRequestId: string | null = null;
+						if (event === "agent_response") {
+							let parsed: Record<string, unknown> | null = null;
+							if (typeof payload === "string" && payload.startsWith("{")) {
+								try {
+									const obj = JSON.parse(payload) as unknown;
+									if (obj && typeof obj === "object") {
+										parsed = obj as Record<string, unknown>;
+									}
+								} catch {
+									parsed = null;
+								}
+							} else if (payload && typeof payload === "object") {
+								parsed = payload as Record<string, unknown>;
+							}
+							if (
+								parsed &&
+								parsed.type === "text" &&
+								parsed.reset === true &&
+								typeof parsed.requestId === "string"
+							) {
+								resetRequestId = parsed.requestId;
+								_pendingCoreTextResetRequestIds.add(resetRequestId);
+							}
+						}
+						try {
+							cb(payload);
+						} finally {
+							if (resetRequestId !== null) {
+								_pendingCoreTextResetRequestIds.delete(resetRequestId);
+							}
+						}
+					};
+					return useBridge
+						? listenMasWebEvent(event, (e) => forward(e.payload))
+						: listen(event, (e) => forward((e as { payload: unknown }).payload));
+				},
 			},
 			clientId: "shell",
 		});
@@ -349,6 +406,20 @@ export async function sendChatMessage(opts: SendChatOptions): Promise<void> {
 	const resolvedProvider = resolveProviderWithContextWindow(opts.provider);
 	// new-naia 코어 경유(UC1 텍스트). voice/tts/route 는 미지원(UC2 후속) — 기존 경로가 담당.
 	if (isNewCore()) {
+		const wrappedOnChunk = (chunk: Record<string, unknown>) => {
+			if (
+				chunk.type === "text" &&
+				chunk.requestId === opts.requestId &&
+				_pendingCoreTextResetRequestIds.has(opts.requestId)
+			) {
+				opts.onChunk({
+					...(chunk as AgentResponseChunk),
+					reset: true,
+				} as AgentResponseChunk);
+				return;
+			}
+			opts.onChunk(chunk as AgentResponseChunk);
+		};
 		return coreChat().sendChatMessage({
 			message: opts.message,
 			...(opts.attachments !== undefined
@@ -356,7 +427,7 @@ export async function sendChatMessage(opts: SendChatOptions): Promise<void> {
 				: {}),
 			provider: resolvedProvider,
 			history: opts.history,
-			onChunk: opts.onChunk as (c: Record<string, unknown>) => void,
+			onChunk: wrappedOnChunk,
 			requestId: opts.requestId,
 			...(opts.sessionId !== undefined ? { sessionId: opts.sessionId } : {}),
 			...(opts.appName !== undefined ? { appName: opts.appName } : {}),
@@ -977,6 +1048,7 @@ async function sendAppSkillsMessage(
 	awaitAck: boolean,
 	timeoutMs: number,
 ): Promise<boolean> {
+	if (isWebMode() && getWebChatEngine() === "vivari-codex") return true;
 	if (!awaitAck || usesBridgeChatCore()) return safeSendToAgent(message, opName);
 
 	const requestId = `${opName}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -1127,7 +1199,7 @@ export async function sendAuthUpdateStrict(
 		await coreChat().sendCredsUpdate({ provider: "nextain", naiaKey, adkPath });
 		return;
 	}
-	if (isMasWebCore()) {
+	if (isDesktopWebCore()) {
 		await masSendAgentLine(
 			JSON.stringify({ type: "creds_update", provider: "nextain", naiaKey }),
 		);
@@ -1142,7 +1214,7 @@ export async function sendAuthUpdateStrict(
 
 /** Reload persisted settings in the live Agent; failures are caller-visible. */
 export async function reloadAgentSettings(): Promise<void> {
-	if (isMasWebCore()) {
+	if (isDesktopWebCore()) {
 		const { syncMasAdkSnapshotToWorker } = await import(
 			"./web-runtime/agent-bridge"
 		);
@@ -1170,7 +1242,7 @@ export async function activateNaiaLlm(
 	expectedProvider: string,
 	expectedModel: string,
 ): Promise<NaiaLlmActivation> {
-	if (isMasWebCore()) {
+	if (isDesktopWebCore()) {
 		const trimmedKey = naiaKey.trim();
 		if (!trimmedKey) {
 			const err = new Error(

@@ -318,22 +318,25 @@ describe("WebVivariTerminalPanel", () => {
 	});
 });
 
-describe("WebWorkspace mounts WebVivariTerminalPanel", () => {
+describe("WebWorkspace launches separate tools", () => {
 	afterEach(() => {
 		cleanup();
 		vi.unstubAllEnvs();
 	});
 
-	it("renders web-vivari-panel in normal web mode and hides it in kiosk demo mode", () => {
+	it("links to the terminal and sessions apps only outside kiosk mode", () => {
 		vi.stubEnv("MODE", "web");
 		vi.stubEnv("VITE_NAIA_KIOSK_DEMO", "0");
 		const { unmount } = render(<WebWorkspace />);
-		expect(screen.getByTestId("web-vivari-panel")).toBeTruthy();
+		expect(screen.queryByTestId("web-vivari-panel")).toBeNull();
+		expect(screen.getByTestId("workspace-sublaunch-terminal")).toBeTruthy();
+		expect(screen.getByTestId("workspace-sublaunch-sessions")).toBeTruthy();
 		unmount();
 
 		vi.stubEnv("MODE", "web");
 		vi.stubEnv("VITE_NAIA_KIOSK_DEMO", "1");
 		render(<WebWorkspace />);
 		expect(screen.queryByTestId("web-vivari-panel")).toBeNull();
+		expect(screen.queryByTestId("workspace-sublaunch")).toBeNull();
 	});
 });

@@ -116,7 +116,7 @@ describe("CharacterThemeSettings recommended character card sources", () => {
 		expect(mockOpenUrl).not.toHaveBeenCalled();
 	});
 
-	it("renders seamless Naia Studio .naia theme CTA and builds studio deep-link with persona context", async () => {
+	it("renders seamless Avatars & Themes .naia theme CTA and builds studio deep-link with persona context", async () => {
 		renderCharacterThemeSettings();
 
 		const cta = screen.getByTestId("character-theme-studio-cta");

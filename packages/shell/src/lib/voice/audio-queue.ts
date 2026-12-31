@@ -15,6 +15,7 @@ import {
 	hasBroadcastAudioTap,
 } from "../broadcast-audio-bridge";
 import { Logger } from "../logger";
+import { unlockPulipAudioContext } from "../tts/pulip-tts";
 
 export interface AudioQueueCallbacks {
 	onPlaybackStart?: () => void;
@@ -588,7 +589,7 @@ export function unlockAudioContext(): void {
 	try {
 		if (typeof window.AudioContext === "function") {
 			const ctx = getSharedAudioContext();
-			if (ctx.state === "suspended") {
+			if (ctx.state === "suspended" || (ctx.state as string) === "interrupted") {
 				void ctx.resume?.()?.catch?.(() => {});
 			}
 		} else {
@@ -597,7 +598,7 @@ export function unlockAudioContext(): void {
 			).webkitAudioContext;
 			if (WebkitCtor) {
 				const ctx = new WebkitCtor();
-				if (ctx.state === "suspended") {
+				if (ctx.state === "suspended" || (ctx.state as string) === "interrupted") {
 					void ctx.resume?.()?.catch?.(() => {});
 				}
 			}
@@ -605,6 +606,7 @@ export function unlockAudioContext(): void {
 	} catch {
 		// best-effort audio context creation/resume
 	}
+	unlockPulipAudioContext();
 	if ("speechSynthesis" in window && window.speechSynthesis) {
 		try {
 			window.speechSynthesis.cancel?.();

@@ -99,7 +99,7 @@ const calls: Record<string, readonly Site[]> = {
 		["close explorer label", "g1b.webwsCloseExplorer", "@aria-label → button#web-workspace-tree-collapse"],
 		["collapse button", "g1b.webwsCollapse", "button#web-workspace-tree-collapse"],
 		["resize explorer label", "g1b.webwsResizeExplorer", "@aria-label → div#web-workspace-resizer"],
-		["revert button", "g1b.webwsRevert", "button#web-workspace-revert"],
+		["revert button", "g1b.webwsRevert", "@aria-label → button#web-workspace-revert"],
 		["edit hint fallback", "g1b.webwsEditHint", "rhs:revertNotice || → p.web-workspace-edit-hint"],
 	],
 	"apps/workspace/DocTabBar.tsx": [
@@ -132,7 +132,7 @@ const calls: Record<string, readonly Site[]> = {
 		["kiosk stop label", "g1b.slidesKioskStop", 'button#onAction("stop") → footer.slides-app__controls--kiosk'],
 	],
 	"apps/generic-installed/GenericInstalledApp.tsx": [
-		["not loaded", "g1b.genericNotLoaded", "p.generic-installed-app__msg → div.generic-installed-app"],
+		["not loaded", "g1b.genericNotLoaded", "p.generic-installed-app__msg → div.generic-installed-app → return → FunctionExpression"],
 		["add index", "g1b.genericAddIndex", "p.generic-installed-app__hint → div.generic-installed-app"],
 	],
 	"apps/sample-note/SampleNoteCenterArea.tsx": [

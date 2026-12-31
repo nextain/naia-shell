@@ -10,6 +10,7 @@ import {
 	fetchCloudDriveBinding,
 } from "./cloud-drive-binding";
 import { loadTokens } from "./oauth-pkce";
+import { scaledFontSize } from "../../lib/ui-font-scale";
 
 const CLOUD_DRIVE_SYNC_APP_ID = "land.naia.cloud-drive-sync";
 const BROWSER_MODE_KEY_PREFIX = "naia.cloud-drive-sync.browser-mode.";
@@ -150,13 +151,13 @@ export function CloudSyncModePrompt({
 					display: "flex",
 					flexDirection: "column",
 					gap: "12px",
-					fontSize: "13px",
+					fontSize: scaledFontSize(13),
 					lineHeight: 1.5,
 				}}
 			>
 				<h3
 					id="cds-login-mode-prompt-title"
-					style={{ margin: 0, fontSize: "16px", fontWeight: 600 }}
+					style={{ margin: 0, fontSize: scaledFontSize(16), fontWeight: 600 }}
 				>
 					클라우드 드라이브 동기화 사용 여부
 				</h3>
@@ -179,7 +180,7 @@ export function CloudSyncModePrompt({
 						사용하시겠습니까?
 					</p>
 				)}
-				<p style={{ margin: 0, fontSize: "12px", color: "#94a3b8" }}>
+				<p style={{ margin: 0, fontSize: scaledFontSize(12), color: "#94a3b8" }}>
 					사용 안 함을 선택하면 이 브라우저의 로컬 OPFS 저장소만 단독으로
 					사용합니다. (언제든 좌측 앱에서 다시 연결하거나 해제할 수 있습니다.)
 				</p>

@@ -4,11 +4,11 @@ let charCardLocaleLogged = false;
 
 export const CHARCARD_ENGLISH_MESSAGES = {
 	"charcard.imageOmitted": "Image not shown because it is too large.",
-	"charcard.title": "Character Card Roleplay",
+	"charcard.title": "Character Cards",
 	"charcard.subtitle":
-		"Import PNG, JSON, CHARX, RISUM, or NCT character cards (V2/V3) to roleplay with Naia. Saved in this browser; clearing browsing data removes them.",
+		"Saved in this browser; clearing browsing data removes them.",
 	"charcard.subtitleMemoryOnly":
-		"Import PNG, JSON, CHARX, RISUM, or NCT character cards (V2/V3) to roleplay with Naia. Starting roleplay sends the card content to your chat model.",
+		"Starting roleplay sends the card content to your chat model.",
 	"charcard.createButton": "New card",
 	"charcard.apply": "Apply",
 	"charcard.name": "Character name",
@@ -73,7 +73,8 @@ export const CHARCARD_ENGLISH_MESSAGES = {
 	"charcard.truncatedPart.mes_example": "dialogue examples",
 	"charcard.truncatedPart.long_fields": "long description fields",
 	"charcard.noCardSelected":
-		"Select a character card from the list or import a new card.",
+		"Give your character a story",
+	"charcard.emptyHint": "Create a card with a role and a first line, or import a PNG, JSON, CHARX, RISUM, or NCT file.",
 	"charcard.errorTitle": "Could not load character card",
 	"charcard.errorChooseAnother": "Choose Another File",
 	"charcard.errorDismiss": "Back to Card",
@@ -137,17 +138,50 @@ export const CHARCARD_ENGLISH_MESSAGES = {
 		"Opt-in share ready: voice-ref.wav included with verified consent ({count} entries).",
 	"charcard.nctExportMissingConsent":
 		"Blocked (NCT_VOICE_REF_MISSING_CONSENT): valid consent_at and consent_scope metadata are required to include voice-ref.wav.",
+	"charcard.conceptTitle": "What changes where",
+	"charcard.conceptBody":
+		"Everyday tone lives in Settings → Usual persona. A character card is only for roleplay. Avatar changes the person (.nva), voice, and motion. Wallpaper changes only the scene. Screen theme changes only UI colors. A character theme (.naia) brings avatar, background, and voice together. Browsing or downloading a work never changes your settings.",
+	"charcard.discoverTitle": "Discover & create works",
+	"charcard.discoverHint":
+		"Find cards in shared galleries or in Avatars & Themes. Visiting or downloading never changes your settings.",
+	"charcard.discoverStudio": "Make in Avatars & Themes",
+	"charcard.discoverExplore": "Explore Avatars & Themes",
+	"charcard.openAvatar": "Change avatar",
+	"charcard.openAvatarHint": "Person, size, voice, motion (.nva)",
+	"charcard.openCharacterTheme": "Get theme",
+	"charcard.openCharacterThemeHint": "Avatar, background and voice bundle (.naia)",
+	"charcard.modelScopeTitle": "What the model receives",
+	"charcard.modelScopeHint":
+		"Starting roleplay sends the items below to your chat model. Importing alone sends nothing.",
+	"charcard.scopeName": "Name",
+	"charcard.scopeUser": "Your name in roleplay",
+	"charcard.scopeGreeting": "Selected greeting",
+	"charcard.scopeDescription": "Description",
+	"charcard.scopePersonality": "Personality",
+	"charcard.scopeScenario": "Scenario",
+	"charcard.scopeExamples": "Dialogue examples",
+	"charcard.scopeLorebook": "World info (lorebook): {count} active entries",
+	"charcard.scopeTrimmed": "Trimmed to fit the budget",
+	"charcard.detailStartRoleplay": "Start roleplay",
+	"charcard.backToSettings": "Back to Settings",
+	"charcard.backToList": "Back to list",
+	"charcard.libraryTitle": "Saved cards",
+	"charcard.toolbarLabel": "Import or create",
+	"charcard.helpTitle": "Help and terms",
+	"charcard.glossaryTitle": "File glossary",
+	"charcard.glossaryBody":
+		"Card file (.png/.json/.charx/.risum/.nct): a role to play. Person file (.nva): looks, voice, motion. Theme bundle (.naia): person, background, voice together. None of these change settings by importing or visiting alone.",
 } as const;
 
 export type CharCardMessageKey = keyof typeof CHARCARD_ENGLISH_MESSAGES;
 
 export const CHARCARD_KOREAN_MESSAGES: Record<CharCardMessageKey, string> = {
 	"charcard.imageOmitted": "그림이 너무 커서 표시하지 않음",
-	"charcard.title": "캐릭터 카드 설정놀이",
+	"charcard.title": "캐릭터 카드",
 	"charcard.subtitle":
-		"PNG·JSON·CHARX·RISUM·NCT 캐릭터 카드(V2·V3)로 나이아와 대화해요. 이 브라우저에 저장돼요. 브라우저 기록을 지우면 사라져요.",
+		"이 브라우저에 저장돼요. 브라우저 기록을 지우면 사라져요.",
 	"charcard.subtitleMemoryOnly":
-		"PNG·JSON·CHARX·RISUM·NCT 캐릭터 카드(V2·V3)로 나이아와 대화해요. 연기를 시작하면 카드 내용이 대화 모델에 함께 보내져요.",
+		"역할놀이를 시작하면 카드 내용이 대화 모델에 함께 보내져요.",
 	"charcard.createButton": "새 카드 만들기",
 	"charcard.apply": "적용",
 	"charcard.name": "캐릭터 이름",
@@ -161,20 +195,20 @@ export const CHARCARD_KOREAN_MESSAGES: Record<CharCardMessageKey, string> = {
 	"charcard.importButton": "파일 가져오기",
 	"charcard.importPreparing": "보관함 준비 중…",
 	"charcard.importDropHint":
-		".png, .json, .charx, .risum, .nct 카드 파일을 여기에 끌어다 놓거나 카드 불러오기를 누르세요",
+		".png, .json, .charx, .risum, .nct 카드 파일을 여기에 끌어다 놓거나 ‘파일 가져오기’를 누르세요.",
 	"charcard.cardListLabel": "캐릭터 카드 목록",
 	"charcard.sampleBadge": "예시",
 	"charcard.importedBadge": "불러옴",
 	"charcard.emptyList":
 		"아직 카드가 없습니다. .png, .json, .charx, .risum, .nct 카드를 불러오세요.",
 	"charcard.memoryOnlyBanner":
-		"이번 실행 동안만 보관됩니다 (이 환경에서 IndexedDB를 쓸 수 없습니다).",
+		"브라우저에 저장할 수 없어 창을 닫으면 카드가 사라집니다.",
 	"charcard.activeBanner": "{name} 연기 중",
 	"charcard.activeHint":
-		"나이아 대화창에서 말을 걸어 보세요! 연기를 끝낼 때까지 나이아가 {name} 캐릭터로 답합니다.",
-	"charcard.startRoleplay": "이 캐릭터로 대화 시작",
+		"나이아가 {name} 역할로 답합니다. 역할놀이를 끝내면 평소 말투로 돌아갑니다.",
+	"charcard.startRoleplay": "역할놀이 시작",
 	"charcard.updateRoleplay": "바꾼 설정 다시 적용",
-	"charcard.stopRoleplay": "연기 끝내기",
+	"charcard.stopRoleplay": "역할놀이 끝내기",
 	"charcard.deleteCard": "카드 지우기",
 	"charcard.deleteConfirmTitle": "캐릭터 카드 지우기",
 	"charcard.deleteConfirm": '보관함에서 "{name}" 카드를 지울까요?',
@@ -210,7 +244,8 @@ export const CHARCARD_KOREAN_MESSAGES: Record<CharCardMessageKey, string> = {
 	"charcard.truncatedPart.mes_example": "예시 대화",
 	"charcard.truncatedPart.long_fields": "긴 설정 설명",
 	"charcard.noCardSelected":
-		"왼쪽 목록에서 캐릭터 카드를 고르거나 새 카드를 불러오세요.",
+		"어떤 대화를 나눌까요?",
+	"charcard.emptyHint": "역할과 첫인사를 담은 카드를 만들거나 기존 파일을 가져오세요. PNG·JSON·CHARX·RISUM·NCT를 지원해요.",
 	"charcard.errorTitle": "캐릭터 카드를 불러오지 못했습니다",
 	"charcard.errorChooseAnother": "다른 파일 고르기",
 	"charcard.errorDismiss": "돌아가기",
@@ -273,6 +308,39 @@ export const CHARCARD_KOREAN_MESSAGES: Record<CharCardMessageKey, string> = {
 		"옵트인 공유 준비 완료: 동의가 확인되어 voice-ref.wav가 포함됩니다 ({count}개 항목).",
 	"charcard.nctExportMissingConsent":
 		"차단됨 (NCT_VOICE_REF_MISSING_CONSENT): voice-ref.wav를 포함하려면 유효한 consent_at·consent_scope 동의 메타데이터가 필요합니다.",
+	"charcard.conceptTitle": "어디에서 무엇을 바꾸나요",
+	"charcard.conceptBody":
+		"평소 말투는 설정 › 평소 성격과 말투에 저장됩니다. 캐릭터 카드는 역할놀이를 할 때만 씁니다. 아바타는 인물(.nva)·목소리·움직임을 바꾸고, 배경화면은 장면만, 화면 테마는 글자와 버튼 색만 바꿉니다. 테마(.naia)는 인물·배경·목소리를 함께 가져오는 묶음입니다. 작품을 둘러보거나 내려받는 것만으로 설정은 바뀌지 않습니다.",
+	"charcard.discoverTitle": "작품 둘러보기·만들기",
+	"charcard.discoverHint":
+		"공유 갤러리나 아바타 & 테마에서 카드를 찾거나 직접 만드세요. 둘러보기·내려받기만으로 설정은 바뀌지 않습니다.",
+	"charcard.discoverStudio": "아바타 & 테마에서 만들기",
+	"charcard.discoverExplore": "아바타 & 테마 둘러보기",
+	"charcard.openAvatar": "아바타 바꾸기",
+	"charcard.openAvatarHint": "인물·크기·목소리·움직임 (.nva)",
+	"charcard.openCharacterTheme": "테마 가져오기",
+	"charcard.openCharacterThemeHint": "인물·배경·목소리를 함께 담은 테마 (.naia)",
+	"charcard.modelScopeTitle": "모델에 전달되는 범위",
+	"charcard.modelScopeHint":
+		"역할놀이를 시작하면 아래 항목이 대화 모델에 함께 보내집니다. 가져오기만으로는 보내지 않습니다.",
+	"charcard.scopeName": "이름",
+	"charcard.scopeUser": "대화 속 내 이름",
+	"charcard.scopeGreeting": "고른 첫 인사",
+	"charcard.scopeDescription": "설명",
+	"charcard.scopePersonality": "성격",
+	"charcard.scopeScenario": "상황 설정",
+	"charcard.scopeExamples": "예시 대화",
+	"charcard.scopeLorebook": "세계관 설정집(로어북): 활성 항목 {count}개",
+	"charcard.scopeTrimmed": "분량 상한에 맞게 줄임",
+	"charcard.detailStartRoleplay": "역할놀이 시작",
+	"charcard.backToSettings": "설정으로 돌아가기",
+	"charcard.backToList": "목록으로",
+	"charcard.libraryTitle": "보관함",
+	"charcard.toolbarLabel": "가져오기·만들기",
+	"charcard.helpTitle": "도움말·용어",
+	"charcard.glossaryTitle": "파일 용어",
+	"charcard.glossaryBody":
+		"캐릭터 카드로 대화할 역할을 고릅니다. 아바타 파일(.nva)은 화면에 보이는 인물을 바꿉니다. 테마(.naia)는 인물에 배경과 목소리를 함께 담을 수 있습니다. 적용 전에 포함된 항목을 확인하세요.",
 };
 
 export const CHARCARD_MESSAGES_BY_LOCALE: Record<

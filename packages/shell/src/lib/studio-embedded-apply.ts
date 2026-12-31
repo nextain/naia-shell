@@ -6,9 +6,13 @@ import {
 	isStudioNvaApplyRequest,
 } from "./studio-nva-apply-request";
 import { webAdkOpfsPath } from "./web-runtime/web-adk-path";
-import { getWebFs } from "./web-runtime/web-fs";
+import { getOpfsWebFs, getWebFs } from "./web-runtime/web-fs";
 import { isWebMode } from "./web-runtime/web-assets";
 import { WEB_SETTINGS_ASSETS_CHANGED_EVENT } from "./web-runtime/web-nva-archive";
+import {
+	buildSelectionTargetKeys,
+	recordUserSelectionIntentSync,
+} from "./web-runtime/studio-handoff-intent";
 
 export const STUDIO_EMBEDDED_APPLY_NVA_EVENT = "naia-studio:apply-nva";
 export const STUDIO_EMBEDDED_EXPORT_NAIA_EVENT = "naia-studio:export-naia";
@@ -382,12 +386,28 @@ async function defaultWriteOpfsNva(
 	fileName: string,
 	bytes: Uint8Array,
 ): Promise<void> {
-	const fs = getWebFs();
+	// Store downloaded `.nva` archives directly in fast local browser OPFS so
+	// remote Master Bridge sessions never hang pushing multi-MB ZIPs over WSS relay.
+	const fs = getOpfsWebFs();
 	await fs.ensureDir(webAdkOpfsPath("naia-settings/nva-files"));
 	await fs.writeBytes(webAdkOpfsPath(`naia-settings/nva-files/${fileName}`), bytes);
 }
 
+export async function applyOfficialShowcaseAvatar(
+	modelName: "naia" | "jina" | "jina-anime" | "minho" | "minho-anime",
+): Promise<void> {
+	if (
+		!["naia", "jina", "jina-anime", "minho", "minho-anime"].includes(modelName)
+	) {
+		throw new Error("unsupported_avatar");
+	}
+	await defaultBindWebAvatar(modelName);
+}
+
 async function defaultBindWebAvatar(modelName: string): Promise<void> {
+	recordUserSelectionIntentSync(buildSelectionTargetKeys({ name: modelName }), {
+		updateActive: true,
+	});
 	const existing = loadConfig();
 	saveConfig({
 		provider: existing?.provider ?? "webllm",

@@ -501,10 +501,9 @@ describe("charcard .risum & .nct end-to-end integration", () => {
 		);
 	});
 
-	it("advertises .risum/RISUM and .nct/NCT across all 5 EN/KO user-facing guidance and format-error locale keys", () => {
+	it("advertises .risum/RISUM and .nct/NCT across the empty library, import controls and format-error locale keys", () => {
 		const subtitleKeys: CharCardMessageKey[] = [
-			"charcard.subtitle",
-			"charcard.subtitleMemoryOnly",
+			"charcard.emptyHint",
 		];
 		const extensionHintKeys: CharCardMessageKey[] = [
 			"charcard.importDropHint",

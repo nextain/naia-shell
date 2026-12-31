@@ -78,7 +78,7 @@ describe("config", () => {
 			vllmTtsHost: "http://localhost:8901/",
 		});
 		migrateLegacyDna3OllamaModel();
-		expect(loadConfig()?.vllmTtsHost).toBe("http://127.0.0.1:8910");
+		expect(loadConfig()?.ttsProvider).toBe("pulip");
 
 		saveConfig({ provider: "ollama", model: "my-local-model", apiKey: "" });
 		migrateLegacyDna3OllamaModel();

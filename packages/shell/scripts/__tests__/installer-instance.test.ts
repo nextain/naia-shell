@@ -40,7 +40,8 @@ describe("installer instance", () => {
     expect(workflow).not.toContain('LOCALAPPDATA "Naia"');
     const staging = readFileSync(new URL("../stage-runtime.mjs", import.meta.url), "utf8");
     expect(staging).toContain("...interactiveLaunchEnv(process.env), ...instance.env");
-    expect(staging).toContain("Object.assign(conf, installerInstanceConf(");
+    expect(staging).toContain("mergeInstallerInstanceConf(");
+    expect(staging).toContain("installerInstanceConf(");
   });
   it("uses NAIA_INSTALLER_NAME in the Windows NSIS update verification step instead of hardcoded Naia", () => {
     const workflow = readFileSync(new URL("../../../../.github/workflows/build-installers.yml", import.meta.url), "utf8");

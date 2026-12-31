@@ -104,6 +104,14 @@ export async function setLocale(locale: Locale): Promise<void> {
 	if (request !== localeRequest) return;
 	currentLocale = locale;
 	currentTranslations = next;
+	// The locale table is also loaded by web workers without a document.
+	const root = (globalThis as {
+		document?: { documentElement: { lang: string; dir: string } };
+	}).document?.documentElement;
+	if (import.meta.env.MODE === "web" && root) {
+		root.lang = locale;
+		root.dir = locale === "ar" ? "rtl" : "ltr";
+	}
 }
 
 /**

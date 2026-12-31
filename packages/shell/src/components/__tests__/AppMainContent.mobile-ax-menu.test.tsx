@@ -98,7 +98,7 @@ function makeProps(overrides: Partial<AppMainContentProps> = {}): AppMainContent
 	};
 }
 
-describe("AppMainContent mobile menu AX Dashboard entry", () => {
+describe("AppMainContent mobile apps drawer", () => {
 	beforeEach(async () => {
 		localStorage.clear();
 		sessionStorage.clear();
@@ -117,34 +117,23 @@ describe("AppMainContent mobile menu AX Dashboard entry", () => {
 		setWebAssetsModeForTests(null);
 	});
 
-	it("renders AX Dashboard button right before Workspace in mobile menu and opens ax-dashboard on click", () => {
+	it("opens one web apps drawer without the legacy dashboard menu", () => {
 		render(<AppMainContent {...makeProps()} />);
-
-		const trigger = screen.getByRole("button", { name: "Menu" });
-		fireEvent.click(trigger);
-
-		const axBtn = screen.getByTestId(
-			"web-ax-dashboard-mobile-btn",
-		) as HTMLButtonElement;
-		expect(axBtn.textContent).toContain("📋");
-		expect(axBtn.textContent).toContain("AX 대시보드");
-
-		const menuList = axBtn.closest(".web-mobile-menu-list");
-		expect(menuList).not.toBeNull();
-		const buttons = Array.from(menuList?.querySelectorAll("button") ?? []);
-		const wsIdx = buttons.findIndex((b) => b.textContent?.includes("📁"));
-		const axIdx = buttons.indexOf(axBtn);
-		expect(wsIdx).toBeGreaterThanOrEqual(0);
-		expect(axIdx).toBe(wsIdx - 1);
-
-		fireEvent.click(axBtn);
-		expect(useAppStore.getState().activeApp).toBe("ax-dashboard");
-		expect(screen.queryByTestId("web-ax-dashboard-mobile-btn")).toBeNull();
+		expect(screen.queryByTestId("web-mobile-menu-trigger")).toBeNull();
+		fireEvent.click(screen.getByTestId("web-home-narrow-apps-btn"));
+		expect(screen.getByTestId("web-home-dialog-open-workspace")).toHaveTextContent("파일 탐색기");
+		expect(screen.queryByTestId("web-home-dialog-open-ax-dashboard")).toBeNull();
+		expect(screen.queryByTestId("web-home-dialog-help")).toBeNull();
+		expect(screen.queryByTestId("web-home-dialog-new-chat")).toBeNull();
+		expect(screen.queryByTestId("web-home-install-more")).toBeNull();
+		fireEvent.click(screen.getByTestId("web-home-dialog-open-workspace"));
+		expect(useAppStore.getState().activeApp).toBe("workspace");
+		expect(screen.queryByTestId("web-home-apps-dialog")).toBeNull();
 	});
 
 	it("renders mobile close button when ax-dashboard is active", () => {
 		render(<AppMainContent {...makeProps({ activeApp: "ax-dashboard" })} />);
-		const closeBtn = screen.getByRole("button", { name: "Close" });
+		const closeBtn = screen.getByRole("button", { name: "앱 닫기" });
 		expect(closeBtn.className).toContain("web-mobile-workspace-close");
 	});
 });

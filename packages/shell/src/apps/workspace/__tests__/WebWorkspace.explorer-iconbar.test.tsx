@@ -131,8 +131,8 @@ function makeDirNode(name: string): MockDirNode {
 describe("WebWorkspace explorer top action icon bar", () => {
 	const originalStorage = navigator.storage;
 
-	beforeEach(() => {
-		setLocale("ko");
+	beforeEach(async () => {
+		await setLocale("ko");
 		setWebAssetsModeForTests(true);
 	});
 
@@ -173,12 +173,12 @@ describe("WebWorkspace explorer top action icon bar", () => {
 
 		const uploadBtn = within(bar).getByTestId("web-workspace-import-file");
 		const newFolderBtn = within(bar).getByTestId("web-workspace-new-folder");
-		const publishBtn = within(bar).getByTestId("web-workspace-publish-page");
+		expect(within(bar).queryByTestId("web-workspace-publish-page")).toBeNull();
+		expect(screen.getByTestId("web-workspace-my-pages")).toHaveTextContent("내 페이지");
 
 		const expected = [
 			{ btn: uploadBtn, srText: t("webExplorer.importFile") },
-			{ btn: newFolderBtn, srText: "+ 새 폴더" },
-			{ btn: publishBtn, srText: "페이지 게시" },
+			{ btn: newFolderBtn, srText: t("shellUi.newFolder") },
 		];
 
 		for (const { btn, srText } of expected) {

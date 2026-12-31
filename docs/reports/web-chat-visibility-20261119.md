@@ -2,7 +2,7 @@
 
 ## Evidence and scope
 
-The dev revision `ca-naia-web-dev2--workspace-1118195813` was exercised on an RTX 3090 by Naia. The workspace button worked and two turns produced responses, but Naia reported that the messages existed in the DOM without being visibly readable. A 1280 × 720 screenshot on the test machine (`/tmp/naia-rec2-end.jpg`) shows the ready/fallback model status taking several lines below the gesture controls, with no conversation visible. This does not establish the individual element dimensions or prove the cause.
+The dev web workspace build (2026-11-18) was exercised on an RTX 3090 by Naia. The workspace button worked and two turns produced responses, but Naia reported that the messages existed in the DOM without being visibly readable. A 1280 × 720 screenshot on the test machine shows the ready/fallback model status taking several lines below the gesture controls, with no conversation visible. This does not establish the individual element dimensions or prove the cause.
 
 The earlier workspace-setup regression checked that a default-model conversation was present and visible in Playwright's sense; it did not measure the clipped message viewport after a tall GPU/fallback status. This investigation is separate from model response quality or real GPU operation.
 

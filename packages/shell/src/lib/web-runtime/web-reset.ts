@@ -1,4 +1,10 @@
 import { Logger } from "../logger";
+import {
+	STUDIO_HANDOFF_SEQ_KEY,
+	readHandoffSeqState,
+	recordCommittedSeq,
+	withStudioHandoffLock,
+} from "./studio-handoff-intent";
 import { WEB_ADK_OPFS_DIR } from "./web-adk-path";
 import { type WebFs, getWebFs } from "./web-fs";
 
@@ -120,6 +126,7 @@ export function clearWebAppStorage(opts?: { preserveAuth?: boolean }): void {
 	if (typeof localStorage !== "undefined") {
 		for (const key of collectStorageKeys(localStorage)) {
 			if (!isAppStorageKey(key)) continue;
+			if (key === STUDIO_HANDOFF_SEQ_KEY) continue;
 			if (preserveAuth && PRESERVED_AUTH_KEYS.has(key)) continue;
 			try {
 				localStorage.removeItem(key);
@@ -240,8 +247,12 @@ export interface ResetWebAppDataOptions {
 export async function resetWebAppData(
 	options?: ResetWebAppDataOptions,
 ): Promise<void> {
-	await clearOpfsStorage(options?.fs ?? getWebFs());
-	clearWebAppStorage({ preserveAuth: options?.preserveAuth ?? true });
+	await withStudioHandoffLock(async () => {
+		const seqState = readHandoffSeqState();
+		recordCommittedSeq(seqState, seqState.nextSeq + 1, [], true, true);
+		await clearOpfsStorage(options?.fs ?? getWebFs());
+		clearWebAppStorage({ preserveAuth: options?.preserveAuth ?? true });
+	});
 	await clearShellIndexedDbDatabases();
 	await clearWebAppCaches();
 	markWebResetPendingOnboarding();

@@ -5,15 +5,24 @@
  * lightweight poster images so macOS `WKWebView` has H.264 transparency
  * fallbacks even when an older ADK workspace only contains `.webm` clips.
  */
+export interface DesktopPublicAssetOptions {
+	/** Include `public/backgrounds/` for Desktop WebCore (`VITE_NAIA_DESKTOP_WEB_CORE=1`) parity. */
+	includeWebBackgrounds?: boolean;
+}
+
 export function shouldIncludeDesktopPublicAsset(
 	relativePath: string,
 	isDirectory = false,
+	options: DesktopPublicAssetOptions = {},
 ): boolean {
 	const normalized = relativePath.replace(/\\/g, "/").replace(/^\/+/, "");
 	if (!normalized) return true;
 	const segments = normalized.split("/");
 	const top = segments[0];
-	if (top === "backgrounds" || top === "kiosk-slides") {
+	if (top === "backgrounds") {
+		return Boolean(options.includeWebBackgrounds);
+	}
+	if (top === "kiosk-slides") {
 		return false;
 	}
 	if (top === "nva") {

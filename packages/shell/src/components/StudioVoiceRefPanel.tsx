@@ -18,6 +18,7 @@ import {
 	synthesizeZeroShotSpeech,
 	uint8ToBase64,
 } from "../lib/voice/zero-shot-clone-router";
+import { controlFontSize, scaledFontSize } from "../lib/ui-font-scale";
 
 const DEFAULT_PREVIEW_TEXT =
 	"안녕하세요. 제로샷 레퍼런스 음성 미리듣기 테스트입니다.";
@@ -371,7 +372,7 @@ export function StudioVoiceRefPanel({
 				border: "1px solid rgba(148, 163, 184, 0.35)",
 				backgroundColor: "rgba(15, 23, 42, 0.72)",
 				color: "#e2e8f0",
-				fontSize: "13px",
+				fontSize: scaledFontSize(13),
 				lineHeight: 1.5,
 				boxSizing: "border-box",
 				width: "100%",
@@ -384,10 +385,10 @@ export function StudioVoiceRefPanel({
 					gap: "4px",
 				}}
 			>
-				<strong style={{ fontSize: "14px", fontWeight: 600 }}>
+				<strong style={{ fontSize: scaledFontSize(14), fontWeight: 600 }}>
 					제로샷 레퍼런스 음성 설정
 				</strong>
-				<span style={{ fontSize: "12px", color: "#94a3b8" }}>
+				<span style={{ fontSize: scaledFontSize(12), color: "#94a3b8" }}>
 					권장 5~10초 (허용 3~15초) · 24kHz mono PCM WAV · 최대 2 MiB
 				</span>
 			</div>
@@ -412,7 +413,7 @@ export function StudioVoiceRefPanel({
 					accept=".wav,.mp3,audio/wav,audio/mpeg"
 					onChange={handleFileChange}
 					style={{
-						fontSize: "12px",
+						fontSize: controlFontSize(12),
 						color: "#e2e8f0",
 					}}
 				/>
@@ -425,7 +426,7 @@ export function StudioVoiceRefPanel({
 					}}
 				>
 					{!isRecording ? (
-						<button
+						<button data-track-id="web.studio-voice-ref-panel.voice-ref-record-btn"
 							type="button"
 							data-testid="voice-ref-record-btn"
 							onClick={handleStartRecording}
@@ -435,7 +436,7 @@ export function StudioVoiceRefPanel({
 								border: "1px solid rgba(148, 163, 184, 0.45)",
 								backgroundColor: "#1e293b",
 								color: "#e2e8f0",
-								fontSize: "12px",
+								fontSize: controlFontSize(12),
 								cursor: "pointer",
 							}}
 						>
@@ -443,7 +444,7 @@ export function StudioVoiceRefPanel({
 						</button>
 					) : (
 						<>
-							<button
+							<button data-track-id="web.studio-voice-ref-panel.voice-ref-record-stop-btn"
 								type="button"
 								data-testid="voice-ref-record-stop-btn"
 								onClick={handleStopRecording}
@@ -453,13 +454,13 @@ export function StudioVoiceRefPanel({
 									border: "1px solid rgba(248, 113, 113, 0.7)",
 									backgroundColor: "rgba(153, 27, 27, 0.75)",
 									color: "#fecaca",
-									fontSize: "12px",
+									fontSize: controlFontSize(12),
 									cursor: "pointer",
 								}}
 							>
 								⏹ 녹음 중지 ({recordingElapsedSec.toFixed(1)}초)
 							</button>
-							<button
+							<button data-track-id="web.studio-voice-ref-panel.voice-ref-record-cancel-btn"
 								type="button"
 								data-testid="voice-ref-record-cancel-btn"
 								onClick={handleCancelRecording}
@@ -469,7 +470,7 @@ export function StudioVoiceRefPanel({
 									border: "1px solid rgba(148, 163, 184, 0.35)",
 									backgroundColor: "transparent",
 									color: "#cbd5e1",
-									fontSize: "12px",
+									fontSize: controlFontSize(12),
 									cursor: "pointer",
 								}}
 							>
@@ -490,7 +491,7 @@ export function StudioVoiceRefPanel({
 						border: "1px solid rgba(248, 113, 113, 0.6)",
 						backgroundColor: "rgba(127, 29, 29, 0.35)",
 						color: "#fecaca",
-						fontSize: "12px",
+						fontSize: scaledFontSize(12),
 					}}
 				>
 					{errorMessage}
@@ -508,7 +509,7 @@ export function StudioVoiceRefPanel({
 						borderRadius: "8px",
 						backgroundColor: "rgba(30, 41, 59, 0.75)",
 						border: "1px solid rgba(148, 163, 184, 0.25)",
-						fontSize: "12px",
+						fontSize: scaledFontSize(12),
 					}}
 				>
 					<div>파일: {loadedRef.fileName}</div>
@@ -527,7 +528,7 @@ export function StudioVoiceRefPanel({
 							data-testid="voice-ref-sha256"
 							style={{
 								fontFamily: "monospace",
-								fontSize: "11px",
+								fontSize: scaledFontSize(11),
 								color: "#93c5fd",
 							}}
 						>
@@ -562,10 +563,10 @@ export function StudioVoiceRefPanel({
 								border: "1px solid rgba(148, 163, 184, 0.35)",
 								backgroundColor: "#0f172a",
 								color: "#e2e8f0",
-								fontSize: "12px",
+								fontSize: controlFontSize(12),
 							}}
 						/>
-						<button
+						<button data-track-id="web.studio-voice-ref-panel.voice-ref-preview-btn"
 							type="button"
 							data-testid="voice-ref-preview-btn"
 							disabled={previewBusy}
@@ -576,7 +577,7 @@ export function StudioVoiceRefPanel({
 								border: "1px solid rgba(96, 165, 250, 0.6)",
 								backgroundColor: "rgba(30, 58, 138, 0.6)",
 								color: "#dbeafe",
-								fontSize: "12px",
+								fontSize: controlFontSize(12),
 								cursor: previewBusy ? "wait" : "pointer",
 							}}
 						>
@@ -586,7 +587,7 @@ export function StudioVoiceRefPanel({
 					{previewStatus ? (
 						<div
 							data-testid="voice-ref-preview-status"
-							style={{ fontSize: "11px", color: "#bfdbfe" }}
+							style={{ fontSize: scaledFontSize(11), color: "#bfdbfe" }}
 						>
 							{previewStatus}
 						</div>
@@ -612,7 +613,7 @@ export function StudioVoiceRefPanel({
 						alignItems: "center",
 						justifyContent: "space-between",
 						gap: "8px",
-						fontSize: "12px",
+						fontSize: scaledFontSize(12),
 					}}
 				>
 					<span>권리 범위</span>
@@ -629,7 +630,7 @@ export function StudioVoiceRefPanel({
 							border: "1px solid rgba(148, 163, 184, 0.4)",
 							backgroundColor: "#0f172a",
 							color: "#e2e8f0",
-							fontSize: "12px",
+							fontSize: controlFontSize(12),
 						}}
 					>
 						<option value="self_voice">본인 음성 (self_voice)</option>
@@ -645,12 +646,13 @@ export function StudioVoiceRefPanel({
 						alignItems: "flex-start",
 						gap: "8px",
 						cursor: "pointer",
-						fontSize: "12px",
+						fontSize: scaledFontSize(12),
 					}}
 				>
 					<input
 						data-testid="voice-ref-consent-checkbox"
 						type="checkbox"
+						data-ui-control="switch"
 						checked={consentConfirmed}
 						onChange={handleConsentChange}
 						style={{ marginTop: "2px", flexShrink: 0 }}
@@ -668,12 +670,13 @@ export function StudioVoiceRefPanel({
 						gap: "8px",
 						cursor: consentConfirmed ? "pointer" : "not-allowed",
 						opacity: consentConfirmed ? 1 : 0.55,
-						fontSize: "12px",
+						fontSize: scaledFontSize(12),
 					}}
 				>
 					<input
 						data-testid="voice-ref-share-toggle"
 						type="checkbox"
+						data-ui-control="switch"
 						checked={includeVoiceRef}
 						disabled={!consentConfirmed}
 						onChange={handleShareToggle}
@@ -691,7 +694,7 @@ export function StudioVoiceRefPanel({
 				style={{
 					display: "block",
 					paddingBottom: "4px",
-					fontSize: "12px",
+					fontSize: scaledFontSize(12),
 					lineHeight: 1.5,
 					color: errorMessage ? "#fca5a5" : "#cbd5e1",
 				}}

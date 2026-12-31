@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { usesWebAgentCore } from "./web-runtime/mas-web-core";
 
 const DEFAULT_BGM_SIDECAR_BASE_URL = "http://localhost:18791";
 
@@ -35,8 +36,11 @@ export async function ensureBgmSidecar(): Promise<string> {
 	if (
 		isE2eHarness() ||
 		import.meta.env.MODE === "web" ||
+		usesWebAgentCore() ||
 		import.meta.env.VITE_NAIA_MAS_WEB_CORE === "1" ||
-		import.meta.env.VITE_NAIA_MAS_WEB_CORE === "true"
+		import.meta.env.VITE_NAIA_MAS_WEB_CORE === "true" ||
+		import.meta.env.VITE_NAIA_DESKTOP_WEB_CORE === "1" ||
+		import.meta.env.VITE_NAIA_DESKTOP_WEB_CORE === "true"
 	) {
 		const base = BGM_SIDECAR_BASE_URL;
 		cachedBase = base;

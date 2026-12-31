@@ -17,6 +17,7 @@ import {
 	type ShortcutPlatform,
 } from "../../lib/platform-shortcuts";
 import { attachPty, resizePty, writePty } from "./pty-ipc";
+import { terminalFontSize } from "../../lib/ui-font-scale";
 import "@xterm/xterm/css/xterm.css";
 
 export interface TerminalProps {
@@ -267,7 +268,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(
 				// bundled and fall back to an ugly generic monospace otherwise).
 				fontFamily:
 					"'Cascadia Code', 'Cascadia Mono', Consolas, 'Fira Code', 'Noto Sans Mono', monospace",
-				fontSize: 13,
+				fontSize: terminalFontSize(13),
 				theme: currentXtermTheme(),
 				scrollback: 2000,
 				cursorBlink: true,

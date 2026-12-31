@@ -120,7 +120,7 @@ describe("B-FIX-7B [R5-H3]: MAS UI gates, local-bridge exemption, and usesWebAge
 		expect(chatArea).toContain(
 			'const isLocalBridgeEngine = webChatEngine === "local-bridge" && !isKioskDemo();',
 		);
-		expect(chatArea).toContain("else if (isMasWebCore()) {\n\t\t\t\tsetShowNoAuthModal(true);");
+		expect(chatArea).toContain("else if (isDesktopWebCore()) {\n\t\t\t\tsetShowNoAuthModal(true);");
 		expect(chatArea).toContain('chunk.code === "PROVIDER_AUTH_EXPIRED"');
 		expect(chatArea).toContain("void getNaiaKeySecure()");
 		expect(chatArea).toContain("if (!usesWebAgentCore()) return false;");
@@ -144,7 +144,9 @@ describe("B-FIX-7B [R5-H3]: MAS UI gates, local-bridge exemption, and usesWebAge
 		expect(settingsTab).toContain(
 			'existing?.sttProvider ?? (usesWebAgentCore() ? "web-speech" : "")',
 		);
-		expect(settingsTab).toContain("if (usesWebAgentCore() && ttsProvider === \"browser\")");
+		expect(settingsTab).toMatch(
+			/if \(usesWebAgentCore\(\)\) \{[\s\S]{0,160}if \(ttsProvider === "pulip"\)/,
+		);
 		expect(settingsTab).toMatch(/!usesWebAgentCore\(\) \|\|\s*typeof window === "undefined"/s);
 		expect(settingsTab).toMatch(
 			/data-testid="stt-provider-section"[\s\S]{0,160}\{usesWebAgentCore\(\) \? \(/,

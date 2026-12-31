@@ -5,7 +5,7 @@ import { t } from "../lib/i18n";
 import { type ComponentType, lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { classifySourceUri, type KnowledgeGraph, type KnowledgeGraphNode, entitySourcesFromKbJson } from "../lib/knowledge-result";
 import { openKnowledgeSource } from "../lib/knowledge-source-open";
-import { scaledFontSize } from "../lib/ui-font-scale";
+import { controlFontSize, scaledFontSize } from "../lib/ui-font-scale";
 const KnowledgeGraphView = lazy(() =>
 	import("./KnowledgeGraphView").then((module) => ({
 		default: module.KnowledgeGraphView,
@@ -126,14 +126,14 @@ export function KnowledgeGraphOverlay({
 							})}
 						</span>
 					</span>
-					<button
+					<button data-track-id="web.knowledge-graph.close"
 						type="button"
 						className="knowledge-graph-overlay-close"
 						data-testid="knowledge-graph-close"
 						data-usage-event="knowledge-graph-overlay.on-close-3.click"
 						onClick={onClose}
 						style={{
-							fontSize: scaledFontSize(13),
+							fontSize: controlFontSize(13),
 							lineHeight: 1,
 							padding: "5px 10px",
 							borderRadius: 8,
@@ -198,7 +198,7 @@ export function KnowledgeGraphOverlay({
 								<ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 6 }}>
 									{selSources.map((uri) => (
 										<li key={uri}>
-											<button
+											<button data-track-id="web.knowledge-graph.open-source"
 												type="button"
 												className="knowledge-graph-source"
 												data-testid="knowledge-graph-source"
@@ -208,7 +208,7 @@ export function KnowledgeGraphOverlay({
 												style={{
 													width: "100%",
 													textAlign: "left",
-													fontSize: scaledFontSize(12),
+													fontSize: controlFontSize(12),
 													padding: "6px 8px",
 													borderRadius: 8,
 													border: "1px solid rgba(120,150,200,0.25)",

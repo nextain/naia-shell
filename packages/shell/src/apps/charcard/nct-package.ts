@@ -28,7 +28,7 @@ export const ALLOWED_NCT_EXTENSIONS: ReadonlySet<string> = new Set([
 ]);
 
 export type NctDistributionMode = "store" | "local";
-export type NctSpeechTier = "light" | "full";
+export type NctSpeechTier = "light" | "full" | "expressive_sprites";
 export type NctTtsMode = "cloud_preset" | "zero_shot_clone";
 export type NctVoiceConsentScope = "self_voice" | "authorized_third_party";
 
@@ -212,7 +212,7 @@ function isNonEmptyString(value: unknown): value is string {
 }
 
 function isSpeechTier(value: unknown): value is NctSpeechTier {
-	return value === "light" || value === "full";
+	return value === "light" || value === "full" || value === "expressive_sprites";
 }
 
 function isTtsMode(value: unknown): value is NctTtsMode {
@@ -858,7 +858,7 @@ export function validateNctManifest(
 			return {
 				ok: false,
 				code: "NCT_INVALID_MANIFEST",
-				detail: "manifest.avatar.speech_tier must be 'light' or 'full'",
+				detail: "manifest.avatar.speech_tier must be 'light', 'expressive_sprites' or 'full'",
 			};
 		}
 		avatar = {
@@ -900,7 +900,7 @@ export function validateNctManifest(
 			return {
 				ok: false,
 				code: "NCT_INVALID_AVATAR_REF",
-				detail: "manifest.avatar_ref.speech_tier must be 'light' or 'full'",
+				detail: "manifest.avatar_ref.speech_tier must be 'light', 'expressive_sprites' or 'full'",
 			};
 		}
 		if (

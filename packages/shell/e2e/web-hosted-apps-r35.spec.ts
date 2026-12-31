@@ -14,7 +14,7 @@ const apps = [
 		slug: "naia-charcard",
 		id: "land.naia.charcard",
 		name: "캐릭터 카드",
-		control: '[data-testid="charcard-start-button"]',
+		control: '[data-testid="charcard-detail-start-button"]',
 	},
 	{
 		slug: "naia-slides",

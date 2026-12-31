@@ -2,7 +2,7 @@
   "schema": "SRC-SHELL-01",
   "source_channel": "ch-01m8zaxqsrnavcmhse98g1sgng",
   "source_thread_root": "01M90R1BQG9149YK00ZF0ZRC53",
-  "origin_file": "/data/alpha-scratch/shell-mobile-overhaul/ORIGIN.md",
+  "origin_file": "<local-origin-doc>",
   "baseline_commit": "5c8b792c52c76acd1f58d8b8a8f6aaac1a9a10e6",
   "extracted_at_utc": "2026-12-08T04:16:00Z",
   "obligations": [

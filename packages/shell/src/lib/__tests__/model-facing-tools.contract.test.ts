@@ -3,6 +3,7 @@ import { useAppStore } from "../../stores/app";
 import { appRegistry } from "../app-registry";
 import {
 	MODEL_FACING_TOOL_KEEP_LIST,
+	SHELL_RESERVED_TOOL_NAMES,
 	filterModelFacingTools,
 	isModelFacingToolAllowed,
 	makeModelToolBoundary,
@@ -71,10 +72,12 @@ describe("model-facing tool contract", () => {
 			"skill_ax_xlsx_write",
 			"skill_ax_pptx_read",
 			"skill_ax_pptx_write",
+			"skill_ax_page_publish",
 			"skill_appstore_list",
 			"skill_appstore_open",
 			"skill_appstore_install",
 			"skill_appstore_uninstall",
+			"skill_open_app",
 			"submit_bug_report",
 			"delegate_agent",
 		]);
@@ -130,6 +133,8 @@ describe("model-facing tool contract", () => {
 		expect(isModelFacingToolAllowed("memory_save")).toBe(false);
 		expect(isModelFacingToolAllowed("skill_memory_delete")).toBe(false);
 		expect(isModelFacingToolAllowed("delegate_agent")).toBe(true);
+		expect(isModelFacingToolAllowed("skill_open_app")).toBe(true);
+		expect(SHELL_RESERVED_TOOL_NAMES.has("skill_open_app")).toBe(true);
 		expect(isModelFacingToolAllowed("skill_blackjack_tutor")).toBe(false);
 		expect(isModelFacingToolAllowed("skill_blackjack_delete_everything")).toBe(
 			false,

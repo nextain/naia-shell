@@ -17,7 +17,7 @@ const mockInvoke = vi.hoisted(() => vi.fn());
 const mockToLocalBlobUrl = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (...args: unknown[]) => mockInvoke(...args) }));
 vi.mock("../../lib/adk-store", () => ({
-	getAdkPath: () => "D:\\alpha-adk",
+	getAdkPath: () => "D:\\naia-workspace",
 	toLocalBlobUrl: (...args: unknown[]) => mockToLocalBlobUrl(...args),
 }));
 const manifest = btoa(JSON.stringify({
@@ -154,7 +154,7 @@ describe("VideoAvatarCanvas pre-baked contract", () => {
 			),
 		);
 		expect(mockToLocalBlobUrl).toHaveBeenCalledWith(
-			"D:\\alpha-adk\\naia-settings\\nva-files\\jina\\clips\\body.stacked.mp4",
+			"D:\\naia-workspace\\naia-settings\\nva-files\\jina\\clips\\body.stacked.mp4",
 		);
 		const videoEl = container.querySelector("video") as HTMLVideoElement;
 		expect(videoEl.dataset.naiaStackedAlpha).toBe("true");

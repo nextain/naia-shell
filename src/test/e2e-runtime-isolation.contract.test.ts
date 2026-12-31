@@ -289,12 +289,12 @@ describe("앱 프로필도 실행 자리 아래로 간다", () => {
 		// `data_home.rs` 는 `$HOME` 에서 홈을 구한다(`dirs::home_dir`). XDG 를 옮기는
 		// 것과 무관하다 — 그 경계는 이 변경이 건드리지 않는다.
 		const env: Record<string, string | undefined> = {
-			HOME: "/home/luke",
+			HOME: "/home/user",
 			NAIA_E2E_RUNTIME_DIR: "/tmp/naia-shell-e2e-4448",
 		};
 		const before = resolve(env.HOME as string, ".naia");
 		xdg.applyHarnessXdg(env, "linux");
-		expect(env.HOME).toBe("/home/luke");
+		expect(env.HOME).toBe("/home/user");
 		expect(resolve(env.HOME as string, ".naia")).toBe(before);
 		expect(before.startsWith("/tmp/")).toBe(false);
 	});

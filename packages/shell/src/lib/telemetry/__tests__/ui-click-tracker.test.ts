@@ -52,6 +52,7 @@ describe("ui-click-tracker", () => {
 		resetUiClickTrackerForTests();
 		document.body.innerHTML = "";
 		sessionStorage.clear();
+		localStorage.clear();
 		window.history.replaceState({}, "", "/studio?token=secret123#frag");
 
 		sendBeaconMock = vi.fn().mockReturnValue(true);
@@ -412,5 +413,79 @@ describe("ui-click-tracker", () => {
 			version: "v1",
 			source: "client_telemetry",
 		});
+	});
+
+	it("sends UI click telemetry for consenting users (enabled: true) even on 127.0.0.1", () => {
+		localStorage.setItem(
+			"naia-usage-consent-v1",
+			JSON.stringify({ enabled: true, epoch: "consent-epoch-1" }),
+		);
+		const originalLocation = window.location;
+		Object.defineProperty(window, "location", {
+			value: {
+				...originalLocation,
+				hostname: "127.0.0.1",
+				origin: "http://127.0.0.1:4173",
+				pathname: "/app",
+			},
+			configurable: true,
+		});
+
+		try {
+			const cleanup = installUiClickTracker({
+				batchSize: 1,
+				resolveSurface: () => "web_app",
+			});
+
+			const btn = document.createElement("button");
+			btn.setAttribute("data-track-id", "app.loopback.consent_allow");
+			document.body.appendChild(btn);
+
+			btn.click();
+
+			expect(
+				sendBeaconMock.mock.calls.length + fetchMock.mock.calls.length,
+			).toBe(1);
+			cleanup();
+		} finally {
+			Object.defineProperty(window, "location", {
+				value: originalLocation,
+				configurable: true,
+			});
+		}
+	});
+
+	it("does not record or send UI click telemetry or model downloads when usage consent is declined (enabled: false)", () => {
+		localStorage.setItem(
+			"naia-usage-consent-v1",
+			JSON.stringify({ enabled: false, epoch: "consent-epoch-declined" }),
+		);
+
+		const cleanup = installUiClickTracker({
+			batchSize: 1,
+			resolveSurface: () => "web_app",
+		});
+
+		const btn = document.createElement("button");
+		btn.setAttribute("data-track-id", "app.consent.declined_click");
+		document.body.appendChild(btn);
+
+		btn.click();
+		window.dispatchEvent(new Event("pagehide"));
+		vi.advanceTimersByTime(5_000);
+
+		expect(sendBeaconMock).not.toHaveBeenCalled();
+		expect(fetchMock).not.toHaveBeenCalled();
+
+		expect(
+			emitModelDownloadEvent(
+				{ category: "webllm", model_id: "Qwen3.5-4B-q4f16_1-MLC" },
+				{ resolveSurface: () => "web_app" },
+			),
+		).toBe(false);
+		expect(sendBeaconMock).not.toHaveBeenCalled();
+		expect(fetchMock).not.toHaveBeenCalled();
+
+		cleanup();
 	});
 });

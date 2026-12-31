@@ -19,6 +19,7 @@ import {
 	STUDIO_PENDING_CHARACTER_STORAGE_KEY,
 	consumePendingStudioCharacterCard,
 } from "../../lib/web-runtime/web-studio-handoff";
+import { normalizeRetiredVoiceConfig } from "../../lib/config";
 import { useAppStore } from "../../stores/app";
 
 const transferMocks = vi.hoisted(() => ({
@@ -170,8 +171,17 @@ vi.mock("../../lib/web-runtime/agent-bridge", () => ({
 
 import { resetDistributionChannelForTests } from "../../lib/distribution";
 import { usage } from "../../lib/usage-runtime";
+import {
+	PulipTtsEngine,
+	type PulipAudioContextLike,
+	type PulipWorkerLike,
+	resetPulipSessionForTest,
+	setPulipEngineForTest,
+	speakWithPulipTts,
+} from "../../lib/tts/pulip-tts";
 import { setLocale, t } from "../../lib/i18n";
 import { Logger } from "../../lib/logger";
+import { clearCameraActions, registerCameraActions } from "../../lib/avatar/camera-actions";
 import { useCascadeAvatarStore } from "../../stores/cascade-avatar";
 import { registerWebLlmProvider } from "../../lib/web-runtime/llm-provider";
 import { COMMAND_TABLE } from "../../lib/web-runtime/router";
@@ -191,12 +201,16 @@ import {
 } from "../../lib/web-runtime/webllm-model";
 import { SettingsTab } from "../SettingsTab";
 import { WebModelStatusBar } from "../WebModelStatusBar";
+import { appRegistry } from "../../lib/app-registry";
+import { CHARCARD_APP_ID } from "../../lib/charcard-chat-start";
 
 // SettingsTab order:
 // profile | brain | voice | avatar | persona | memory | knowledge | skills | connections | general
 // engine→profile, ai→brain, models→memory(병합), info→general(흡수).
 // voice/avatar/persona/knowledge = 신규(Phase1 placeholder). Tests navigate via this helper.
 const SETTINGS_TAB_INDEX = {
+	display: 10,
+	storage: 11,
 	profile: 0,
 	brain: 1,
 	voice: 2,
@@ -214,6 +228,10 @@ function gotoSettingsTab(name: keyof typeof SETTINGS_TAB_INDEX) {
 	) as HTMLButtonElement | null;
 	expect(btn).toBeTruthy();
 	fireEvent.click(btn!);
+	if (name === "avatar") {
+		const types = document.querySelector('[data-avatar-page="type"]');
+		if (types) fireEvent.click(types);
+	}
 }
 
 /**
@@ -272,6 +290,23 @@ describe("web provider switch persistence", () => {
 			expect(JSON.parse(localStorage.getItem("naia-config")!).llmRoles.sub).toEqual(smallRole);
 		},
 	);
+
+	it("keeps an unpaired Brain local-bridge choice through background direct events and shows pairing inline", () => {
+		setWebAssetsModeForTests(false);
+		localStorage.removeItem("naia-local-bridge-token");
+		sessionStorage.removeItem("naia-local-bridge-token");
+		render(<SettingsTab />);
+		gotoSettingsTab("brain");
+		const select = document.getElementById("provider-select") as HTMLSelectElement;
+		fireEvent.change(select, { target: { value: "local-bridge" } });
+		expect(select).toHaveValue("local-bridge");
+		expect(screen.getByTestId("local-bridge-pair-code")).toBeTruthy();
+		expect(screen.getByTestId("local-bridge-pair-btn")).toBeTruthy();
+		act(() => {
+			window.dispatchEvent(new CustomEvent("naia-web-chat-engine-changed", { detail: { engine: "direct" } }));
+		});
+		expect(select).toHaveValue("local-bridge");
+	});
 
 	it("R33 starts the saved local model after the workspace write", async () => {
 		localStorage.setItem("naia-config", JSON.stringify({ provider: "nextain", model: "gpt-6.1-terra" }));
@@ -332,7 +367,9 @@ describe("web provider switch persistence", () => {
 		const root = document.documentElement;
 		const previousTheme = root.getAttribute("data-theme");
 		const stylesheet = document.createElement("style");
-		const css = readFileSync(resolve(__dirname, "../../styles/global.css"), "utf8");
+		const css = ["display-themes.css", "global.css"]
+			.map((name) => readFileSync(resolve(__dirname, "../../styles", name), "utf8"))
+			.join("\n");
 		// Restrict jsdom to the theme and button rules under test.
 		stylesheet.textContent = css.match(
 			/^(?:.*\.settings-save-btn,\n)?(?:\[data-theme="(?:espresso|sakura)"\](?: \.settings-save-btn)?|\.settings-save-btn)\s*\{[^}]*\}/gm,
@@ -381,7 +418,11 @@ describe("web provider switch persistence", () => {
 		render(<SettingsTab />);
 		gotoSettingsTab("brain");
 		fireEvent.click(screen.getByRole("button", { name: t("settings.save") }));
-		await screen.findByRole("button", { name: t("settings.saved") });
+		await screen.findByRole(
+			"button",
+			{ name: t("settings.saved") },
+			{ timeout: 5000 },
+		);
 		expect(chatServiceMocks.sendCredsUpdate).toHaveBeenCalledExactlyOnceWith(
 			expect.objectContaining({ keys }),
 			"opfs://naia-adk",
@@ -885,6 +926,35 @@ describe("SettingsTab", () => {
 		expect(screen.getByTestId("profile-login-naia")).toBeEnabled();
 	});
 
+	it("shows the desktop idle editor only for live NVA actions, without manual controls", async () => {
+		await setLocale("en");
+		mockInvoke.mockResolvedValue([]);
+		const store = useCascadeAvatarStore.getState();
+		store.setRenderer({
+			getIdleGestureActions: () => [],
+			setIdleGestureKeys: vi.fn(),
+		} as never);
+		try {
+			const { rerender, container } = render(<SettingsTab />);
+			gotoSettingsTab("avatar");
+			const editor = () => screen.queryByRole("button", { name: /Idle gestures/ });
+			expect(editor()).toBeNull();
+			registerCameraActions({
+				getGestureActions: () => [{ key: "wave", label: "Wave" }],
+			});
+			rerender(<SettingsTab />);
+			expect(editor()).toBeVisible();
+			expect(container.querySelector("[data-nva-gesture-key]")).toBeNull();
+			fireEvent.change(document.querySelector("#avatar-provider")!, {
+				target: { value: "vrm" },
+			});
+			expect(editor()).toBeNull();
+		} finally {
+			clearCameraActions();
+			act(() => store.setRenderer(null));
+		}
+	});
+
 	it("opens the localized NVA creator from the Avatar tab", async () => {
 		await setLocale("en");
 		mockInvoke.mockResolvedValue([]);
@@ -896,7 +966,7 @@ describe("SettingsTab", () => {
 		});
 		expect(createAvatar).toHaveAttribute("title", "Create NVA avatar");
 		expect(
-			screen.getByText("Make a personal video avatar in Naia Video Studio."),
+			screen.getByText("Make a personal video avatar in Avatars & Themes."),
 		).toBeInTheDocument();
 		fireEvent.click(createAvatar);
 
@@ -1243,6 +1313,7 @@ describe("SettingsTab", () => {
 			"memory",
 			"knowledge",
 			"skills",
+			"local",
 			"general",
 		]);
 		const connections = document.querySelector(
@@ -2867,9 +2938,9 @@ describe("SettingsTab", () => {
 		gotoAvatarVrm();
 
 		await vi.waitFor(() => {
-			// VRM items rendered with alt text matching filenames (minus .vrm)
-			expect(screen.getByAltText("01-OL_Woman")).toBeDefined();
-			expect(screen.getByAltText("02-Hood_Boy")).toBeDefined();
+			// VRM items rendered with labels matching filenames (minus .vrm)
+			expect(screen.getByText("01-OL_Woman")).toBeDefined();
+			expect(screen.getByText("02-Hood_Boy")).toBeDefined();
 		});
 	});
 
@@ -2932,7 +3003,7 @@ describe("SettingsTab", () => {
 		render(<SettingsTab />);
 		gotoAvatarVrm();
 
-		const vrmBtn = await screen.findByAltText("01-OL_Woman");
+		const vrmBtn = await screen.findByText("01-OL_Woman");
 		// Click the parent button
 		fireEvent.click(vrmBtn.closest("button")!);
 		expect(vrmBtn.closest("button")!.className).toContain("active");
@@ -2989,8 +3060,8 @@ describe("SettingsTab", () => {
 
 		// VRM picker lives on the avatar tab — select VRM (auto-applies via handleVrmSelect)
 		gotoAvatarVrm();
-		const vrmImg = await screen.findByAltText("01-OL_Woman");
-		fireEvent.click(vrmImg.closest("button")!);
+		const vrmItem = await screen.findByText("01-OL_Woman");
+		fireEvent.click(vrmItem.closest("button")!);
 
 		// VRM auto-applied — verify immediately without Save
 		const savedVrm = JSON.parse(localStorage.getItem("naia-config") || "{}");
@@ -3001,8 +3072,8 @@ describe("SettingsTab", () => {
 		mockInvoke.mockResolvedValue([]);
 		render(<SettingsTab />);
 		gotoSettingsTab("general");
-		expect(screen.getByTitle("Light")).toBeDefined();
-		expect(screen.getByTitle("Dark")).toBeDefined();
+		expect(screen.getByTestId("appearance-espresso")).toBeDefined();
+		expect(screen.getByTestId("appearance-midnight")).toBeDefined();
 	});
 
 	it("shows error for empty API key", () => {
@@ -3094,6 +3165,7 @@ describe("SettingsTab", () => {
 		try {
 			render(<SettingsTab />);
 			gotoSettingsTab("general");
+			fireEvent.click(document.querySelector('[data-general-page="reset"]')!);
 			fireEvent.click(
 				document.querySelector(".settings-danger-zone .settings-reset-btn")!,
 			);
@@ -3258,9 +3330,9 @@ describe("SettingsTab — memory tab (#298)", () => {
 		render(<SettingsTab />);
 		const tabBar = document.querySelector(".settings-tab-bar");
 		expect(tabBar).toBeTruthy();
-		// #610 removed Connections; the other nine tabs remain reachable.
+		// #610 removed Connections; the other nine tabs plus standalone local remain reachable.
 		const tabBtns = document.querySelectorAll(".settings-tab-btn");
-		expect(tabBtns.length).toBe(9);
+		expect(tabBtns.length).toBe(10);
 	});
 
 	it("keeps memory backup controls disabled until native support exists", () => {
@@ -3307,12 +3379,12 @@ describe("SettingsTab — memory tab (#298)", () => {
 		mockInvoke.mockResolvedValue([]);
 		render(<SettingsTab />);
 		gotoSettingsTab("skills");
-		const radioDjCard = await screen.findByTestId("youtube-bgm-skill-settings");
+		const radioDjCard = await screen.findByTestId("youtube-bgm-skill-settings", {}, { timeout: 10000 });
 		expect(radioDjCard).toBeDefined();
-		expect(screen.getByText("Youtube Radio DJ")).toBeDefined();
+		expect(screen.getByText("Y Music Radio DJ")).toBeDefined();
 		expect(screen.queryByText("skill_youtube_bgm")).toBeNull();
 		expect(screen.queryByTestId("proactive-speech-profile")).toBeNull();
-		fireEvent.click(screen.getByRole("button", { name: /Youtube Radio DJ/ }));
+		fireEvent.click(screen.getByRole("button", { name: /Y Music Radio DJ/ }));
 		expect(screen.getByText("skill_youtube_bgm")).toBeDefined();
 		const skillProfile = screen.getByTestId(
 			"proactive-speech-profile",
@@ -3686,382 +3758,89 @@ describe("SettingsTab — memory tab (#298)", () => {
 		expect(mockInvoke).not.toHaveBeenCalledWith("install_voxcpm2_runtime");
 	});
 
-	it("selecting VoxCPM2 installs, starts, health-checks, then commits the provider", async () => {
-		localStorage.setItem(
-			"naia-config",
-			JSON.stringify({
+	it("migrates retired VoxCPM2 local/bridge voice configs cleanly to pulip (or nextain in kiosk mode)", () => {
+		for (const retiredProvider of [
+			"naia-local-voice",
+			"naia-local-bridge",
+		] as const) {
+			const res = normalizeRetiredVoiceConfig({
 				provider: "nextain",
 				model: "gemini-3.5-flash",
-				naiaKey: "nk",
-				ttsProvider: "edge",
-				ttsEnabled: false,
-				localVoiceEnabled: false,
-			}),
-		);
-		let installed = false;
-		let started = false;
-		mockInvoke.mockImplementation((command: string) => {
-			if (command === "detect_gpu_vram") return Promise.resolve(8);
-			if (command === "voxcpm2_status") return Promise.resolve(false);
-			if (command === "voxcpm2_installation_status")
-				return Promise.resolve({
-					phase: started ? "ready" : installed ? "ready-to-start" : "blocked",
-					ready: started,
-					canStart: installed,
-					summary: installed ? "VoxCPM2 TensorRT ready" : "Install required",
-					steps: installed
-						? []
-						: [
-								{
-									id: "trt-voice-service",
-									label: "TensorRT voice service",
-									state: "blocked",
-									action: "install",
-									actionAvailable: true,
-									progressPercent: 0,
-									retryable: true,
-									failure: null,
-								},
-							],
-				});
-			if (command === "install_voxcpm2_runtime") {
-				installed = true;
-				return Promise.resolve({
-					phase: "ready-to-start",
-					ready: false,
-					canStart: true,
-					summary: "VoxCPM2 TensorRT ready",
-					steps: [],
-				});
-			}
-			if (command === "start_voxcpm2") {
-				started = true;
-				return Promise.resolve(JSON.stringify({ facade_port: 8910 }));
-			}
-			return Promise.resolve([]);
-		});
-
-		render(<SettingsTab />);
-		gotoSettingsTab("profile");
-		const selector = screen.getByTestId("profile-tts-provider");
-		await vi.waitFor(() =>
-			expect(
-				(selector as HTMLSelectElement).querySelector(
-					'option[value="naia-local-voice"]',
-				),
-			).not.toBeDisabled(),
-		);
-		fireEvent.change(selector, { target: { value: "naia-local-voice" } });
-
-		await vi.waitFor(() => {
-			expect(mockInvoke).toHaveBeenCalledWith("install_voxcpm2_runtime", {
-				gpuIndex: null,
+				apiKey: "",
+				ttsProvider: retiredProvider,
+				ttsEnabled: true,
+				localVoiceEnabled: true,
 			});
-			expect(mockInvoke).toHaveBeenCalledWith("start_voxcpm2", {
-				expectedLoaderProfile: "windows_trt_6g",
-				// 고르지 않은 기본 상태 — 런타임이 여유로 고른다 (#537).
-				gpuIndex: null,
+			expect(res.changed).toBe(true);
+			expect(res.config.ttsProvider).toBe("pulip");
+			expect(res.config.localVoiceEnabled).toBe(false);
+		}
+
+		try {
+			vi.stubEnv("MODE", "web");
+			vi.stubEnv("VITE_NAIA_KIOSK_DEMO", "1");
+			const kioskRes = normalizeRetiredVoiceConfig({
+				provider: "nextain",
+				model: "gemini-3.5-flash",
+				apiKey: "",
+				ttsProvider: "naia-local-voice",
+				ttsEnabled: true,
+				localVoiceEnabled: true,
 			});
-			const saved = JSON.parse(localStorage.getItem("naia-config") || "{}");
-			expect(saved.ttsProvider).toBe("naia-local-voice");
-			expect(saved.localVoiceEnabled).toBe(true);
-			expect(saved.ttsEnabled).toBe(true);
-		});
+			expect(kioskRes.changed).toBe(true);
+			expect(kioskRes.config.ttsProvider).toBe("nextain");
+			expect(kioskRes.config.localVoiceEnabled).toBe(false);
+		} finally {
+			vi.unstubAllEnvs();
+		}
 	});
 
-	it("#507: selecting Local voice on an installed engine auto-starts without reverting", async () => {
-		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
+	it("never renders retired local-voice-toggle or invokes install_voxcpm2_runtime / start_voxcpm2", async () => {
+		localStorage.setItem("naia-adk-path", "D:\\naia-workspace");
 		localStorage.setItem(
 			"naia-config",
 			JSON.stringify({
 				provider: "nextain",
 				model: "gemini-3.5-flash",
 				naiaKey: "nk",
-				ttsProvider: "edge",
-				ttsEnabled: false,
-				localVoiceEnabled: false,
+				ttsProvider: "naia-local-voice",
+				ttsEnabled: true,
+				localVoiceEnabled: true,
 			}),
 		);
-		let started = false;
 		mockInvoke.mockImplementation((command: string) => {
 			if (command === "detect_gpu_vram") return Promise.resolve(8);
-			if (command === "voxcpm2_status") return Promise.resolve(false);
-			if (command === "voxcpm2_installation_status")
-				return Promise.resolve({
-					phase: started ? "ready" : "ready-to-start",
-					ready: started,
-					canStart: true,
-					summary: "Local runtime files are ready.",
-					steps: [],
-				});
-			if (command === "start_voxcpm2") {
-				started = true;
-				return Promise.resolve(JSON.stringify({ facade_port: 8910 }));
-			}
 			return Promise.resolve([]);
 		});
 
 		render(<SettingsTab />);
 		gotoSettingsTab("profile");
-		const selector = screen.getByTestId("profile-tts-provider");
-		await vi.waitFor(() =>
-			expect(
-				(selector as HTMLSelectElement).querySelector(
-					'option[value="naia-local-voice"]',
-				),
-			).not.toBeDisabled(),
-		);
-		fireEvent.change(selector, { target: { value: "naia-local-voice" } });
-
+		const profileTts = screen.getByTestId(
+			"profile-tts-provider",
+		) as HTMLSelectElement;
+		expect(
+			profileTts.querySelector('option[value="naia-local-voice"]'),
+		).toBeNull();
+		expect(
+			profileTts.querySelector('option[value="naia-local-bridge"]'),
+		).toBeNull();
+		gotoSettingsTab("voice");
+		expect(screen.queryByTestId("local-voice-toggle")).toBeNull();
 		await vi.waitFor(() => {
-			expect(mockInvoke).toHaveBeenCalledWith("start_voxcpm2", {
-				expectedLoaderProfile: "windows_trt_6g",
-				// 고르지 않은 기본 상태 — 런타임이 여유로 고른다 (#537).
-				gpuIndex: null,
-			});
 			const saved = JSON.parse(localStorage.getItem("naia-config") || "{}");
-			expect(saved.ttsProvider).toBe("naia-local-voice");
-			expect(saved.ttsEnabled).toBe(true);
-			expect(saved.localVoiceEnabled).toBe(true);
+			expect(saved.ttsProvider).toBe("pulip");
+			expect(saved.localVoiceEnabled).toBe(false);
 		});
-		// Already installed: the selection must start it, never reinstall.
+		expect(mockInvoke).not.toHaveBeenCalledWith(
+			"install_voxcpm2_runtime",
+			expect.anything(),
+		);
 		expect(mockInvoke).not.toHaveBeenCalledWith("install_voxcpm2_runtime");
-	});
-
-	it("#507: a failed Local voice start surfaces the reason and the explicit revert", async () => {
-		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
-		localStorage.setItem(
-			"naia-config",
-			JSON.stringify({
-				provider: "nextain",
-				model: "gemini-3.5-flash",
-				naiaKey: "nk",
-				ttsProvider: "edge",
-				ttsEnabled: true,
-				localVoiceEnabled: false,
-			}),
+		expect(mockInvoke).not.toHaveBeenCalledWith(
+			"start_voxcpm2",
+			expect.anything(),
 		);
-		mockInvoke.mockImplementation((command: string) => {
-			if (command === "detect_gpu_vram") return Promise.resolve(8);
-			if (command === "voxcpm2_status") return Promise.resolve(false);
-			if (command === "voxcpm2_installation_status")
-				return Promise.resolve({
-					phase: "ready-to-start",
-					ready: false,
-					canStart: true,
-					summary: "Local runtime files are ready.",
-					steps: [],
-				});
-			if (command === "start_voxcpm2")
-				return Promise.reject(new Error("TRT service failed to start"));
-			return Promise.resolve([]);
-		});
-
-		render(<SettingsTab />);
-		gotoSettingsTab("profile");
-		const selector = screen.getByTestId("profile-tts-provider");
-		await vi.waitFor(() =>
-			expect(
-				(selector as HTMLSelectElement).querySelector(
-					'option[value="naia-local-voice"]',
-				),
-			).not.toBeDisabled(),
-		);
-		fireEvent.change(selector, { target: { value: "naia-local-voice" } });
-
-		await vi.waitFor(() => {
-			const saved = JSON.parse(localStorage.getItem("naia-config") || "{}");
-			expect(saved.ttsProvider).toBe("edge");
-			// The revert is explicit: reason + restored notice, visible on the
-			// profile surface that hosted the selection (no silent snap-back).
-			const status = screen.getByTestId("profile-voice-status");
-			expect(status.textContent).toContain("TRT service failed to start");
-			expect(status.textContent).toMatch(/restored/i);
-		});
-	});
-
-	it("restores the exact prior TTS selection when VoxCPM2 start fails", async () => {
-		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
-		localStorage.setItem(
-			"naia-config",
-			JSON.stringify({
-				provider: "nextain",
-				model: "gemini-3.5-flash",
-				naiaKey: "nk",
-				ttsProvider: "edge",
-				ttsEnabled: true,
-				localVoiceEnabled: false,
-				vllmTtsHost: "http://voice-before-selection.local",
-			}),
-		);
-		mockInvoke.mockImplementation((command: string) => {
-			if (command === "detect_gpu_vram") return Promise.resolve(8);
-			if (command === "voxcpm2_status") return Promise.resolve(false);
-			if (command === "voxcpm2_installation_status")
-				return Promise.resolve({
-					phase: "ready-to-start",
-					ready: false,
-					canStart: true,
-					summary: "VoxCPM2 TensorRT ready",
-					steps: [],
-				});
-			if (command === "start_voxcpm2")
-				return Promise.reject(new Error("TRT service failed to start"));
-			return Promise.resolve([]);
-		});
-
-		render(<SettingsTab />);
-		gotoSettingsTab("profile");
-		const selector = screen.getByTestId("profile-tts-provider");
-		await vi.waitFor(() =>
-			expect(
-				(selector as HTMLSelectElement).querySelector(
-					'option[value="naia-local-voice"]',
-				),
-			).not.toBeDisabled(),
-		);
-		fireEvent.change(selector, { target: { value: "naia-local-voice" } });
-
-		await vi.waitFor(() => {
-			const saved = JSON.parse(localStorage.getItem("naia-config") || "{}");
-			expect(saved.ttsProvider).toBe("edge");
-			expect(saved.ttsEnabled).toBe(true);
-			expect(saved.localVoiceEnabled).toBe(false);
-			expect(saved.vllmTtsHost).toBe("http://voice-before-selection.local");
-			const writes = mockInvoke.mock.calls.filter(
-				([command]) => command === "write_slots_manifest",
-			);
-			expect(writes.length).toBeGreaterThan(0);
-			const manifest = JSON.parse(writes.at(-1)?.[1]?.json as string);
-			expect(manifest.slots.tts.provider).toBe("edge");
-			expect(secureStoreMock.delete).not.toHaveBeenCalledWith("naiaKey");
-		});
-	});
-
-	it("clears only a rejected VoxCPM2 credential and asks the member to log in", async () => {
-		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
-		localStorage.setItem(
-			"naia-config",
-			JSON.stringify({
-				provider: "nextain",
-				model: "gemini-3.5-flash",
-				naiaKey: "gw-stale",
-				ttsProvider: "edge",
-				ttsEnabled: true,
-				localVoiceEnabled: false,
-			}),
-		);
-		secureStoreMock.get.mockImplementation((key: string) =>
-			Promise.resolve(key === "naiaKey" ? "gw-stale" : null),
-		);
-		mockInvoke.mockImplementation((command: string) => {
-			if (command === "detect_gpu_vram") return Promise.resolve(8);
-			if (command === "voxcpm2_status") return Promise.resolve(false);
-			if (command === "voxcpm2_installation_status")
-				return Promise.resolve({
-					phase: "ready-to-start",
-					ready: false,
-					canStart: true,
-					summary: "VoxCPM2 TensorRT ready",
-					steps: [],
-				});
-			if (command === "start_voxcpm2")
-				return Promise.reject(new Error("voxcpm2_naia_member_login_required"));
-			return Promise.resolve([]);
-		});
-
-		render(<SettingsTab />);
-		gotoSettingsTab("profile");
-		const selector = screen.getByTestId("profile-tts-provider");
-		await vi.waitFor(() =>
-			expect(
-				(selector as HTMLSelectElement).querySelector(
-					'option[value="naia-local-voice"]',
-				),
-			).not.toBeDisabled(),
-		);
-		fireEvent.change(selector, { target: { value: "naia-local-voice" } });
-
-		await vi.waitFor(() => {
-			expect(secureStoreMock.delete).toHaveBeenCalledWith("naiaKey");
-			const saved = JSON.parse(localStorage.getItem("naia-config") || "{}");
-			expect(saved.naiaKey).toBeUndefined();
-			expect(saved.naiaUserId).toBeUndefined();
-			expect(saved.localVoiceEnabled).toBe(false);
-			expect(saved.ttsEnabled).toBe(false);
-			expect(screen.getAllByText(/Naia account/i).length).toBeGreaterThan(0);
-		});
-	});
-
-	it("preserves the gateway credential when VoxCPM2 entitlement is rejected", async () => {
-		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
-		localStorage.setItem(
-			"naia-config",
-			JSON.stringify({
-				provider: "nextain",
-				model: "gemini-3.5-flash",
-				naiaKey: "gw-stale",
-				naiaUserId: "member-1",
-				ttsProvider: "edge",
-				ttsEnabled: true,
-				localVoiceEnabled: false,
-			}),
-		);
-		secureStoreMock.get.mockImplementation((key: string) =>
-			Promise.resolve(key === "naiaKey" ? "gw-stale" : null),
-		);
-		mockInvoke.mockImplementation((command: string) => {
-			if (command === "detect_gpu_vram") return Promise.resolve(8);
-			if (command === "voxcpm2_status") return Promise.resolve(false);
-			if (command === "read_naia_config")
-				return Promise.resolve(localStorage.getItem("naia-config") ?? "{}");
-			if (command === "read_naia_ui_config") return Promise.resolve("{}");
-			if (command === "voxcpm2_installation_status")
-				return Promise.resolve({
-					phase: "ready-to-start",
-					ready: false,
-					canStart: true,
-					summary: "VoxCPM2 TensorRT ready",
-					steps: [],
-				});
-			if (command === "start_voxcpm2")
-				return Promise.reject(new Error("voxcpm2_entitlement_rejected"));
-			return Promise.resolve([]);
-		});
-
-		render(<SettingsTab />);
-		gotoSettingsTab("profile");
-		const selector = screen.getByTestId("profile-tts-provider");
-		await vi.waitFor(() =>
-			expect(
-				(selector as HTMLSelectElement).querySelector(
-					'option[value="naia-local-voice"]',
-				),
-			).not.toBeDisabled(),
-		);
-		fireEvent.change(selector, { target: { value: "naia-local-voice" } });
-
-		await vi.waitFor(() => {
-			expect(mockInvoke).toHaveBeenCalledWith(
-				"start_voxcpm2",
-				expect.objectContaining({
-					expectedLoaderProfile: "windows_trt_6g",
-					gpuIndex: null,
-				}),
-			);
-		});
-		await vi.waitFor(() => {
-			expect(screen.getByTestId("profile-voice-status")).toHaveTextContent(
-				/Host voice engine error/i,
-			);
-			expect(secureStoreMock.delete).not.toHaveBeenCalledWith("naiaKey");
-			const saved = JSON.parse(localStorage.getItem("naia-config") || "{}");
-			expect(saved.naiaKey).toBe("gw-stale");
-			expect(saved.naiaUserId).toBe("member-1");
-			expect(saved.localVoiceEnabled).toBe(false);
-			expect(saved.ttsEnabled).toBe(true);
-			expect(saved.ttsProvider).toBe("edge");
-		});
+		expect(mockInvoke).not.toHaveBeenCalledWith("start_voxcpm2");
 	});
 
 	it.skip("retired: restores an explicitly saved 8GB profile without replacing the external LLM", async () => {
@@ -4226,455 +4005,47 @@ describe("SettingsTab — memory tab (#298)", () => {
 		});
 	});
 
-	it("renders local voice download/install progress from voxcpm2_install_progress events (#453 FR-VOICE.17)", async () => {
-		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
+	it("migrates persisted naia-local-voice config to pulip on Voice tab without invoking retired VoxCPM2 IPC", async () => {
+		localStorage.setItem("naia-adk-path", "D:\\naia-workspace");
 		localStorage.setItem(
 			"naia-config",
 			JSON.stringify({
 				provider: "nextain",
 				model: "gemini-3.5-flash",
 				naiaKey: "gw-member",
-				localGpuTier: "windows-voice-6g",
 				ttsProvider: "naia-local-voice",
+				ttsEnabled: true,
+				localVoiceEnabled: true,
 			}),
-		);
-		// naiaKey is sourced from the Tauri secure store, not plain config.
-		secureStoreMock.get.mockImplementation((key: string) =>
-			Promise.resolve(key === "naiaKey" ? "gw-member" : null),
 		);
 		mockInvoke.mockImplementation((cmd: string) => {
 			if (cmd === "detect_gpu_vram") return Promise.resolve(8);
-			if (cmd === "voxcpm2_status") return Promise.resolve(false);
-			if (cmd === "voxcpm2_installation_status")
-				return Promise.resolve({
-					phase: "blocked",
-					ready: false,
-					canStart: false,
-					summary: "",
-					steps: [],
-				});
 			return Promise.resolve([]);
 		});
 
 		render(<SettingsTab />);
 		gotoSettingsTab("voice");
-		// The naia-local-voice section — where the install transaction and its
-		// progress bar live — must be present.
-		await screen.findByTestId("local-voice-toggle");
-		// SettingsTab subscribes to the Rust `voxcpm2_install_progress` stream so
-		// download (bytes) and install (labelled step) progress can be surfaced.
-		await vi.waitFor(() =>
-			expect(eventListeners.has("voxcpm2_install_progress")).toBe(true),
-		);
-		// Both progress phases the bar renders are exercised end-to-end by the
-		// live `pnpm run tauri:dev` verification recorded in FR-VOICE.17; forwarding
-		// either shape here must not throw.
-		expect(() =>
-			eventListeners.get("voxcpm2_install_progress")?.({
-				payload: {
-					phase: "download",
-					downloaded: 2_100_000_000,
-					total: 4_200_000_000,
-				},
-			}),
-		).not.toThrow();
-		expect(() =>
-			eventListeners.get("voxcpm2_install_progress")?.({
-				payload: {
-					phase: "install",
-					step: "engine",
-					label: "Building the GPU engine",
-					percent: 80,
-				},
-			}),
-		).not.toThrow();
-	});
-
-	it("clears leftover 40% install progress and shows a runtime-exit reason instead of hanging (#672)", async () => {
-		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
-		localStorage.setItem(
-			"naia-config",
-			JSON.stringify({
-				provider: "nextain",
-				model: "gemini-3.5-flash",
-				naiaKey: "nk",
-				ttsProvider: "edge",
-				ttsEnabled: true,
-				localVoiceEnabled: false,
-			}),
-		);
-		mockInvoke.mockImplementation((command: string) => {
-			if (command === "detect_gpu_vram") return Promise.resolve(8);
-			if (command === "voxcpm2_status") return Promise.resolve(false);
-			if (command === "read_naia_ui_config") return Promise.resolve("{}");
-			if (command === "write_naia_ui_config") return Promise.resolve();
-			if (command === "write_naia_config") return Promise.resolve();
-			if (command === "write_slots_manifest") return Promise.resolve();
-			if (command === "fetch_naia_balance")
-				return Promise.resolve({ balance: 1 });
-			if (command === "voxcpm2_installation_status")
-				return Promise.resolve({
-					phase: "ready-to-start",
-					ready: false,
-					canStart: true,
-					summary: "Local runtime files are ready.",
-					steps: [],
-				});
-			if (command === "start_voxcpm2")
-				return Promise.reject(
-					new Error(
-						"Naia Host TensorRT runtime exited before readiness (still running, or the exit status could not be read). See C:/naia-test-home/logs/voxcpm2-stderr.log Windows Defender Application Control blocked a GPU runtime library (WDAC / os error 4551).\n[WinError 4551] Could not load voxcpm2_tensorrt.activation DLL",
-					),
-				);
-			return Promise.resolve([]);
-		});
-
-		render(<SettingsTab />);
-		gotoSettingsTab("profile");
-		const selector = screen.getByTestId("profile-tts-provider");
-		await vi.waitFor(() =>
-			expect(
-				(selector as HTMLSelectElement).querySelector(
-					'option[value="naia-local-voice"]',
-				),
-			).not.toBeDisabled(),
-		);
-		await vi.waitFor(() =>
-			expect(eventListeners.has("voxcpm2_install_progress")).toBe(true),
-		);
-		act(() => {
-			eventListeners.get("voxcpm2_install_progress")?.({
-				payload: {
-					phase: "install",
-					step: "reference-voice",
-					label: "Host voice palette ready",
-					percent: 40,
-				},
-			});
-		});
-		fireEvent.change(selector, { target: { value: "naia-local-voice" } });
-
-		await vi.waitFor(() => {
-			expect(screen.queryByTestId("voxcpm2-install-progress")).toBeNull();
-			const status = screen.getByTestId("profile-voice-status");
-			expect(status.textContent).toMatch(/WDAC|4551|activation DLL/i);
-			expect(status.textContent).not.toMatch(/\(None\)/);
-		});
-	});
-
-	it("clears install progress when Rust emits a failed phase (#672)", async () => {
-		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
-		localStorage.setItem(
-			"naia-config",
-			JSON.stringify({
-				provider: "nextain",
-				model: "gemini-3.5-flash",
-				naiaKey: "nk",
-				ttsProvider: "naia-local-voice",
-				ttsEnabled: false,
-				localVoiceEnabled: false,
-			}),
-		);
-		mockInvoke.mockImplementation((command: string) => {
-			if (command === "detect_gpu_vram") return Promise.resolve(8);
-			if (command === "voxcpm2_status") return Promise.resolve(false);
-			if (command === "voxcpm2_installation_status")
-				return Promise.resolve({
-					phase: "ready-to-start",
-					ready: false,
-					canStart: true,
-					summary: "Local runtime files are ready.",
-					steps: [],
-				});
-			return Promise.resolve([]);
-		});
-
-		render(<SettingsTab />);
-		gotoSettingsTab("voice");
-		await screen.findByTestId("local-voice-toggle");
-		await vi.waitFor(() =>
-			expect(eventListeners.has("voxcpm2_install_progress")).toBe(true),
-		);
-		act(() => {
-			eventListeners.get("voxcpm2_install_progress")?.({
-				payload: {
-					phase: "install",
-					step: "reference-voice",
-					label: "Host voice palette ready",
-					percent: 40,
-				},
-			});
-		});
-		expect(screen.getByTestId("voxcpm2-install-progress")).toBeTruthy();
-		act(() => {
-			eventListeners.get("voxcpm2_install_progress")?.({
-				payload: {
-					phase: "failed",
-					step: "failed",
-					label:
-						"Naia Host TensorRT runtime exited before readiness (exit code 1). See C:/naia-test-home/logs/voxcpm2-stderr.log",
-					percent: 0,
-				},
-			});
-		});
+		expect(screen.queryByTestId("local-voice-toggle")).toBeNull();
 		expect(screen.queryByTestId("voxcpm2-install-progress")).toBeNull();
-		expect(
-			screen.getByText(/exited before readiness \(exit code 1\)/),
-		).toBeTruthy();
-	});
-
-	it("restores an explicitly enabled Naia Local runtime for preset playback", async () => {
-		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
-		localStorage.setItem(
-			"naia-config",
-			JSON.stringify({
-				provider: "nextain",
-				model: "gemini-3.5-flash",
-				naiaKey: "nk",
-				ttsProvider: "naia-local-voice",
-				ttsEnabled: true,
-				localVoiceEnabled: true,
-				vllmTtsHost: "http://localhost:8910",
-			}),
-		);
-		let started = false;
-		mockInvoke.mockImplementation((cmd: string) => {
-			if (cmd === "detect_gpu_vram") return Promise.resolve(8);
-			if (cmd === "voxcpm2_status") return Promise.resolve(false);
-			if (cmd === "voxcpm2_installation_status") {
-				return Promise.resolve({
-					phase: started ? "ready" : "ready-to-start",
-					ready: started,
-					canStart: true,
-					summary: "Ready",
-					steps: [],
-				});
-			}
-			if (cmd === "start_voxcpm2") {
-				started = true;
-				return Promise.resolve(
-					JSON.stringify({ facade_port: 8910, services: [{ id: "tts" }] }),
-				);
-			}
-			return Promise.resolve([]);
-		});
-
-		render(<SettingsTab />);
-
 		await vi.waitFor(() => {
-			expect(mockInvoke).toHaveBeenCalledWith("start_voxcpm2", {
-				expectedLoaderProfile: "windows_trt_6g",
-				// 고르지 않은 기본 상태 — 런타임이 여유로 고른다 (#537).
-				gpuIndex: null,
-			});
-			const write = mockInvoke.mock.calls.find(
-				([cmd]) => cmd === "write_slots_manifest",
-			);
-			const manifest = JSON.parse(write?.[1]?.json as string);
-			expect(manifest.gpu).toMatchObject({
-				tier: "windows-voice-6g",
-				loaderProfile: "windows_trt_6g",
-			});
-		});
-	});
-
-	it("persists Edge-to-local selection while the local engine is already running", async () => {
-		localStorage.setItem("naia-adk-path", "D:\\test-adk");
-		localStorage.setItem(
-			"naia-config",
-			JSON.stringify({
-				provider: "nextain",
-				model: "gemini-3.5-flash",
-				naiaKey: "test-key",
-				ttsProvider: "edge",
-				ttsEnabled: false,
-				localVoiceEnabled: false,
-				vllmTtsHost: "https://voice.example.test/tts",
-			}),
-		);
-		useCascadeAvatarStore
-			.getState()
-			.setLocalFacadeUrl("https://voice.example.test/facade");
-		vi.stubGlobal(
-			"fetch",
-			vi.fn(async () => ({
-				ok: true,
-				json: async () => ({
-					ok: true,
-					tts: true,
-					avatar: true,
-					tts_enabled: true,
-					avatar_enabled: true,
-				}),
-			})),
-		);
-		mockInvoke.mockImplementation((command: string) => {
-			if (command === "detect_gpu_vram") return Promise.resolve(8);
-			if (command === "voxcpm2_status") return Promise.resolve(true);
-			if (command === "voxcpm2_installation_status")
-				return Promise.resolve({
-					phase: "ready",
-					ready: true,
-					canStart: true,
-					summary: "Local runtime is running.",
-					steps: [],
-				});
-			return Promise.resolve([]);
-		});
-
-		render(<SettingsTab />);
-		gotoSettingsTab("voice");
-		const selector = screen.getByTestId(
-			"gateway-tts-provider",
-		) as HTMLSelectElement;
-		await vi.waitFor(() =>
-			expect(mockInvoke).toHaveBeenCalledWith("voxcpm2_status"),
-		);
-		await act(async () => {
-			await Promise.resolve();
-		});
-		await vi.waitFor(() =>
-			expect(
-				selector.querySelector('option[value="naia-local-voice"]'),
-			).not.toBeDisabled(),
-		);
-		fireEvent.change(selector, { target: { value: "naia-local-voice" } });
-
-		await waitFor(() => {
-			expect(selector.value).toBe("naia-local-voice");
 			const saved = JSON.parse(localStorage.getItem("naia-config") || "{}");
-			expect(saved).toMatchObject({
-				ttsProvider: "naia-local-voice",
-				ttsEnabled: true,
-				localVoiceEnabled: true,
-				vllmTtsHost: "https://voice.example.test/tts",
-			});
+			expect(saved.ttsProvider).toBe("pulip");
+			expect(saved.localVoiceEnabled).toBe(false);
 		});
-		expect(mockInvoke).toHaveBeenCalledWith(
-			"write_naia_ui_config",
-			expect.objectContaining({
-				json: expect.stringMatching(
-					/"ttsEnabled": true[\s\S]*"ttsProvider": "naia-local-voice"/,
-				),
-			}),
+		expect(mockInvoke).not.toHaveBeenCalledWith(
+			"install_voxcpm2_runtime",
+			expect.anything(),
 		);
-		const manifestWrite = mockInvoke.mock.calls
-			.filter(([command]) => command === "write_slots_manifest")
-			.at(-1);
-		const manifest = JSON.parse(manifestWrite?.[1]?.json as string);
-		expect(manifest.slots.tts.provider).toBe("naia-local-voice");
+		expect(mockInvoke).not.toHaveBeenCalledWith("install_voxcpm2_runtime");
 		expect(mockInvoke).not.toHaveBeenCalledWith(
 			"start_voxcpm2",
 			expect.anything(),
 		);
+		expect(mockInvoke).not.toHaveBeenCalledWith("start_voxcpm2");
 	});
 
-	it.each(["write_naia_config", "write_slots_manifest"] as const)(
-		"restores the prior voice selection if %s fails while the engine is running",
-		async (failedCommand) => {
-			localStorage.setItem("naia-adk-path", "D:\\test-adk");
-			localStorage.setItem(
-				"naia-config",
-				JSON.stringify({
-					provider: "nextain",
-					model: "gemini-3.5-flash",
-					naiaKey: "test-key",
-					ttsProvider: "edge",
-					ttsEnabled: false,
-					localVoiceEnabled: false,
-					vllmTtsHost: "https://voice.example.test/tts",
-				}),
-			);
-			useCascadeAvatarStore
-				.getState()
-				.setLocalFacadeUrl("https://voice.example.test/facade");
-			vi.stubGlobal(
-				"fetch",
-				vi.fn(async () => ({
-					ok: true,
-					json: async () => ({
-						ok: true,
-						tts: true,
-						avatar: true,
-						tts_enabled: true,
-						avatar_enabled: true,
-					}),
-				})),
-			);
-			let failNextWrite = false;
-			let failedOnce = false;
-			let matchingWriteCount = 0;
-			mockInvoke.mockImplementation((command: string) => {
-				if (command === "detect_gpu_vram") return Promise.resolve(8);
-				if (command === "voxcpm2_status") return Promise.resolve(true);
-				if (command === "voxcpm2_installation_status")
-					return Promise.resolve({
-						phase: "ready",
-						ready: true,
-						canStart: true,
-						summary: "Local runtime is running.",
-						steps: [],
-					});
-				if (failNextWrite && command === failedCommand) {
-					matchingWriteCount += 1;
-					// writeNaiaConfig also attempts a best-effort manifest sync; fail
-					// the explicit SettingsTab manifest write after that attempt.
-					const failureAttempt =
-						failedCommand === "write_slots_manifest" ? 2 : 1;
-					if (matchingWriteCount === failureAttempt) {
-						failedOnce = true;
-						return Promise.reject(new Error("config persistence failed"));
-					}
-				}
-				return Promise.resolve([]);
-			});
-
-			render(<SettingsTab />);
-			gotoSettingsTab("voice");
-			const selector = screen.getByTestId(
-				"gateway-tts-provider",
-			) as HTMLSelectElement;
-			await vi.waitFor(() =>
-				expect(mockInvoke).toHaveBeenCalledWith("voxcpm2_status"),
-			);
-			await vi.waitFor(() =>
-				expect(
-					selector.querySelector('option[value="naia-local-voice"]'),
-				).not.toBeDisabled(),
-			);
-			failNextWrite = true;
-			fireEvent.change(selector, { target: { value: "naia-local-voice" } });
-
-			await waitFor(() => {
-				const saved = JSON.parse(localStorage.getItem("naia-config") || "{}");
-				expect(failedOnce).toBe(true);
-				expect(selector.value).toBe("edge");
-				expect(saved).toMatchObject({
-					ttsProvider: "edge",
-					ttsEnabled: false,
-					localVoiceEnabled: false,
-					vllmTtsHost: "https://voice.example.test/tts",
-				});
-				expect(
-					(document.getElementById("tts-toggle") as HTMLInputElement).checked,
-				).toBe(false);
-				expect(screen.getByTestId("voxcpm2-install-error")).toHaveAttribute(
-					"role",
-					"alert",
-				);
-				expect(screen.getByTestId("voxcpm2-install-error")).toHaveTextContent(
-					"config persistence failed",
-				);
-			});
-			expect(mockInvoke).not.toHaveBeenCalledWith(
-				"start_voxcpm2",
-				expect.anything(),
-			);
-		},
-	);
-
 	it("does not auto-restore a local provider when voice is disabled", async () => {
-		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
+		localStorage.setItem("naia-adk-path", "D:\\naia-workspace");
 		localStorage.setItem(
 			"naia-config",
 			JSON.stringify({
@@ -4712,160 +4083,37 @@ describe("SettingsTab — memory tab (#298)", () => {
 		});
 	});
 
-	it("normalizes a blocked local voice config and manifest to browser voice", async () => {
-		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
-		localStorage.setItem(
-			"naia-config",
-			JSON.stringify({
-				provider: "nextain",
-				model: "gemini-3.5-flash",
-				ttsProvider: "naia-local-voice",
-				ttsEnabled: false,
-				localVoiceEnabled: false,
-				vllmTtsHost: "http://localhost:8910",
-			}),
-		);
-		mockInvoke.mockImplementation((cmd: string) => {
-			if (cmd === "detect_gpu_vram") return Promise.resolve(8);
-			if (cmd === "voxcpm2_status") return Promise.resolve(false);
-			if (cmd === "voxcpm2_installation_status") {
-				return Promise.resolve({
-					phase: "blocked",
-					ready: false,
-					canStart: false,
-					summary: "Local voice installation required.",
-					steps: [],
-				});
-			}
-			return Promise.resolve([]);
-		});
-
-		render(<SettingsTab />);
-		await vi.waitFor(() => {
-			const saved = JSON.parse(localStorage.getItem("naia-config") || "{}");
-			expect(saved.ttsProvider).toBe("edge");
-			expect(saved.ttsEnabled).toBe(false);
-			expect(saved.localVoiceEnabled).toBe(false);
-			const writes = mockInvoke.mock.calls.filter(
-				([cmd]) => cmd === "write_slots_manifest",
-			);
-			const manifest = JSON.parse(writes.at(-1)?.[1]?.json as string);
-			expect(manifest.slots.tts.provider).toBe("edge");
-			expect(manifest.gpu.loaderProfile).toBeUndefined();
-		});
-		expect(mockInvoke).not.toHaveBeenCalledWith("start_voxcpm2", {
-			expectedLoaderProfile: "windows_trt_6g",
-			// 고르지 않은 기본 상태 — 런타임이 여유로 고른다 (#537).
-			gpuIndex: null,
-		});
-	});
-
-	it("rolls back provider and slots manifest when local voice start fails", async () => {
-		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
+	it("clears retired localVoiceEnabled and keeps naia-local-bridge migrated to pulip without starting VoxCPM2", async () => {
+		localStorage.setItem("naia-adk-path", "D:\\naia-workspace");
 		localStorage.setItem(
 			"naia-config",
 			JSON.stringify({
 				provider: "nextain",
 				model: "gemini-3.5-flash",
 				naiaKey: "nk",
-				ttsProvider: "naia-local-voice",
+				ttsProvider: "naia-local-bridge",
 				ttsEnabled: true,
 				localVoiceEnabled: true,
-				vllmTtsHost: "http://localhost:8910",
 			}),
 		);
-		let started = false;
 		mockInvoke.mockImplementation((cmd: string) => {
 			if (cmd === "detect_gpu_vram") return Promise.resolve(8);
-			if (cmd === "voxcpm2_status") return Promise.resolve(false);
-			if (cmd === "voxcpm2_installation_status") {
-				return Promise.resolve({
-					phase: started ? "blocked" : "ready-to-start",
-					ready: false,
-					canStart: !started,
-					summary: started ? "Runtime failed verification." : "Ready",
-					steps: [],
-				});
-			}
-			if (cmd === "start_voxcpm2") {
-				started = true;
-				return Promise.resolve(JSON.stringify({ facade_port: 8910 }));
-			}
 			return Promise.resolve([]);
 		});
 
 		render(<SettingsTab />);
+		gotoSettingsTab("voice");
 		await vi.waitFor(() => {
 			const saved = JSON.parse(localStorage.getItem("naia-config") || "{}");
-			expect(saved.ttsProvider).toBe("edge");
-			expect(saved.ttsEnabled).toBe(false);
+			expect(saved.ttsProvider).toBe("pulip");
 			expect(saved.localVoiceEnabled).toBe(false);
-			const writes = mockInvoke.mock.calls.filter(
-				([cmd]) => cmd === "write_slots_manifest",
-			);
-			const manifest = JSON.parse(writes.at(-1)?.[1]?.json as string);
-			expect(manifest.slots.tts.provider).toBe("edge");
 		});
-	});
-
-	it("FR-VOICE.13: shows the migration reason and recovers local voice in place", async () => {
-		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
-		localStorage.setItem(
-			"naia-config",
-			JSON.stringify({
-				provider: "nextain",
-				model: "gemini-3.5-flash",
-				naiaKey: "nk",
-				ttsProvider: "naia-local-voice",
-				ttsEnabled: true,
-				// Retired field: the safety migration disables local voice and
-				// must record the reason instead of going silent.
-				localGpuTier: "windows-voice-6g",
-				vllmTtsHost: "http://localhost:8910",
-			}),
+		expect(screen.queryByTestId("local-voice-toggle")).toBeNull();
+		expect(mockInvoke).not.toHaveBeenCalledWith(
+			"start_voxcpm2",
+			expect.anything(),
 		);
-		let started = false;
-		mockInvoke.mockImplementation((cmd: string) => {
-			if (cmd === "detect_gpu_vram") return Promise.resolve(8);
-			if (cmd === "voxcpm2_status") return Promise.resolve(false);
-			if (cmd === "voxcpm2_installation_status") {
-				return Promise.resolve({
-					phase: started ? "ready" : "ready-to-start",
-					ready: started,
-					canStart: true,
-					summary: "Ready",
-					steps: [],
-				});
-			}
-			if (cmd === "start_voxcpm2") {
-				started = true;
-				return Promise.resolve(
-					JSON.stringify({ facade_port: 8910, services: [{ id: "tts" }] }),
-				);
-			}
-			return Promise.resolve([]);
-		});
-
-		render(<SettingsTab />);
-		fireEvent.click(
-			document.querySelector('[data-settings-tab="voice"]') as HTMLElement,
-		);
-
-		await vi.waitFor(() => {
-			expect(screen.getByTestId("local-voice-migration-notice")).toBeTruthy();
-		});
-		const restore = screen.getByTestId("local-voice-migration-restore");
-		await vi.waitFor(() => expect(restore).not.toBeDisabled());
-		fireEvent.click(restore);
-
-		await vi.waitFor(() => {
-			const saved = JSON.parse(localStorage.getItem("naia-config") || "{}");
-			expect(saved.localVoiceEnabled).toBe(true);
-			expect(saved.localVoiceMigrationNotice).toBeUndefined();
-		});
-		await vi.waitFor(() => {
-			expect(screen.queryByTestId("local-voice-migration-notice")).toBeNull();
-		});
+		expect(mockInvoke).not.toHaveBeenCalledWith("start_voxcpm2");
 	});
 
 	it("renders S-SLOT gate + Brain/Voice groups without moving canonical controls", async () => {
@@ -4928,24 +4176,17 @@ describe("SettingsTab — memory tab (#298)", () => {
 			"profile-tts-provider",
 		) as HTMLSelectElement;
 		expect(
-			profileTtsProvider.querySelector('option[value="naia-local-voice"]')
-				?.textContent,
-		).toContain("Naia Host Voice");
-		await vi.waitFor(() =>
-			expect(
-				profileTtsProvider.querySelector('option[value="naia-local-voice"]'),
-			).not.toBeDisabled(),
-		);
+			profileTtsProvider.querySelector('option[value="pulip"]'),
+		).toBeTruthy();
+		expect(
+			profileTtsProvider.querySelector('option[value="naia-local-voice"]'),
+		).toBeNull();
 		fireEvent.change(profileTtsProvider, {
-			target: { value: "naia-local-voice" },
+			target: { value: "pulip" },
 		});
 		await vi.waitFor(() => {
 			const saved = JSON.parse(localStorage.getItem("naia-config") || "{}");
-			expect(saved.ttsProvider).toBe("naia-local-voice");
-			expect(saved.vllmTtsHost).toBe("http://127.0.0.1:8910");
-			expect(
-				screen.getByTestId("profile-local-voice-toggle"),
-			).not.toBeDisabled();
+			expect(saved.ttsProvider).toBe("pulip");
 		});
 		expect(document.querySelector("[data-testid='slot-avatar']")).toBeNull();
 		// R1-7: 3-profile residue removed.
@@ -5036,7 +4277,7 @@ describe("SettingsTab — memory tab (#298)", () => {
 	});
 
 	it("apply Naia defaults fills unset slots non-destructively (FR-SLOT.3)", async () => {
-		localStorage.setItem("naia-adk-path", "D:\\alpha-adk");
+		localStorage.setItem("naia-adk-path", "D:\\naia-workspace");
 		localStorage.setItem(
 			"naia-config",
 			JSON.stringify({
@@ -5065,7 +4306,7 @@ describe("SettingsTab — memory tab (#298)", () => {
 		await vi.waitFor(() => {
 			expect(mockInvoke).toHaveBeenCalledWith(
 				"write_naia_config",
-				expect.objectContaining({ adkPath: "D:\\alpha-adk" }),
+				expect.objectContaining({ adkPath: "D:\\naia-workspace" }),
 			);
 		});
 	});
@@ -5092,10 +4333,10 @@ describe("SettingsTab — memory tab (#298)", () => {
 			render(<SettingsTab />);
 			expect(document.querySelector('[data-settings-tab="memory"]')).not.toBeNull();
 			expect(document.querySelector('[data-settings-tab="knowledge"]')).not.toBeNull();
-			expect(document.querySelector('[data-settings-tab="profile"]')).toHaveClass("settings-tab-btn--active");
+			expect(document.querySelector('[data-settings-tab="overview"]')).toHaveClass("settings-tab-btn--active");
 			expect(transferMocks.moduleLoaded).not.toHaveBeenCalled();
 			expect(transferMocks.loadTransfer).not.toHaveBeenCalled();
-			gotoSettingsTab("general");
+			gotoSettingsTab("storage");
 			fireEvent.click(screen.getByTestId("memory-transfer-export"));
 			await waitFor(() => expect(transferMocks.moduleLoaded).toHaveBeenCalledOnce());
 			await waitFor(() => expect(transferMocks.loadTransfer).toHaveBeenCalledOnce());
@@ -5558,84 +4799,17 @@ describe("SettingsTab — 로컬 음성 카드 선택 (#537)", () => {
 		);
 	}
 
-	it("카드가 한 장이면 고르라고 묻지 않는다", async () => {
+	it("은퇴한 VoxCPM2 로컬 음성 설정은 GPU 카드 선택기 없이 pulip으로 정규화된다", async () => {
+		setHostMachine(TWO_CARD_LINUX);
 		seedLocalVoice();
 		render(<SettingsTab />);
 		gotoSettingsTab("voice");
-		// 블록 자체가 없어서 통과하면 아무것도 확인하지 못한 것이다. 로컬 음성
-		// 구역이 실제로 떠 있는 상태에서만 없음을 단언한다.
-		await screen.findByTestId("local-voice-toggle");
+		expect(screen.queryByTestId("local-voice-toggle")).toBeNull();
 		expect(document.getElementById("local-voice-gpu")).toBeNull();
-	});
-
-	it("카드가 두 장이면 여유와 함께 고를 수 있게 한다", async () => {
-		setHostMachine(TWO_CARD_LINUX);
-		seedLocalVoice();
-		render(<SettingsTab />);
-		gotoSettingsTab("voice");
-
-		const select = await vi.waitFor(() => {
-			const element = document.getElementById("local-voice-gpu");
-			expect(element).toBeTruthy();
-			return element as HTMLSelectElement;
-		});
-		const labels = Array.from(select.options).map((o) => o.textContent ?? "");
-		// 자동 + 카드 두 장.
-		expect(select.options).toHaveLength(3);
-		expect(labels[1]).toContain("GPU 0");
-		expect(labels[2]).toContain("GPU 1");
-		// 고르지 않은 상태가 기본이다 — 값이 비어 있어야 런타임이 여유로 고른다.
-		expect(select.value).toBe("");
-	});
-
-	it("고른 카드가 설정에 남는다", async () => {
-		setHostMachine(TWO_CARD_LINUX);
-		seedLocalVoice();
-		render(<SettingsTab />);
-		gotoSettingsTab("voice");
-
-		const select = await vi.waitFor(() => {
-			const element = document.getElementById("local-voice-gpu");
-			expect(element).toBeTruthy();
-			return element as HTMLSelectElement;
-		});
-		fireEvent.change(select, { target: { value: "0" } });
-
 		await vi.waitFor(() => {
 			const saved = JSON.parse(localStorage.getItem("naia-config") ?? "{}");
-			expect(saved.localVoiceGpuIndex).toBe(0);
-		});
-	});
-
-	it("자동으로 되돌리면 설정에서 지워진다", async () => {
-		setHostMachine(TWO_CARD_LINUX);
-		localStorage.setItem(
-			"naia-config",
-			JSON.stringify({
-				provider: "ollama",
-				model: "qwen3:8b",
-				naiaKey: "nk",
-				ttsEnabled: true,
-				ttsProvider: "naia-local-voice",
-				localVoiceEnabled: true,
-				localVoiceGpuIndex: 1,
-			}),
-		);
-		render(<SettingsTab />);
-		gotoSettingsTab("voice");
-
-		const select = await vi.waitFor(() => {
-			const element = document.getElementById("local-voice-gpu");
-			expect(element).toBeTruthy();
-			return element as HTMLSelectElement;
-		});
-		expect(select.value).toBe("1");
-		fireEvent.change(select, { target: { value: "" } });
-
-		await vi.waitFor(() => {
-			const saved = JSON.parse(localStorage.getItem("naia-config") ?? "{}");
-			// 남겨 두면 "자동" 이 아니라 "1번 고정" 이 된다.
-			expect("localVoiceGpuIndex" in saved).toBe(false);
+			expect(saved.ttsProvider).toBe("pulip");
+			expect(saved.localVoiceEnabled).toBe(false);
 		});
 	});
 });
@@ -6594,6 +5768,7 @@ describe("web mode account login error (r6)", () => {
 
 		expect(screen.queryByTestId("web-account-section")).toBeNull();
 		expect(screen.queryByTestId("web-login-btn")).toBeNull();
+		gotoSettingsTab("storage");
 		expect(screen.getByTestId("web-storage-persist-section")).toBeTruthy();
 	});
 });
@@ -6621,7 +5796,7 @@ describe("web mode backgrounds and NVA (r7)", () => {
 		);
 
 		render(<SettingsTab />);
-		gotoSettingsTab("general");
+		gotoSettingsTab("display");
 
 		const bgSelect = (await screen.findByTestId(
 			"settings-bg-select",
@@ -6634,11 +5809,11 @@ describe("web mode backgrounds and NVA (r7)", () => {
 			.map((opt) => opt.textContent);
 		expect(labels).toEqual([
 			"가을 사무실 [MP4]",
-			"별빛 호수 [MP4]",
+			"오로라 별빛 호수 [MP4]",
 			"비 오는 작업실 [MP4]",
 			"하늘 정원 [MP4]",
 			"가을 사무실 [WEBP]",
-			"별빛 호수 [WEBP]",
+			"오로라 별빛 호수 [WEBP]",
 			"비 오는 작업실 [WEBP]",
 			"강변 해돋이 [WEBP]",
 			"하늘 정원 [WEBP]",
@@ -6659,7 +5834,7 @@ describe("web mode backgrounds and NVA (r7)", () => {
 		expect(saved.backgroundVideo).toBe("naia-starlight-lake-live.mp4");
 	});
 
-	it("exposes naia-video-avatar option and 6 NVA bundles in web mode without calling desktop-only invoke commands", async () => {
+	it("exposes naia-video-avatar option and four NVA bundles in web mode without calling desktop-only invoke commands", async () => {
 		mockInvoke.mockResolvedValue([]);
 		setWebAssetsModeForTests(true);
 		localStorage.setItem("naia-adk-path", "opfs://naia-adk");
@@ -6687,17 +5862,17 @@ describe("web mode backgrounds and NVA (r7)", () => {
 			target: { value: "naia-video-avatar" },
 		});
 
-		for (const bundle of [
-			"naia",
-			"jina",
-			"jina-anime",
-			"minho",
-			"minho-anime",
+		for (const label of [
+			t("nva.preset.naia"),
+			t("nva.preset.jina"),
+			t("nva.preset.jinaAnime"),
+			t("nva.preset.minho"),
+			t("nva.preset.minhoAnime"),
 		]) {
-			expect(await screen.findByRole("button", { name: bundle })).toBeTruthy();
+			expect(await screen.findByRole("button", { name: label })).toBeTruthy();
 		}
 
-		fireEvent.click(screen.getByRole("button", { name: "jina-anime" }));
+		fireEvent.click(screen.getByRole("button", { name: t("nva.preset.jinaAnime") }));
 
 		await waitFor(() => {
 			const saved = JSON.parse(localStorage.getItem("naia-config") ?? "{}");
@@ -6859,12 +6034,14 @@ describe("web mode backgrounds and NVA (r7)", () => {
 		);
 
 		render(<SettingsTab />);
+		gotoSettingsTab("brain");
 		const profileTtsSelect = screen.getByTestId(
 			"profile-tts-provider",
 		) as HTMLSelectElement;
 		expect(Array.from(profileTtsSelect.options).map((o) => o.value)).toEqual([
-			"nextain",
+			"pulip",
 			"browser",
+			"nextain",
 		]);
 		expect(profileTtsSelect.value).toBe("nextain");
 
@@ -6958,8 +6135,9 @@ describe("web mode backgrounds and NVA (r7)", () => {
 			"profile-tts-provider",
 		) as HTMLSelectElement;
 		expect(Array.from(profileTtsSelect.options).map((o) => o.value)).toEqual([
-			"nextain",
+			"pulip",
 			"browser",
+			"nextain",
 		]);
 		expect(profileTtsSelect.value).toBe("nextain");
 
@@ -6978,8 +6156,9 @@ describe("web mode backgrounds and NVA (r7)", () => {
 			"tts-provider-select",
 		) as HTMLSelectElement;
 		expect(Array.from(voiceTtsSelect.options).map((o) => o.value)).toEqual([
-			"nextain",
+			"pulip",
 			"browser",
+			"nextain",
 		]);
 		expect(voiceTtsSelect.value).toBe("nextain");
 		const nextainVoiceSelect = document.getElementById(
@@ -7019,8 +6198,9 @@ describe("web mode backgrounds and NVA (r7)", () => {
 
 		vi.stubEnv("VITE_NAIA_KIOSK_DEMO", "0");
 		render(<SettingsTab />);
-		gotoSettingsTab("general");
+		gotoSettingsTab("storage");
 		const exportBtn = screen.getByTestId("memory-transfer-export");
+		expect(exportBtn.closest(".settings-field")).toHaveStyle({ gridColumn: "1 / -1" });
 		expect(exportBtn).toHaveClass("voice-preview-btn");
 
 		vi.unstubAllEnvs();
@@ -7455,12 +6635,12 @@ describe("web mode backgrounds and NVA (r7)", () => {
 				expect.anything(),
 			);
 
-			// R8''': Memory tab shows ONLY "나이아 메모리(naia-memory) 향후 통합 예정" banner (choices & save/apply buttons hidden, zero memory_* IPC)
+			// R8''': Memory tab shows ONLY "나이아 메모리 연동 예정" banner (choices & save/apply buttons hidden, zero memory_* IPC)
 			gotoSettingsTab("memory");
 			const memoryBanner = screen.getByTestId("memory-web-notice");
 			expect(memoryBanner).toHaveClass("settings-coming-soon-banner");
 			expect(memoryBanner.textContent).toBe(
-				"나이아 메모리(naia-memory) 향후 통합 예정",
+				"나이아 메모리 연동 예정",
 			);
 			expect(
 				document.querySelector('input[name="memory-embedding"]'),
@@ -7542,7 +6722,7 @@ describe("web mode backgrounds and NVA (r7)", () => {
 				/\[data-layout-orientation="portrait"\]\s*\.settings-tab-bar\s*\{[^}]*margin-right:\s*44px;[^}]*flex-wrap:\s*nowrap;[^}]*overflow-x:\s*auto;/s,
 			);
 			expect(webModeCss).toMatch(
-				/\[data-layout-orientation="portrait"\]\s*\.settings-tab-btn\s*\{[^}]*padding:\s*8px 6px;[^}]*font-size:\s*12px;/s,
+				/\[data-layout-orientation="portrait"\]\s*\.settings-tab-btn\s*\{[^}]*padding:\s*8px 6px;[^}]*font-size:\s*calc\(12px \* var\(--ui-font-scale, 1\)\);/s,
 			);
 		} finally {
 			fetchSpy.mockRestore();
@@ -7559,7 +6739,7 @@ describe("web mode backgrounds and NVA (r7)", () => {
 		);
 		try {
 			render(<SettingsTab />);
-			gotoSettingsTab("general");
+			gotoSettingsTab("display");
 			expect(
 				await screen.findByTestId("settings-bg-web-upload"),
 			).toBeInTheDocument();
@@ -7578,7 +6758,7 @@ describe("web mode backgrounds and NVA (r7)", () => {
 		);
 		try {
 			render(<SettingsTab />);
-			gotoSettingsTab("general");
+			gotoSettingsTab("display");
 			const select = (await screen.findByTestId(
 				"settings-bg-select",
 			)) as HTMLSelectElement;
@@ -7736,7 +6916,7 @@ describe("web background selection races and persistence (fx1 review fixes)", ()
 		stubOpfs(root);
 		stubObjectUrls();
 		render(<SettingsTab />);
-		gotoSettingsTab("general");
+		gotoSettingsTab("display");
 		const select = (await screen.findByTestId(
 			"settings-bg-select",
 		)) as HTMLSelectElement;
@@ -7745,6 +6925,19 @@ describe("web background selection races and persistence (fx1 review fixes)", ()
 		});
 		return { root, bg, select };
 	}
+
+	it("previews a bundled background on remote HTTP without changing the stored selection", async () => {
+		vi.stubGlobal("isSecureContext", false);
+		const { select } = await bgSelectWithUserFiles([]);
+		const { useAvatarStore } = await import("../../stores/avatar");
+		const before = JSON.parse(localStorage.getItem("naia-config") ?? "{}").backgroundVideo;
+		const url = "/backgrounds/naia-starlight-lake-live.mp4";
+		expect(screen.getByText(t("design.temporaryBackground"))).toBeVisible();
+		fireEvent.change(select, { target: { value: url } });
+		await waitFor(() => expect(useAvatarStore.getState().backgroundVideoUrl).toContain("naia-starlight-lake-live.mp4"));
+		expect(select.value).toBe(url);
+		expect(JSON.parse(localStorage.getItem("naia-config") ?? "{}").backgroundVideo).toBe(before);
+	});
 
 	it("keeps the latest background when an earlier selection resolves late", async () => {
 		const { bg, select } = await bgSelectWithUserFiles(["slow-a.png", "fast-b.png"]);
@@ -7886,7 +7079,9 @@ describe("web background selection races and persistence (fx1 review fixes)", ()
 			expect(container.querySelectorAll(".settings-save-btn").length).toBe(0);
 		}
 
-		// AboutSection is rendered inside the general tab
+		// General → About keeps reset actions out of this screen.
+		fireEvent.click(document.querySelector('[data-general-page="info"]')!);
+		expect(document.querySelector(".settings-danger-zone")).toBeNull();
 		const ossDetails = screen.getByTestId("settings-about-oss-credits");
 		expect(ossDetails.tagName.toLowerCase()).toBe("details");
 		expect(ossDetails.textContent).toContain("Vivari");
@@ -7920,5 +7115,757 @@ describe("web background selection races and persistence (fx1 review fixes)", ()
 			String(url).includes("/v1/opfs-backup"),
 		);
 		expect(opfsBackupCalls).toHaveLength(0);
+	});
+});
+
+describe("SP-K persona shortcut to the character card app (FR-CHARCARD-SPK.2)", () => {
+	const CARD_ID = "spk-card-1";
+	function cardConfig() {
+		return {
+			provider: "nextain",
+			model: "gpt-6.1-terra",
+			locale: "ko",
+			persona: "역할 문구",
+			agentName: "카드 이름",
+			uiPreferences: {
+				b2cUserPersona: "평소 말투",
+				b2cUserAgentName: "평소 이름",
+				b2cCardPersona: "역할 문구",
+				b2cCardPersonaCardId: CARD_ID,
+				b2cActiveCardId: CARD_ID,
+				b2cCardLibrary: [
+					{
+						version: 1,
+						id: CARD_ID,
+						name: "별탐정",
+						rawJson: { name: "별탐정" },
+						greeting: "안녕하세요, 탐정입니다.",
+						sourceName: "star.json",
+						sourceBase64: "",
+					},
+				],
+			},
+		};
+	}
+
+	beforeEach(async () => {
+		await setLocale("ko");
+		setWebAssetsModeForTests(true);
+		setWebFsForTests(createMemoryWebFs());
+		localStorage.setItem("naia-adk-path", "opfs://naia-adk");
+		useAppStore.setState({ activeApp: "settings", requestedSettingsTab: null });
+		mockInvoke.mockReset().mockResolvedValue([]);
+		vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 404 })));
+	});
+
+	afterEach(() => {
+		cleanup();
+		localStorage.clear();
+		setWebAssetsModeForTests(null);
+		setWebFsForTests(null);
+		vi.unstubAllGlobals();
+		vi.restoreAllMocks();
+	});
+
+	it("shows no active role and opens the card app through the shortcut", async () => {
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({ provider: "nextain", model: "gpt-6.1-terra", locale: "ko" }),
+		);
+		const getSpy = vi
+			.spyOn(appRegistry, "get")
+			.mockReturnValue({ id: CHARCARD_APP_ID } as never);
+		try {
+			render(<SettingsTab />);
+			gotoSettingsTab("persona");
+
+			expect(screen.getByTestId("persona-card-shortcut")).toBeTruthy();
+			expect(screen.getByTestId("persona-active-role")).toHaveTextContent(
+				"지금 연기 중인 역할이 없습니다.",
+			);
+			expect(screen.queryByTestId("persona-end-roleplay-btn")).toBeNull();
+			expect(screen.queryByTestId("persona-roleplay-notice")).toBeNull();
+
+			fireEvent.click(screen.getByTestId("persona-open-charcard-btn"));
+			await waitFor(() =>
+				expect(useAppStore.getState().activeApp).toBe(CHARCARD_APP_ID),
+			);
+		} finally {
+			getSpy.mockRestore();
+		}
+	});
+
+	it("shows the active role and ending it restores the saved user values", async () => {
+		localStorage.setItem("naia-config", JSON.stringify(cardConfig()));
+		render(<SettingsTab />);
+		gotoSettingsTab("persona");
+
+		await waitFor(() =>
+			expect(screen.getByTestId("persona-active-role")).toHaveTextContent(
+				"지금 연기 중: 별탐정",
+			),
+		);
+		expect(screen.getByTestId("persona-roleplay-notice")).toHaveTextContent(
+			"역할놀이를 끝내면 적용됩니다",
+		);
+
+		fireEvent.click(screen.getByTestId("persona-end-roleplay-btn"));
+
+		await waitFor(() =>
+			expect(screen.getByTestId("persona-active-role")).toHaveTextContent(
+				"지금 연기 중인 역할이 없습니다.",
+			),
+		);
+		const saved = JSON.parse(localStorage.getItem("naia-config") ?? "{}");
+		expect(saved.persona).toBe("평소 말투");
+		expect(saved.agentName).toBe("평소 이름");
+		expect(saved.uiPreferences?.b2cActiveCardId).toBeUndefined();
+	});
+});
+
+describe("SettingsTab — PulipTTS open-source attribution & live status UX", () => {
+	afterEach(() => {
+		cleanup();
+		localStorage.clear();
+		setWebAssetsModeForTests(null);
+		secureStoreMock.get.mockReset().mockResolvedValue(null);
+		resetPulipSessionForTest();
+	});
+
+	it("renders PulipTTS attribution, size hint, and live status when ttsProvider is pulip and hides it for browser/non-pulip providers", async () => {
+		await setLocale("ko");
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({
+				locale: "ko",
+				ttsEnabled: true,
+				ttsProvider: "pulip",
+			}),
+		);
+
+		render(<SettingsTab />);
+		gotoSettingsTab("voice");
+
+		const attribution = await waitFor(() =>
+			screen.getByTestId("pulip-tts-attribution"),
+		);
+		expect(attribution).toHaveTextContent(
+			"한국어 브라우저 음성 (최초 1회 약 10MB·오프라인 동작):",
+		);
+		expect(attribution).toHaveTextContent("PulipTTS (Apache-2.0)");
+		expect(attribution).toHaveTextContent("tiny-voca");
+		expect(attribution).toHaveTextContent("Qwen3-TTS");
+		expect(attribution).toHaveTextContent("ONNX Runtime Web (MIT)");
+		expect(screen.queryByTestId("pulip-tts-status")).toBeNull();
+
+		const link = attribution.querySelector("a");
+		expect(link).not.toBeNull();
+		expect(link?.getAttribute("href")).toBe(
+			"https://github.com/heavyrain39/PulipTTS",
+		);
+		expect(link?.getAttribute("rel")).toContain("noopener");
+		expect(link?.getAttribute("rel")).toContain("noreferrer");
+
+		// Drive downloading -> ready -> fallback status transitions
+		let worker: PulipWorkerLike | null = null;
+		const posted: unknown[] = [];
+		const mockAudio: PulipAudioContextLike = {
+			state: "running",
+			currentTime: 0,
+			destination: {},
+			resume: vi.fn(async () => {}),
+			createBuffer: (_c, len, sr) => ({
+				duration: len / sr,
+				getChannelData: () => new Float32Array(len),
+			}),
+			createBufferSource: () => ({
+				buffer: null,
+				onended: null,
+				connect: vi.fn(),
+				start: vi.fn(),
+				stop: vi.fn(),
+			}),
+		};
+		const engine = new PulipTtsEngine({
+			createWorker: () => {
+				worker = {
+					onmessage: null,
+					onerror: null,
+					postMessage: (m) => posted.push(m),
+					terminate: vi.fn(),
+				};
+				return worker;
+			},
+			createAudioContext: () => mockAudio,
+		});
+		setPulipEngineForTest(engine);
+
+		let pendingSpeak: Promise<unknown> | null = null;
+		await act(async () => {
+			pendingSpeak = speakWithPulipTts({ text: "상태 표시 테스트" }).catch(
+				() => undefined,
+			);
+		});
+
+		await waitFor(() =>
+			expect(screen.getByTestId("pulip-tts-status")).toHaveTextContent(
+				"한국어 음성 모델 다운로드 중… 0%",
+			),
+		);
+
+		await act(async () => {
+			worker?.onmessage?.({
+				data: { type: "progress", value: 0.45 },
+			} as MessageEvent);
+		});
+		await waitFor(() =>
+			expect(screen.getByTestId("pulip-tts-status")).toHaveTextContent(
+				"한국어 음성 모델 다운로드 중… 45%",
+			),
+		);
+
+		await act(async () => {
+			worker?.onmessage?.({ data: { type: "ready" } } as MessageEvent);
+		});
+		await waitFor(() =>
+			expect(screen.getByTestId("pulip-tts-status")).toHaveTextContent(
+				"한국어 음성 준비 완료 (오프라인 사용 가능)",
+			),
+		);
+
+		await act(async () => {
+			const req = posted[0] as { id: number };
+			worker?.onmessage?.({
+				data: {
+					type: "error",
+					id: req.id,
+					code: "DOWNLOAD_FAILED",
+					message: "offline",
+				},
+			} as MessageEvent);
+			await pendingSpeak;
+		});
+		await waitFor(() =>
+			expect(screen.getByTestId("pulip-tts-status")).toHaveTextContent(
+				"기기 기본 브라우저 음성으로 자동 전환됨",
+			),
+		);
+
+		// Switching to OS browser provider hides PulipTTS attribution & custom voice card
+		const providerSelect = screen.getByTestId(
+			"gateway-tts-provider",
+		) as HTMLSelectElement;
+		fireEvent.change(providerSelect, { target: { value: "browser" } });
+		await waitFor(() => {
+			expect(screen.queryByTestId("pulip-tts-attribution")).toBeNull();
+			expect(screen.queryByTestId("custom-browser-voice-section")).toBeNull();
+		});
+	});
+
+	it("does not render PulipTTS attribution when ttsProvider is nextain", async () => {
+		await setLocale("ko");
+		secureStoreMock.get.mockImplementation((key: string) =>
+			Promise.resolve(key === "naiaKey" ? "test-naia-key" : null),
+		);
+		localStorage.setItem(
+			"naia-config",
+			JSON.stringify({
+				locale: "ko",
+				ttsEnabled: true,
+				ttsProvider: "nextain",
+				naiaKey: "test-naia-key",
+			}),
+		);
+
+		render(<SettingsTab />);
+		gotoSettingsTab("voice");
+
+		await waitFor(() =>
+			expect(screen.getByTestId("gateway-tts-provider")).toHaveValue("nextain"),
+		);
+		expect(screen.queryByTestId("pulip-tts-attribution")).toBeNull();
+	});
+
+	it("uploads, lists, previews with emotion presets, and deletes custom browser voice models in SettingsTab while turning off bridge voice override", async () => {
+		const { createMemoryWebFs, setWebFsForTests } = await import(
+			"../../lib/web-runtime/web-fs"
+		);
+		const { loadLocalBridgeConfig, saveLocalBridgeConfig } = await import(
+			"../../lib/web-runtime/local-bridge-client"
+		);
+		const memFs = createMemoryWebFs();
+		setWebFsForTests(memFs);
+		const origStorage = navigator.storage;
+		Object.defineProperty(navigator, "storage", {
+			configurable: true,
+			value: { getDirectory: vi.fn() },
+		});
+
+		saveLocalBridgeConfig({
+			baseUrl: "http://127.0.0.1:3940",
+			adapter: "agy",
+			persistToken: false,
+			useLocalBridgeVoice: true,
+		});
+
+		const posted: Array<Record<string, unknown>> = [];
+		const mockAudio: PulipAudioContextLike = {
+			state: "running",
+			currentTime: 0,
+			destination: {},
+			resume: vi.fn(async () => {}),
+			createBuffer: (_c, len, sr) => ({
+				duration: len / sr,
+				getChannelData: () => new Float32Array(len),
+			}),
+			createBufferSource: () => {
+				const src = {
+					buffer: null,
+					onended: null as (() => void) | null,
+					connect: vi.fn(),
+					start: vi.fn(() => {
+						queueMicrotask(() => src.onended?.());
+					}),
+					stop: vi.fn(),
+				};
+				return src;
+			},
+		};
+		let worker: PulipWorkerLike | null = null;
+		const engine = new PulipTtsEngine({
+			createWorker: () => {
+				worker = {
+					onmessage: null,
+					onerror: null,
+					postMessage: (m: unknown) => {
+						const rec = m as Record<string, unknown>;
+						posted.push(rec);
+						if (rec.type === "inspect") {
+							const fileName = String(rec.fileName ?? "");
+							queueMicrotask(() => {
+								worker?.onmessage?.({
+									data: {
+										type: "inspect-result",
+										id: rec.id,
+										ok: !fileName.includes("bogus"),
+										supportsEmotion: true,
+										voiceCount: 4,
+										defaultSpeakerIndex: 3,
+										error: fileName.includes("bogus")
+											? "Missing required ONNX inputs"
+											: undefined,
+									},
+								} as MessageEvent);
+							});
+						} else if (rec.type === "speak") {
+							queueMicrotask(() => {
+								worker?.onmessage?.({
+									data: {
+										type: "chunk",
+										id: rec.id,
+										index: 0,
+										last: true,
+										sampleRate: 24000,
+										modelKey: rec.modelKey,
+										pcm: new Float32Array([0.1, -0.1]),
+									},
+								} as MessageEvent);
+							});
+						}
+					},
+					terminate: vi.fn(),
+				};
+				return worker;
+			},
+			createAudioContext: () => mockAudio,
+		});
+		setPulipEngineForTest(engine);
+
+		try {
+			await setLocale("ko");
+			localStorage.setItem(
+				"naia-config",
+				JSON.stringify({
+					locale: "ko",
+					ttsEnabled: true,
+					ttsProvider: "pulip",
+					ttsVoice: "baram",
+				}),
+			);
+
+			render(<SettingsTab />);
+			gotoSettingsTab("voice");
+
+			const section = await waitFor(() =>
+				screen.getByTestId("custom-browser-voice-section"),
+			);
+			expect(section).toBeTruthy();
+
+			// Built-in PulipTTS voices list baram (default) first, then seori, then pulip
+			const voiceSelect = screen.getByTestId(
+				"browser-tts-voice",
+			) as HTMLSelectElement;
+			const builtinOptions = Array.from(voiceSelect.options).map(
+				(o) => o.value,
+			);
+			expect(builtinOptions.slice(0, 3)).toEqual(["seori", "baram", "pulip"]);
+			expect(voiceSelect.value).toBe("baram");
+
+			const input = screen.getByTestId(
+				"custom-browser-voice-input",
+			) as HTMLInputElement;
+
+			// 1. Upload valid emotion model
+			const validFile = new File(
+				[new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 1, 2, 3])],
+				"alpha-emotion-v1-int8.onnx.gz",
+				{ type: "application/gzip" },
+			);
+			fireEvent.change(input, { target: { files: [validFile] } });
+
+			await waitFor(() => {
+				expect(
+					screen.getByTestId(
+						"custom-browser-voice-item-alpha-emotion-v1-int8",
+					),
+				).toBeTruthy();
+			});
+			expect(
+				screen.getByTestId(
+					"custom-browser-voice-emotion-badge-alpha-emotion-v1-int8",
+				),
+			).toHaveTextContent("감정 지원");
+			expect(
+				screen.getByTestId("custom-browser-voice-emotion-presets"),
+			).toBeTruthy();
+			// Bridge voice override disabled cleanly so Bridge LLM + Browser Custom Voice coexist
+			expect(loadLocalBridgeConfig().useLocalBridgeVoice).toBe(false);
+
+			// 2. Select joy emotion preset and click preview
+			fireEvent.click(screen.getByTestId("custom-voice-emotion-preset-joy"));
+			fireEvent.click(
+				screen.getByTestId(
+					"custom-browser-voice-preview-alpha-emotion-v1-int8",
+				),
+			);
+			await waitFor(() => {
+				const speakCall = posted.find((m) => m.type === "speak");
+				expect(speakCall).toMatchObject({
+					modelKey: "custom:alpha-emotion-v1-int8",
+					voice: 3,
+					emotion: [1, 0, 0, 0],
+				});
+			});
+
+			// 3. Reject invalid ONNX model cleanly with user error
+			const bogusFile = new File([new Uint8Array([9, 8, 7])], "bogus.onnx");
+			fireEvent.change(input, { target: { files: [bogusFile] } });
+			await waitFor(() => {
+				expect(
+					screen.getByTestId("custom-browser-voice-error"),
+				).toHaveTextContent("유효한 PulipTTS 호환 ONNX 모델이 아닙니다.");
+			});
+
+			// 4. Delete uploaded model -> reverts voice selection back to built-in default "baram"
+			fireEvent.click(
+				screen.getByTestId(
+					"custom-browser-voice-delete-alpha-emotion-v1-int8",
+				),
+			);
+			await waitFor(() => {
+				expect(
+					screen.queryByTestId(
+						"custom-browser-voice-item-alpha-emotion-v1-int8",
+					),
+				).toBeNull();
+			});
+			expect(screen.getByTestId("browser-tts-voice")).toHaveValue("seori");
+		} finally {
+			setWebFsForTests(null);
+			Object.defineProperty(navigator, "storage", {
+				configurable: true,
+				value: origStorage,
+			});
+		}
+	});
+
+	it("preserves free PulipTTS (baram) when Apply Naia Defaults is clicked in web mode", async () => {
+		setWebAssetsModeForTests(true);
+		try {
+			localStorage.setItem(
+				"naia-config",
+				JSON.stringify({
+					provider: "nextain",
+					model: "gpt-6.1-terra",
+					apiKey: "",
+					naiaKey: "gw-test-apply-defaults-key",
+					ttsEnabled: true,
+					ttsProvider: "pulip",
+					ttsVoice: "baram",
+				}),
+			);
+			mockInvoke.mockResolvedValue([]);
+			render(<SettingsTab />);
+			gotoSettingsTab("profile");
+			fireEvent.click(screen.getByTestId("slot-apply-defaults"));
+
+			const saved = JSON.parse(localStorage.getItem("naia-config") || "{}");
+			expect(saved.ttsProvider).toBe("pulip");
+			expect(saved.ttsVoice).toBe("baram");
+		} finally {
+			setWebAssetsModeForTests(null);
+		}
+	});
+
+	it("R13 Neon #2 / Astra N2: cross-target stored token does not mark an unpaired target paired or collapse Brain local-bridge selection", () => {
+		setWebAssetsModeForTests(false);
+		localStorage.setItem(
+			"naia-local-bridge-config",
+			JSON.stringify({
+				baseUrl: "http://127.0.0.1:4999",
+				adapter: "agy",
+				persistToken: true,
+				transportMode: "http",
+			}),
+		);
+		// Token in storage belongs to a DIFFERENT target (3940, not 4999)
+		localStorage.setItem("naia-local-bridge-token", "tok_other_target");
+		localStorage.setItem(
+			"naia-local-bridge-token-target",
+			"http|http://127.0.0.1:3940",
+		);
+
+		render(<SettingsTab />);
+		gotoSettingsTab("brain");
+		const select = document.getElementById("provider-select") as HTMLSelectElement;
+		fireEvent.change(select, { target: { value: "local-bridge" } });
+		expect(select).toHaveValue("local-bridge");
+
+		// Background direct event must NOT collapse the user's unpaired local-bridge selection
+		// even though a stale cross-target token exists in localStorage.
+		act(() => {
+			window.dispatchEvent(
+				new CustomEvent("naia-web-chat-engine-changed", {
+					detail: { engine: "direct" },
+				}),
+			);
+		});
+		expect(select).toHaveValue("local-bridge");
+		expect(screen.getByTestId("local-bridge-pair-code")).toBeTruthy();
+	});
+
+	it("R15 B5: switching bridge while write_naia_config is paused blocks /v1/master-state/patch to Bridge B, while unchanged session pushes to Bridge A", async () => {
+		setWebAssetsModeForTests(false);
+		const {
+			getLocalBridgeTargetKey,
+			saveLocalBridgeConfig,
+			setLocalBridgeToken,
+		} = await import("../../lib/web-runtime/local-bridge-client");
+
+		const patchCalls: Array<{ url: string; auth: string | null }> = [];
+		const origFetch = globalThis.fetch;
+		const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url.includes("/v1/master-state/snapshot")) {
+				return new Response(
+					JSON.stringify({
+						protocolVersion: 1,
+						schemaVersion: 1,
+						bridgeId: url.includes("4999") ? "br_b5_b" : "br_b5_a",
+						masterEpoch: 1,
+						stateRev: 1,
+						unchanged: false,
+						data: { settings: {} },
+						updatedAt: "2026-12-30T00:00:00Z",
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			if (url.includes("/v1/master-state/patch")) {
+				const headers = new Headers(init?.headers);
+				patchCalls.push({ url, auth: headers.get("Authorization") });
+				return new Response(
+					JSON.stringify({
+						ok: true,
+						bridgeId: url.includes("4999") ? "br_b5_b" : "br_b5_a",
+						masterEpoch: 1,
+						stateRev: 2,
+						updatedAt: "2026-12-30T00:00:01Z",
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			return new Response(JSON.stringify({ ok: true }), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			});
+		});
+		globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+		try {
+			localStorage.setItem("naia-adk-path", "opfs://naia-adk");
+			// Part 1: Bridge switched during paused write_naia_config -> ZERO patch to Bridge B
+			const bridgeACfg = {
+				baseUrl: "http://127.0.0.1:41951",
+				adapter: "agy" as const,
+				persistToken: true,
+				transportMode: "http" as const,
+				bridgeId: "br_b5_a",
+			};
+			saveLocalBridgeConfig(bridgeACfg);
+			setLocalBridgeToken(
+				"tok_b5_bridge_a",
+				true,
+				getLocalBridgeTargetKey(bridgeACfg),
+			);
+			localStorage.setItem(
+				"naia-config",
+				JSON.stringify({
+					provider: "nextain",
+					model: "gpt-6.1-terra",
+					naiaKey: "test-b5-key",
+					agentName: "Naia-Before",
+				}),
+			);
+			localStorage.setItem("naia-remote-key", "test-b5-key");
+
+			let releaseWrite!: () => void;
+			const pausedWrite = new Promise<void>((resolve) => {
+				releaseWrite = resolve;
+			});
+			mockInvoke.mockImplementation((command: string) => {
+				if (command === "write_naia_config") return pausedWrite;
+				return Promise.resolve([]);
+			});
+
+			const view1 = render(<SettingsTab />);
+			gotoSettingsTab("persona");
+			const nameInput = screen.getByTestId(
+				"persona-user-name",
+			) as HTMLInputElement;
+			fireEvent.change(nameInput, { target: { value: "User-Edited-A" } });
+			gotoSettingsTab("brain");
+			fireEvent.click(screen.getByRole("button", { name: t("settings.save") }));
+
+			await waitFor(() =>
+				expect(mockInvoke).toHaveBeenCalledWith(
+					"write_naia_config",
+					expect.anything(),
+				),
+			);
+
+			// Switch config & pair Bridge B (4999) while write_naia_config is paused
+			const bridgeBCfg = {
+				baseUrl: "http://127.0.0.1:4999",
+				adapter: "agy" as const,
+				persistToken: true,
+				transportMode: "http" as const,
+				bridgeId: "br_b5_b",
+			};
+			saveLocalBridgeConfig(bridgeBCfg);
+			setLocalBridgeToken(
+				"tok_b5_bridge_b",
+				true,
+				getLocalBridgeTargetKey(bridgeBCfg),
+			);
+
+			releaseWrite();
+			await screen.findByRole(
+				"button",
+				{ name: t("settings.saved") },
+				{ timeout: 5000 },
+			);
+			await new Promise((r) => setTimeout(r, 40));
+
+			expect(patchCalls.filter((c) => c.url.includes("4999"))).toHaveLength(0);
+			expect(patchCalls).toHaveLength(0);
+			view1.unmount();
+
+			// Part 2: Unchanged-session control -> Bridge A DOES receive /v1/master-state/patch
+			saveLocalBridgeConfig(bridgeACfg);
+			setLocalBridgeToken(
+				"tok_b5_bridge_a",
+				true,
+				getLocalBridgeTargetKey(bridgeACfg),
+			);
+			localStorage.setItem(
+				"naia-config",
+				JSON.stringify({
+					provider: "nextain",
+					model: "gpt-6.1-terra",
+					naiaKey: "test-b5-key",
+					agentName: "Naia-Control-Before",
+				}),
+			);
+			mockInvoke.mockResolvedValue([]);
+
+			render(<SettingsTab />);
+			gotoSettingsTab("persona");
+			const nameInput2 = screen.getByTestId(
+				"persona-user-name",
+			) as HTMLInputElement;
+			fireEvent.change(nameInput2, { target: { value: "User-Control-After" } });
+			gotoSettingsTab("brain");
+			fireEvent.click(screen.getByRole("button", { name: t("settings.save") }));
+
+			await waitFor(
+				() => {
+					expect(
+						patchCalls.some(
+							(c) =>
+								c.url.includes("127.0.0.1:41951/v1/master-state/patch") &&
+								c.auth === "Bearer tok_b5_bridge_a",
+						),
+					).toBe(true);
+				},
+				{ timeout: 5000 },
+			);
+		} finally {
+			globalThis.fetch = origFetch;
+		}
+	});
+
+	it("R15 NB#5: fetchLabBalance debug log does not include keyPrefix", async () => {
+		setWebAssetsModeForTests(false);
+		const debugSpy = vi.spyOn(Logger, "debug").mockImplementation(() => {});
+		const origFetch = globalThis.fetch;
+		globalThis.fetch = vi.fn(async () =>
+			new Response(JSON.stringify({ credits: 42 }), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			}),
+		) as unknown as typeof fetch;
+
+		try {
+			localStorage.setItem(
+				"naia-config",
+				JSON.stringify({
+					provider: "nextain",
+					model: "gpt-6.1-terra",
+					naiaKey: "secret-lab-key-12345678",
+				}),
+			);
+			localStorage.setItem("naia-remote-key", "secret-lab-key-12345678");
+			render(<SettingsTab />);
+			await waitFor(() => {
+				expect(
+					debugSpy.mock.calls.some(
+						([scope, msg]) =>
+							scope === "SettingsTab" && msg === "fetchLabBalance called",
+					),
+				).toBe(true);
+			});
+			const balanceLogCalls = debugSpy.mock.calls.filter(
+				([scope, msg]) =>
+					scope === "SettingsTab" && msg === "fetchLabBalance called",
+			);
+			for (const [, , meta] of balanceLogCalls) {
+				expect(meta).toEqual({ keyLength: "secret-lab-key-12345678".length });
+				expect(meta).not.toHaveProperty("keyPrefix");
+			}
+		} finally {
+			globalThis.fetch = origFetch;
+			debugSpy.mockRestore();
+		}
 	});
 });

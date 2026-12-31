@@ -1,5 +1,11 @@
+import { isPaidStoreOnlyApp } from "../../lib/app-catalog-ids";
 import { getLocale } from "../../lib/i18n";
 import { Logger } from "../../lib/logger";
+import {
+	getWebAuthenticatedUserId,
+	WEB_REMOTE_KEY_STORAGE_KEY,
+	WEB_REMOTE_USER_ID_STORAGE_KEY,
+} from "../../lib/web-runtime/web-auth";
 import {
 	MAX_APP_STORAGE_KEY_CHARS,
 	MAX_APP_STORAGE_VALUE_CHARS,
@@ -24,13 +30,37 @@ function validRequestId(value: unknown): value is string {
 	return typeof value === "string" && /^[\w-]{1,100}$/.test(value);
 }
 
+export interface InstalledAppHostBridgeOptions {
+	accountId?: string;
+}
+
 /** Permission-scoped iframe to Shell requests. */
 export function installInstalledAppHostBridge(
 	frame: HTMLIFrameElement,
 	frameSrc: string,
 	appId: string,
 	permissions: readonly string[],
+	options?: InstalledAppHostBridgeOptions,
 ): () => void {
+	const isPaidApp = isPaidStoreOnlyApp(appId);
+	const boundAccountId = isPaidApp
+		? options?.accountId !== undefined
+			? options.accountId.trim() || undefined
+			: getWebAuthenticatedUserId()
+		: undefined;
+	let paidHandleStale = false;
+	const checkPaidStorageAuth = (): "ok" | "unauthorized" | "auth_required" => {
+		if (!isPaidApp) return "ok";
+		const liveAccountId = getWebAuthenticatedUserId();
+		if (paidHandleStale || liveAccountId !== boundAccountId) {
+			paidHandleStale = true;
+			return "unauthorized";
+		}
+		if (!boundAccountId) {
+			return "auth_required";
+		}
+		return "ok";
+	};
 	const target = frame.contentWindow;
 	if (!target) return () => {};
 	let origin: string;
@@ -60,7 +90,8 @@ export function installInstalledAppHostBridge(
 		permissions.includes("locale") && send({ type: CHILD_LOCALE, locale: getLocale() });
 
 	// R11: sandboxed apps cannot open their own IndexedDB; the shell stores
-	// their data in its own database under this app id only.
+	// their data in its own database under this app id (free apps) or
+	// account + app id (paid store-only apps).
 	const handleStorage = async (message: {
 		id: string;
 		op?: unknown;
@@ -73,6 +104,11 @@ export function installInstalledAppHostBridge(
 			reply({ ok: false, error: "permission_denied" });
 			return;
 		}
+		const authStatus = checkPaidStorageAuth();
+		if (authStatus !== "ok") {
+			reply({ ok: false, error: authStatus });
+			return;
+		}
 		const storage = getInstalledAppStorage();
 		const op = message.op;
 		const key = message.key;
@@ -82,7 +118,13 @@ export function installInstalledAppHostBridge(
 			key.length <= MAX_APP_STORAGE_KEY_CHARS;
 		try {
 			if (op === "keys") {
-				reply({ ok: true, keys: await storage.keys(appId) });
+				const keys = await storage.keys(appId, boundAccountId);
+				const postAuth = checkPaidStorageAuth();
+				if (postAuth !== "ok") {
+					reply({ ok: false, error: postAuth });
+					return;
+				}
+				reply({ ok: true, keys });
 				return;
 			}
 			if (!validKey) {
@@ -90,9 +132,20 @@ export function installInstalledAppHostBridge(
 				return;
 			}
 			if (op === "get") {
-				reply({ ok: true, value: (await storage.get(appId, key)) ?? null });
+				const value = (await storage.get(appId, key, boundAccountId)) ?? null;
+				const postAuth = checkPaidStorageAuth();
+				if (postAuth !== "ok") {
+					reply({ ok: false, error: postAuth });
+					return;
+				}
+				reply({ ok: true, value });
 			} else if (op === "delete") {
-				await storage.delete(appId, key);
+				await storage.delete(appId, key, boundAccountId);
+				const postAuth = checkPaidStorageAuth();
+				if (postAuth !== "ok") {
+					reply({ ok: false, error: postAuth });
+					return;
+				}
 				reply({ ok: true });
 			} else if (op === "set") {
 				let size: number;
@@ -106,7 +159,12 @@ export function installInstalledAppHostBridge(
 					reply({ ok: false, error: "too_large" });
 					return;
 				}
-				await storage.set(appId, key, message.value ?? null);
+				await storage.set(appId, key, message.value ?? null, boundAccountId);
+				const postAuth = checkPaidStorageAuth();
+				if (postAuth !== "ok") {
+					reply({ ok: false, error: postAuth });
+					return;
+				}
 				reply({ ok: true });
 			} else {
 				reply({ ok: false, error: "invalid_op" });
@@ -134,6 +192,10 @@ export function installInstalledAppHostBridge(
 			return;
 		const message = event.data;
 		if (!message || typeof message !== "object") return;
+		if (message.type === "naia-app:ready" && message.appId === appId) {
+			postLocale();
+			return;
+		}
 		if (
 			message.type === "naia-app:speak" ||
 			message.type === "naia-app:speak-cancel"
@@ -278,12 +340,29 @@ export function installInstalledAppHostBridge(
 			error: detail.error,
 		});
 	};
+	const onAuthChanged = () => {
+		if (isPaidApp) paidHandleStale = true;
+	};
+	const onAuthStorage = (event: StorageEvent) => {
+		if (
+			isPaidApp &&
+			(event.key === null ||
+				event.key === WEB_REMOTE_KEY_STORAGE_KEY ||
+				event.key === WEB_REMOTE_USER_ID_STORAGE_KEY)
+		) {
+			paidHandleStale = true;
+		}
+	};
 	frame.addEventListener("load", onLoad);
 	window.addEventListener("message", onMessage);
 	window.addEventListener("naia:locale-change", onShellLocale);
 	window.addEventListener("naia-config-changed", onShellLocale);
 	window.addEventListener(INSTALLED_APP_RESPONSE_EVENT, onReply);
 	window.addEventListener(INSTALLED_APP_SPEECH_RESULT_EVENT, onSpeechResult);
+	if (isPaidApp) {
+		window.addEventListener("naia-web-auth-changed", onAuthChanged);
+		window.addEventListener("storage", onAuthStorage);
+	}
 	postLocale();
 	return () => {
 		frame.removeEventListener("load", onLoad);
@@ -295,6 +374,10 @@ export function installInstalledAppHostBridge(
 			INSTALLED_APP_SPEECH_RESULT_EVENT,
 			onSpeechResult,
 		);
+		if (isPaidApp) {
+			window.removeEventListener("naia-web-auth-changed", onAuthChanged);
+			window.removeEventListener("storage", onAuthStorage);
+		}
 		for (const requestId of pendingSpeech.keys())
 			window.dispatchEvent(
 				new CustomEvent(INSTALLED_APP_CANCEL_EVENT, { detail: { appId, requestId } }),

@@ -2,10 +2,6 @@ import type { AppConfig, TtsProviderId } from "../config";
 import { getLocale } from "../i18n";
 import { isKioskDemo } from "../kiosk-demo/flag";
 import { readCachedLabCredits } from "../lab-balance";
-import {
-	getLocalBridgeToken,
-	loadLocalBridgeConfig,
-} from "../web-runtime/local-bridge-client";
 import { usesWebAgentCore } from "../web-runtime/mas-web-core";
 import { isValidWebAuthKey } from "../web-runtime/web-auth";
 import { getDefaultDragonVoiceForLocale } from "./dragon-voice-defaults";
@@ -56,7 +52,7 @@ export interface ResolveEffectiveTtsProviderOptions {
 	/**
 	 * Explicit credit balance override (in normalized credits).
 	 * When omitted, consults `readCachedLabCredits(Infinity)`: if known `<= 0`,
-	 * falls back to `"browser"` so zero-credit web sessions still speak without HTTP 402 errors.
+	 * falls back to `"pulip"` so zero-credit web sessions still speak without HTTP 402 errors.
 	 */
 	knownCredits?: number | null;
 	/**
@@ -69,13 +65,15 @@ export interface ResolveEffectiveTtsProviderOptions {
  * Resolve the effective pipeline TTS provider across Desktop, Kiosk Demo, and Official Web SaaS modes.
  *
  * - Kiosk Demo (`isKioskDemo()`): honors `config.ttsProvider` or defaults to `"nextain"`.
- * - Official Web SaaS (`isWebMode() && !isKioskDemo()`):
- *   - Honors explicit `"browser"` selection.
- *   - Uses gateway cloud TTS (`"nextain"`, `/v1/audio/speech` + NVA mouth sync) whenever a valid
- *     authenticated `naiaKey` is present and cached credits are not known to be exhausted (`<= 0`),
- *     even if a synced workspace config carried a desktop-only provider (`"edge"`, `"naia-local-voice"`, `"vllm"`).
- *   - Falls back to `"browser"` (`speechSynthesis`) when logged out or out of credits.
- * - Desktop (`!isWebMode()`): honors `config.ttsProvider` or defaults to `"edge"`.
+ * - Official Web SaaS (`usesWebAgentCore() && !isKioskDemo()`):
+ *   - Honors explicit `"pulip"` (PulipTTS free browser ONNX) or `"browser"` (OS SpeechSynthesis) selection.
+ *   - Defaults to `"pulip"` when `config.ttsProvider` is unset or a desktop-only provider
+ *     (`"edge"`, `"naia-local-voice"`, `"vllm"`).
+ *   - Uses gateway cloud TTS (`"nextain"`, `/v1/audio/speech` + NVA mouth sync) only when
+ *     explicitly selected (`config.ttsProvider === "nextain"`), a valid authenticated `naiaKey`
+ *     is present, and cached credits are not known to be exhausted (`<= 0`); otherwise falls
+ *     back to `"pulip"`.
+ * - Desktop (`!usesWebAgentCore()`): honors `config.ttsProvider` or defaults to `"edge"`.
  */
 export function resolveEffectiveTtsProvider(
 	config: Pick<AppConfig, "ttsProvider">,
@@ -83,41 +81,46 @@ export function resolveEffectiveTtsProvider(
 	opts?: ResolveEffectiveTtsProviderOptions,
 ): TtsProviderId {
 	if (isKioskDemo()) {
+		if (
+			config.ttsProvider === "naia-local-voice" ||
+			config.ttsProvider === "naia-local-bridge"
+		) {
+			return "nextain";
+		}
 		return config.ttsProvider || "nextain";
 	}
 
-	if (!opts?.ignoreBridge) {
-		const bridgeCfg = loadLocalBridgeConfig();
-		const hasBridgeToken = Boolean(getLocalBridgeToken());
-		if (
-			hasBridgeToken &&
-			(bridgeCfg.useLocalBridgeVoice ||
-				config.ttsProvider === "naia-local-bridge")
-		) {
-			return "naia-local-bridge";
-		}
+	// VoxCPM2 local / bridge TTS providers are research-only and retired from
+	// service routing; persisted legacy selections fall back cleanly to PulipTTS.
+	if (
+		config.ttsProvider === "naia-local-voice" ||
+		config.ttsProvider === "naia-local-bridge"
+	) {
+		return "pulip";
+	}
+
+	// Explicit `"pulip"` or `"browser"` selection (including custom OPFS/Bridge ONNX voices)
+	// must NEVER be silently overridden back to `"nextain"`.
+	if (config.ttsProvider === "pulip" || config.ttsProvider === "browser") {
+		return config.ttsProvider;
 	}
 
 	if (usesWebAgentCore()) {
-		if (config.ttsProvider === "browser") {
-			return "browser";
+		if (config.ttsProvider === "nextain") {
+			const trimmedKey = resolvedNaiaKey?.trim() ?? "";
+			if (!isValidWebAuthKey(trimmedKey)) {
+				return "pulip";
+			}
+			const credits =
+				opts?.knownCredits !== undefined
+					? opts.knownCredits
+					: (readCachedLabCredits(Number.POSITIVE_INFINITY)?.value ?? null);
+			if (credits !== null && credits <= 0) {
+				return "pulip";
+			}
+			return "nextain";
 		}
-		const trimmedKey = resolvedNaiaKey?.trim() ?? "";
-		if (!isValidWebAuthKey(trimmedKey)) {
-			return "browser";
-		}
-		const credits =
-			opts?.knownCredits !== undefined
-				? opts.knownCredits
-				: (readCachedLabCredits(Number.POSITIVE_INFINITY)?.value ?? null);
-		if (credits !== null && credits <= 0) {
-			return "browser";
-		}
-		return "nextain";
-	}
-
-	if (config.ttsProvider === "naia-local-bridge") {
-		return "edge";
+		return "pulip";
 	}
 
 	return config.ttsProvider || "edge";
