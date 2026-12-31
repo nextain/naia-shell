@@ -325,6 +325,9 @@ describe("ui-chat-core shared React UI components", () => {
 
 		expect(screen.getByTestId("chat-voice-button")).toBeTruthy();
 		expect(screen.getByTestId("chat-attachment-bar")).toBeTruthy();
+		expect(
+			screen.getByTestId("chat-core").getAttribute("data-app-id"),
+		).toBe("land.naia.word");
 
 		fireEvent.change(screen.getByTestId("chat-composer-input"), {
 			target: { value: "Update table" },
@@ -395,6 +398,9 @@ describe("ui-chat-core shared React UI components", () => {
 		expect(screen.getByTestId("chat-voice-button")).toBeTruthy();
 		expect(screen.queryByTestId("chat-dlp-watermark")).toBeNull();
 		expect(screen.queryByTestId("chat-attachment-bar")).toBeNull();
+		expect(
+			screen.getByTestId("chat-core").getAttribute("data-app-id"),
+		).toBe("land.naia.app");
 	});
 
 	it("ChatCore disables composer during awaiting_approval, commits resolved approval turns to history, and preserves Turn 1 across Turn 2", async () => {
