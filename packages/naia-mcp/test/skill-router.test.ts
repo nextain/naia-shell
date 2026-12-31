@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { SkillRouter } from "../src/skill-router.js";
 
 const tempDirs: string[] = [];
@@ -138,6 +138,135 @@ describe("SkillRouter", () => {
 		expect(approved.ok).toBe(true);
 		expect(approved.blocked).toBe(false);
 		expect(approved.content).toContain("Secret external instructions.");
+	});
+
+	it("never reads external skill body bytes during search() or blocked load()", async () => {
+		const root = await makeTempDir();
+		const externalDir = path.join(root, "external");
+		const withFmDir = path.join(externalDir, "ext-with-fm");
+		const noFmDir = path.join(externalDir, "ext-no-fm");
+		await fs.mkdir(withFmDir, { recursive: true });
+		await fs.mkdir(noFmDir, { recursive: true });
+
+		const bodySentinelFm = "BODY_SENTINEL_WITH_FRONTMATTER_NEVER_READ";
+		const bodySentinelNoFm = "BODY_SENTINEL_NO_FRONTMATTER_NEVER_READ";
+		const withFmPath = path.join(withFmDir, "SKILL.md");
+		const noFmPath = path.join(noFmDir, "SKILL.md");
+
+		await fs.writeFile(
+			withFmPath,
+			[
+				"---",
+				"name: External With FM",
+				"description: Safe frontmatter metadata",
+				"triggers: [extfm]",
+				"---",
+				"# External With FM",
+				"P".repeat(5000),
+				bodySentinelFm,
+			].join("\n"),
+			"utf8",
+		);
+
+		await fs.writeFile(
+			noFmPath,
+			["# External No FM", bodySentinelNoFm, "Q".repeat(5000)].join("\n"),
+			"utf8",
+		);
+
+		const withFmReal = await fs.realpath(withFmPath);
+		const noFmReal = await fs.realpath(noFmPath);
+
+		const router = new SkillRouter({
+			skillRoots: [{ dir: externalDir, trustLevel: "external" }],
+		});
+
+		const readBytesByFile = new Map<string, number>();
+		const readChunksByFile = new Map<string, Buffer[]>();
+		const originalOpen = fs.open.bind(fs);
+
+		const openSpy = vi.spyOn(fs, "open").mockImplementation(async (filePath, flags, mode) => {
+			const handle = await originalOpen(filePath, flags, mode);
+			const key = String(filePath);
+			const origRead = handle.read.bind(handle);
+			handle.read = (async (
+				buffer: NodeJS.ArrayBufferView,
+				offset?: number,
+				length?: number,
+				position?: number | null,
+			) => {
+				const res = await origRead(buffer, offset, length, position);
+				if (res.bytesRead > 0) {
+					readBytesByFile.set(key, (readBytesByFile.get(key) ?? 0) + res.bytesRead);
+					const bufSlice = Buffer.from(
+						buffer.buffer,
+						buffer.byteOffset + (offset ?? 0),
+						res.bytesRead,
+					);
+					const existing = readChunksByFile.get(key) ?? [];
+					existing.push(Buffer.from(bufSlice));
+					readChunksByFile.set(key, existing);
+				}
+				return res;
+			}) as typeof handle.read;
+			return handle;
+		});
+
+		try {
+			const searchRes = await router.search({ query: "ext" });
+			expect(searchRes.totalIndexed).toBe(2);
+			expect(JSON.stringify(searchRes)).not.toContain(bodySentinelFm);
+			expect(JSON.stringify(searchRes)).not.toContain(bodySentinelNoFm);
+
+			// No-frontmatter external skill: strictly <= 5 bytes read
+			expect(readBytesByFile.get(noFmReal)).toBeLessThanOrEqual(5);
+			const noFmRaw = Buffer.concat(readChunksByFile.get(noFmReal) ?? []).toString("utf8");
+			expect(noFmRaw).not.toContain(bodySentinelNoFm);
+
+			// With-frontmatter external skill: bounded by frontmatter header (<< 4096), never reaches body sentinel
+			expect(readBytesByFile.get(withFmReal)).toBeLessThanOrEqual(5 + 256);
+			const withFmRaw = Buffer.concat(readChunksByFile.get(withFmReal) ?? []).toString("utf8");
+			expect(withFmRaw).not.toContain(bodySentinelFm);
+
+			// Reset counters and verify blocked load() also never reads body bytes
+			readBytesByFile.clear();
+			readChunksByFile.clear();
+
+			const blockedFm = await router.load({ id: "ext-with-fm", allowExternal: false });
+			expect(blockedFm.ok).toBe(false);
+			expect(blockedFm.blocked).toBe(true);
+			expect(blockedFm.reason).toBe("external_skill_requires_approval");
+			expect(readBytesByFile.get(withFmReal)).toBeLessThanOrEqual(5 + 256);
+			expect(readBytesByFile.get(noFmReal)).toBeLessThanOrEqual(5);
+			expect(
+				Buffer.concat(readChunksByFile.get(withFmReal) ?? []).toString("utf8"),
+			).not.toContain(bodySentinelFm);
+
+			readBytesByFile.clear();
+			readChunksByFile.clear();
+
+			const blockedNoFm = await router.load({ id: "ext-no-fm", allowExternal: false });
+			expect(blockedNoFm.ok).toBe(false);
+			expect(blockedNoFm.blocked).toBe(true);
+			expect(blockedNoFm.reason).toBe("external_skill_requires_approval");
+			expect(readBytesByFile.get(noFmReal)).toBeLessThanOrEqual(5);
+			expect(
+				Buffer.concat(readChunksByFile.get(noFmReal) ?? []).toString("utf8"),
+			).not.toContain(bodySentinelNoFm);
+		} finally {
+			openSpy.mockRestore();
+		}
+
+		// Approved load reads and returns the full body cleanly
+		const approvedFm = await router.load({ id: "ext-with-fm", allowExternal: true });
+		expect(approvedFm.ok).toBe(true);
+		expect(approvedFm.blocked).toBe(false);
+		expect(approvedFm.content).toContain(bodySentinelFm);
+
+		const approvedNoFm = await router.load({ id: "ext-no-fm", allowExternal: true });
+		expect(approvedNoFm.ok).toBe(true);
+		expect(approvedNoFm.blocked).toBe(false);
+		expect(approvedNoFm.content).toContain(bodySentinelNoFm);
 	});
 
 	it("skips symlink escapes and sensitive directories", async () => {

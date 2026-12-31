@@ -407,47 +407,49 @@ export class MemoryStore {
 			throw new Error(`Cannot import non-org namespace "${bundle.namespace}"`);
 		}
 
-		const existing = await this.loadNamespaceEntries(bundle.namespace);
-		const byId = new Map<string, MemoryEntry>();
-		for (const item of existing) {
-			byId.set(item.id, item);
-		}
-
-		let imported = 0;
-		let skipped = 0;
-
-		for (const incoming of bundle.entries) {
-			if (
-				!incoming ||
-				incoming.namespace !== bundle.namespace ||
-				isPrivateSourcePath(incoming.sourcePath)
-			) {
-				skipped += 1;
-				continue;
+		return this.withNamespaceLock(bundle.namespace, async () => {
+			const existing = await this.loadNamespaceEntries(bundle.namespace);
+			const byId = new Map<string, MemoryEntry>();
+			for (const item of existing) {
+				byId.set(item.id, item);
 			}
 
-			const current = byId.get(incoming.id);
-			if (current && current.updatedAt >= incoming.updatedAt) {
-				skipped += 1;
-				continue;
+			let imported = 0;
+			let skipped = 0;
+
+			for (const incoming of bundle.entries) {
+				if (
+					!incoming ||
+					incoming.namespace !== bundle.namespace ||
+					isPrivateSourcePath(incoming.sourcePath)
+				) {
+					skipped += 1;
+					continue;
+				}
+
+				const current = byId.get(incoming.id);
+				if (current && current.updatedAt >= incoming.updatedAt) {
+					skipped += 1;
+					continue;
+				}
+
+				byId.set(incoming.id, {
+					...incoming,
+					content: maskSecrets(incoming.content),
+					tags: Array.isArray(incoming.tags) ? incoming.tags : [],
+				});
+				imported += 1;
 			}
 
-			byId.set(incoming.id, {
-				...incoming,
-				content: maskSecrets(incoming.content),
-				tags: Array.isArray(incoming.tags) ? incoming.tags : [],
-			});
-			imported += 1;
-		}
+			const merged = Array.from(byId.values());
+			await this.persistNamespaceEntries(bundle.namespace, merged);
 
-		const merged = Array.from(byId.values());
-		await this.persistNamespaceEntries(bundle.namespace, merged);
-
-		return {
-			namespace: bundle.namespace,
-			imported,
-			skipped,
-			total: merged.length,
-		};
+			return {
+				namespace: bundle.namespace,
+				imported,
+				skipped,
+				total: merged.length,
+			};
+		});
 	}
 }

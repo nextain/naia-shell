@@ -331,6 +331,63 @@ async function readUpToBytes(filePath: string, maxBytes: number): Promise<{ buf:
 	}
 }
 
+async function readFrontmatterHeaderOnly(filePath: string, maxHeaderBytes = 4096): Promise<string> {
+	const fh = await fs.open(filePath, "r");
+	try {
+		// Step 1: Read only the first 5 bytes to detect opening "---\n" or "---\r\n"
+		const prefixBuf = Buffer.alloc(5);
+		let prefixRead = 0;
+		while (prefixRead < 5) {
+			const { bytesRead } = await fh.read(prefixBuf, prefixRead, 5 - prefixRead, prefixRead);
+			if (bytesRead === 0) break;
+			prefixRead += bytesRead;
+		}
+		const prefix = prefixBuf.subarray(0, prefixRead).toString("utf8");
+		let openingLen = 0;
+		if (prefix.startsWith("---\r\n")) {
+			openingLen = 5;
+		} else if (prefix.startsWith("---\n")) {
+			openingLen = 4;
+		} else {
+			return "";
+		}
+
+		// Step 2: Incrementally read small chunks until the closing frontmatter delimiter
+		const chunks: Buffer[] = [prefixBuf.subarray(0, prefixRead)];
+		let totalRead = prefixRead;
+		const chunkSize = 256;
+
+		while (totalRead < maxHeaderBytes) {
+			const toRead = Math.min(chunkSize, maxHeaderBytes - totalRead);
+			const chunkBuf = Buffer.alloc(toRead);
+			const { bytesRead } = await fh.read(chunkBuf, 0, toRead, totalRead);
+			if (bytesRead === 0) {
+				const accumulated = trimIncompleteTrailingUtf8(Buffer.concat(chunks)).toString("utf8");
+				const afterOpening = accumulated.slice(openingLen);
+				const eofMatch = /\r?\n---(?:\r?\n|$)/.exec(afterOpening);
+				if (eofMatch) {
+					return accumulated.slice(0, openingLen + eofMatch.index + eofMatch[0].length);
+				}
+				return "";
+			}
+
+			chunks.push(chunkBuf.subarray(0, bytesRead));
+			totalRead += bytesRead;
+
+			const accumulated = trimIncompleteTrailingUtf8(Buffer.concat(chunks)).toString("utf8");
+			const afterOpening = accumulated.slice(openingLen);
+			const closeMatch = /\r?\n---\r?\n/.exec(afterOpening);
+			if (closeMatch) {
+				return accumulated.slice(0, openingLen + closeMatch.index + closeMatch[0].length);
+			}
+		}
+
+		return "";
+	} finally {
+		await fh.close();
+	}
+}
+
 export class SkillRouter {
 	private readonly skillRoots: SkillRootConfig[];
 	private readonly maxDepth: number;
@@ -463,8 +520,12 @@ export class SkillRouter {
 
 					let headText: string;
 					try {
-						const { buf } = await readUpToBytes(fileReal, MAX_SCAN_HEAD_BYTES);
-						headText = buf.toString("utf8");
+						if (rootCfg.trustLevel === "external") {
+							headText = await readFrontmatterHeaderOnly(fileReal);
+						} else {
+							const { buf } = await readUpToBytes(fileReal, MAX_SCAN_HEAD_BYTES);
+							headText = buf.toString("utf8");
+						}
 					} catch {
 						continue;
 					}

@@ -12,6 +12,26 @@ const MAX_MAX_CHARS = 32_000;
 const MAX_ZIP_ENTRIES = 256;
 const MAX_ZIP_UNCOMPRESSED_XML_BYTES = 2 * 1024 * 1024;
 
+const CRC32_TABLE = (() => {
+	const table = new Uint32Array(256);
+	for (let i = 0; i < 256; i++) {
+		let c = i;
+		for (let k = 0; k < 8; k++) {
+			c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+		}
+		table[i] = c >>> 0;
+	}
+	return table;
+})();
+
+export function computeCrc32(buf: Buffer): number {
+	let crc = 0xffffffff;
+	for (let i = 0; i < buf.length; i++) {
+		crc = CRC32_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+	}
+	return (crc ^ 0xffffffff) >>> 0;
+}
+
 export const SUPPORTED_DOC_EXTENSIONS = [
 	".md",
 	".txt",
@@ -258,7 +278,7 @@ function extractZipEntriesText(buf: Buffer, targetEntries: ZipCentralEntry[]): s
 			throw new Error(`Unsupported ZIP compression method: ${entry.compressionMethod}`);
 		}
 
-		const actualCrc32 = zlib.crc32(uncompressed) >>> 0;
+		const actualCrc32 = computeCrc32(uncompressed);
 		if (actualCrc32 !== entry.crc32) {
 			throw new Error(
 				`ZIP entry "${entry.name}" failed CRC-32 integrity check (expected 0x${entry.crc32.toString(16).padStart(8, "0")}, got 0x${actualCrc32.toString(16).padStart(8, "0")})`,

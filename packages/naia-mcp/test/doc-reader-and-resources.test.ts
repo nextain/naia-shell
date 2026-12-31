@@ -4,7 +4,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import { AxStore } from "../src/ax-store.js";
-import { KbStore } from "../src/kb-store.js";
+import { computeCrc32, KbStore } from "../src/kb-store.js";
 import { MemoryStore } from "../src/memory-store.js";
 import { McpProtocolServer } from "../src/protocol.js";
 import { SkillRouter } from "../src/skill-router.js";
@@ -43,7 +43,7 @@ function buildTestZip(entries: ZipInputEntry[]): Buffer {
 		const nameBuf = Buffer.from(entry.name, "utf8");
 		const method = entry.method ?? 8;
 		const flags = entry.flags ?? 0;
-		const crc = (entry.crcOverride ?? zlib.crc32(entry.data)) >>> 0;
+		const crc = (entry.crcOverride ?? computeCrc32(entry.data)) >>> 0;
 		const payload = method === 8 ? zlib.deflateRawSync(entry.data) : entry.data;
 
 		const localHeader = Buffer.alloc(30);
@@ -150,9 +150,51 @@ describe("MemoryStore deleteMemory & namespace listing", () => {
 		const afterSaves = await store.listEntries();
 		expect(afterSaves.map((e) => e.id).sort()).toEqual(["c3", "s1", "s2", "s3", "s4"]);
 	});
+
+	it("serializes concurrent deleteMemory and importOrgSyncBundle without resurrecting deleted entries", async () => {
+		const stateDir = await makeTempDir();
+		const store = await MemoryStore.create({ stateDir });
+
+		await store.saveMemory({ id: "e1", namespace: "org:team1", content: "Team entry 1" });
+		await store.saveMemory({ id: "e2", namespace: "org:team1", content: "Team entry 2" });
+
+		const now = Date.now();
+		const bundle = {
+			version: 1 as const,
+			namespace: "org:team1",
+			exportedAt: now,
+			entries: [
+				{
+					id: "e3",
+					namespace: "org:team1",
+					content: "Imported team entry 3",
+					tags: ["sync"],
+					createdAt: now,
+					updatedAt: now,
+				},
+			],
+		};
+
+		const [delRes, importRes] = await Promise.all([
+			store.deleteMemory({ id: "e1", namespace: "org:team1" }),
+			store.importOrgSyncBundle(bundle),
+		]);
+
+		expect(delRes.deleted).toBe(true);
+		expect(importRes.namespace).toBe("org:team1");
+		expect(importRes.imported).toBe(1);
+
+		const finalEntries = await store.listEntries("org:team1");
+		const finalIds = finalEntries.map((e) => e.id).sort();
+		expect(finalIds).not.toContain("e1");
+		expect(finalIds).toEqual(["e2", "e3"]);
+	});
 });
 
 describe("KbStore readDocument (.md/.txt/.json/.docx/.hwpx & ZIP safety)", () => {
+	it("computes standard IEEE 802.3 CRC-32 check vector in pure TypeScript", () => {
+		expect(computeCrc32(Buffer.from("123456789"))).toBe(0xcbf43926);
+	});
 	it("reads plain text, valid .docx, and valid .hwpx with entity decoding and secret masking", async () => {
 		const root = await makeTempDir();
 		const wsDir = path.join(root, "ws");
@@ -177,7 +219,7 @@ describe("KbStore readDocument (.md/.txt/.json/.docx/.hwpx & ZIP safety)", () =>
 		].join("");
 		const docxXmlBuf = Buffer.from(docxXml, "utf8");
 		const docxZipBuf = buildTestZip([{ name: "word/document.xml", data: docxXmlBuf, method: 8 }]);
-		const expectedDocxCrc = zlib.crc32(docxXmlBuf) >>> 0;
+		const expectedDocxCrc = computeCrc32(docxXmlBuf);
 		expect(expectedDocxCrc).not.toBe(0);
 		expect(docxZipBuf.readUInt32LE(14)).toBe(expectedDocxCrc);
 		const docxCdOffset = docxZipBuf.readUInt32LE(docxZipBuf.length - 6);
@@ -193,7 +235,7 @@ describe("KbStore readDocument (.md/.txt/.json/.docx/.hwpx & ZIP safety)", () =>
 			{ name: "Contents/section0.xml", data: Buffer.from(sec0, "utf8"), method: 0 },
 			{ name: "Contents/section2.xml", data: Buffer.from(sec2, "utf8"), method: 8 },
 		]);
-		const expectedSec10Crc = zlib.crc32(sec10Buf) >>> 0;
+		const expectedSec10Crc = computeCrc32(sec10Buf);
 		expect(expectedSec10Crc).not.toBe(0);
 		expect(hwpxZipBuf.readUInt32LE(14)).toBe(expectedSec10Crc);
 		const hwpxCdOffset = hwpxZipBuf.readUInt32LE(hwpxZipBuf.length - 6);
@@ -271,7 +313,7 @@ describe("KbStore readDocument (.md/.txt/.json/.docx/.hwpx & ZIP safety)", () =>
 					name: "word/document.xml",
 					data: badCrcXml,
 					method: 8,
-					crcOverride: (zlib.crc32(badCrcXml) ^ 0x1) >>> 0,
+					crcOverride: (computeCrc32(badCrcXml) ^ 0x1) >>> 0,
 				},
 			]),
 		);
