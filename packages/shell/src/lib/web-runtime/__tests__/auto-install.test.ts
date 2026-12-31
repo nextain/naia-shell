@@ -9,7 +9,13 @@ import {
 	resetWebAdkStatusForTests,
 } from "../web-adk-status";
 import { setWebAssetsModeForTests } from "../web-assets";
-import { createMemoryWebFs, setWebFsForTests } from "../web-fs";
+import { deactivateLocalBridgeEngine } from "../local-bridge-lifecycle";
+import {
+	createMemoryWebFs,
+	isLocalBridgeWebFsActive,
+	setLocalBridgeWebFs,
+	setWebFsForTests,
+} from "../web-fs";
 import {
 	clearLocalBridgeToken,
 	getLocalBridgeToken,
@@ -47,6 +53,9 @@ describe("auto-install — Option 1 unauthenticated boot never auto-loads WebGPU
 	afterEach(() => {
 		if (gpuDescriptor) Object.defineProperty(navigator, "gpu", gpuDescriptor);
 		else Reflect.deleteProperty(navigator, "gpu");
+		deactivateLocalBridgeEngine();
+		setLocalBridgeWebFs(null);
+		expect(isLocalBridgeWebFsActive()).toBe(false);
 		setWebFsForTests(null);
 		setWebAssetsModeForTests(null);
 		delete (window as unknown as { Capacitor?: unknown }).Capacitor;
@@ -246,6 +255,9 @@ describe("auto-install — Option 1 unauthenticated boot never auto-loads WebGPU
 			if (onLineDescriptor)
 				Object.defineProperty(navigator, "onLine", onLineDescriptor);
 			else Reflect.deleteProperty(navigator, "onLine");
+			deactivateLocalBridgeEngine();
+			setLocalBridgeWebFs(null);
+			expect(isLocalBridgeWebFsActive()).toBe(false);
 			resetDeferredOnlineBridgeListenerForTests();
 			resetPendingLocalBridgeHashDiscoveryForTests();
 			resetLocalBridgeAutoPairForTests();
