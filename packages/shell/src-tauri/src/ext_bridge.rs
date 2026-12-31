@@ -511,6 +511,18 @@ fn now_epoch_ms() -> u64 {
         .as_millis() as u64
 }
 
+#[cfg(unix)]
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    let dir_file = File::open(dir)?;
+    dir_file.sync_all()?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn sync_dir(_dir: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 fn atomic_write_file(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = dest.parent().ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "Destination has no parent")
@@ -519,6 +531,7 @@ fn atomic_write_file(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
     tmp.persist(dest).map_err(|e| e.error)?;
+    sync_dir(parent)?;
     Ok(())
 }
 
@@ -987,6 +1000,13 @@ struct StoredDraftEnvelope {
 }
 
 #[derive(Debug, Clone)]
+struct LoadedDraftMeta {
+    record: TempRecoveryMetadata,
+    blob_file: String,
+    bytes_sha256: Option<String>,
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct DraftStoreCore {
     base_dir: PathBuf,
     max_bytes_per_snapshot: usize,
@@ -1109,7 +1129,7 @@ impl DraftStoreCore {
         app_dir: &Path,
         json_path: &Path,
         expected_leaf: &str,
-    ) -> Result<(StoredDraftEnvelope, PathBuf), DraftStoreErr> {
+    ) -> Result<(LoadedDraftMeta, PathBuf), DraftStoreErr> {
         if !is_regular_non_symlink_file(json_path) {
             return Err(DraftStoreErr::new(
                 "IO_ERROR",
@@ -1119,19 +1139,48 @@ impl DraftStoreCore {
         let raw_json = fs::read(json_path).map_err(|e| {
             DraftStoreErr::new("IO_ERROR", format!("Failed to read draft metadata: {e}"))
         })?;
-        let envelope: StoredDraftEnvelope = serde_json::from_slice(&raw_json).map_err(|e| {
+        if let Ok(envelope) = serde_json::from_slice::<StoredDraftEnvelope>(&raw_json) {
+            if !is_valid_blob_file_name(&envelope.blob_file, Some(expected_leaf))
+                || !is_lower_hex(&envelope.bytes_sha256, 64)
+                || !validate_doc_key(&envelope.record.doc_key)
+                || sha256_hex(envelope.record.doc_key.as_bytes()) != expected_leaf
+            {
+                return Err(DraftStoreErr::new(
+                    "IO_ERROR",
+                    "Corrupt draft envelope metadata, blob reference, or hash",
+                ));
+            }
+            let blob_path = app_dir.join(&envelope.blob_file);
+            return Ok((
+                LoadedDraftMeta {
+                    record: envelope.record,
+                    blob_file: envelope.blob_file,
+                    bytes_sha256: Some(envelope.bytes_sha256),
+                },
+                blob_path,
+            ));
+        }
+        let record: TempRecoveryMetadata = serde_json::from_slice(&raw_json).map_err(|e| {
             DraftStoreErr::new("IO_ERROR", format!("Corrupt draft metadata: {e}"))
         })?;
-        if !is_valid_blob_file_name(&envelope.blob_file, Some(expected_leaf))
-            || !is_lower_hex(&envelope.bytes_sha256, 64)
+        if !validate_doc_key(&record.doc_key)
+            || sha256_hex(record.doc_key.as_bytes()) != expected_leaf
         {
             return Err(DraftStoreErr::new(
                 "IO_ERROR",
-                "Corrupt draft envelope blob reference or hash",
+                "Corrupt legacy draft metadata docKey or leaf mismatch",
             ));
         }
-        let blob_path = app_dir.join(&envelope.blob_file);
-        Ok((envelope, blob_path))
+        let blob_file = format!("{expected_leaf}.bin");
+        let blob_path = app_dir.join(&blob_file);
+        Ok((
+            LoadedDraftMeta {
+                record,
+                blob_file,
+                bytes_sha256: None,
+            },
+            blob_path,
+        ))
     }
 
     fn ensure_no_symlink_dir(path: &Path) -> Result<(), DraftStoreErr> {
@@ -1266,8 +1315,8 @@ impl DraftStoreCore {
         if !json_path.exists() {
             return Ok((None, None));
         }
-        let (envelope, blob_path) = Self::read_envelope(&app_dir, &json_path, &leaf)?;
-        if self.is_expired(envelope.record.saved_at_ms, now_ms) {
+        let (loaded, blob_path) = Self::read_envelope(&app_dir, &json_path, &leaf)?;
+        if self.is_expired(loaded.record.saved_at_ms, now_ms) {
             let _ = fs::remove_file(&json_path);
             let _ = fs::remove_file(&blob_path);
             let _ = Self::remove_leaf_blobs(&app_dir, &leaf, None);
@@ -1282,13 +1331,20 @@ impl DraftStoreCore {
         let bytes = fs::read(&blob_path).map_err(|e| {
             DraftStoreErr::new("IO_ERROR", format!("Failed to read draft payload: {e}"))
         })?;
-        if sha256_hex(&bytes) != envelope.bytes_sha256 {
+        if let Some(expected_hash) = loaded.bytes_sha256.as_deref() {
+            if sha256_hex(&bytes) != expected_hash {
+                return Err(DraftStoreErr::new(
+                    "IO_ERROR",
+                    "Draft payload integrity check failed (SHA-256 mismatch)",
+                ));
+            }
+        } else if bytes.len() as u64 != loaded.record.byte_length {
             return Err(DraftStoreErr::new(
                 "IO_ERROR",
-                "Draft payload integrity check failed (SHA-256 mismatch)",
+                "Legacy draft payload integrity check failed (byteLength mismatch)",
             ));
         }
-        Ok((Some(envelope.record), Some(bytes)))
+        Ok((Some(loaded.record), Some(bytes)))
     }
 
     pub(crate) fn list(
@@ -2392,5 +2448,152 @@ mod tests {
                 .unwrap(),
             ole2_payload
         );
+    }
+
+    #[test]
+    fn legacy_bare_draft_is_readable_survives_failed_overwrite_and_upgrades_atomically() {
+        let tmp = TempDir::new().unwrap();
+        let store = DraftStoreCore::new(tmp.path().to_path_buf());
+        let scope = sample_scope_a();
+        let app_id = "land.naia.word";
+        let doc_key = "new:30000001-0000-0000-0000-000000000001";
+        let leaf = DraftStoreCore::leaf_key(doc_key);
+
+        let app_dir = tmp
+            .path()
+            .join(EXT_DRAFTS_DIR_NAME)
+            .join(&scope)
+            .join(app_id);
+        fs::create_dir_all(&app_dir).unwrap();
+
+        let legacy_bytes = make_zip(b"legacy-v1-payload");
+        let mut legacy_rec = make_record(doc_key, 1_000);
+        legacy_rec.doc_revision = 1;
+        legacy_rec.byte_length = legacy_bytes.len() as u64;
+        legacy_rec.preview_snippet = Some("legacy-preview".to_string());
+
+        let legacy_json_path = app_dir.join(format!("{leaf}.json"));
+        let legacy_bin_path = app_dir.join(format!("{leaf}.bin"));
+        let legacy_json_bytes = serde_json::to_vec(&legacy_rec).unwrap();
+        fs::write(&legacy_json_path, &legacy_json_bytes).unwrap();
+        fs::write(&legacy_bin_path, &legacy_bytes).unwrap();
+
+        // 1. list() and get() cleanly read the legacy bare entry without deleting it.
+        let listed = store.list(&scope, app_id, None, 1_500).unwrap();
+        assert_eq!(listed, vec![legacy_rec.clone()]);
+        assert!(legacy_json_path.exists());
+        assert!(legacy_bin_path.exists());
+
+        let (got_rec, got_bytes) = store.get(&scope, app_id, doc_key, 1_500).unwrap();
+        assert_eq!(got_rec.unwrap(), legacy_rec);
+        assert_eq!(got_bytes.unwrap(), legacy_bytes);
+
+        // 2. A failed put() overwrite preserves legacy bare JSON + <leaf>.bin intact
+        //    and removes only the newly staged blob.
+        let mut rec_v2 = make_record(doc_key, 2_000);
+        rec_v2.doc_revision = 2;
+        rec_v2.preview_snippet = Some("upgraded-v2-preview".to_string());
+        let bytes_v2 = make_zip(b"upgraded-v2-payload-longer");
+        rec_v2.byte_length = bytes_v2.len() as u64;
+
+        let err = store
+            .put_with_metadata_writer(
+                &scope,
+                app_id,
+                rec_v2.clone(),
+                &bytes_v2,
+                2_000,
+                |_path, _bytes| Err(std::io::Error::other("injected legacy upgrade failure")),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "IO_ERROR");
+
+        assert_eq!(fs::read(&legacy_json_path).unwrap(), legacy_json_bytes);
+        assert_eq!(fs::read(&legacy_bin_path).unwrap(), legacy_bytes);
+        let files_after_fail: Vec<String> = fs::read_dir(&app_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(files_after_fail.len(), 2);
+
+        let (still_rec, still_bytes) = store.get(&scope, app_id, doc_key, 2_000).unwrap();
+        assert_eq!(still_rec.unwrap(), legacy_rec);
+        assert_eq!(still_bytes.unwrap(), legacy_bytes);
+
+        // 3. A subsequent successful put() atomically upgrades to StoredDraftEnvelope
+        //    + <leaf>-<rand32hex>.bin and removes legacy <leaf>.bin.
+        store
+            .put(&scope, app_id, rec_v2.clone(), &bytes_v2, 2_500)
+            .unwrap();
+
+        let (upgraded_rec, upgraded_bytes) = store.get(&scope, app_id, doc_key, 2_500).unwrap();
+        assert_eq!(upgraded_rec.unwrap(), rec_v2);
+        assert_eq!(upgraded_bytes.unwrap(), bytes_v2);
+
+        assert!(!legacy_bin_path.exists());
+        let upgraded_envelope: StoredDraftEnvelope =
+            serde_json::from_slice(&fs::read(&legacy_json_path).unwrap()).unwrap();
+        assert_eq!(upgraded_envelope.record, rec_v2);
+        assert_eq!(upgraded_envelope.bytes_sha256, sha256_hex(&bytes_v2));
+        assert!(upgraded_envelope.blob_file.starts_with(&format!("{leaf}-")));
+        assert!(upgraded_envelope.blob_file.ends_with(".bin"));
+        assert!(app_dir.join(&upgraded_envelope.blob_file).exists());
+
+        let files_after_upgrade: Vec<String> = fs::read_dir(&app_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(files_after_upgrade.len(), 2);
+    }
+
+    #[test]
+    fn legacy_bare_draft_get_fails_closed_on_byte_length_mismatch() {
+        let tmp = TempDir::new().unwrap();
+        let store = DraftStoreCore::new(tmp.path().to_path_buf());
+        let scope = sample_scope_a();
+        let app_id = "land.naia.word";
+        let doc_key = "new:30000002-0000-0000-0000-000000000002";
+        let leaf = DraftStoreCore::leaf_key(doc_key);
+
+        let app_dir = tmp
+            .path()
+            .join(EXT_DRAFTS_DIR_NAME)
+            .join(&scope)
+            .join(app_id);
+        fs::create_dir_all(&app_dir).unwrap();
+
+        let mut legacy_rec = make_record(doc_key, 1_000);
+        legacy_rec.byte_length = 999;
+        fs::write(
+            app_dir.join(format!("{leaf}.json")),
+            serde_json::to_vec(&legacy_rec).unwrap(),
+        )
+        .unwrap();
+        fs::write(app_dir.join(format!("{leaf}.bin")), make_zip(b"short")).unwrap();
+
+        let err = store.get(&scope, app_id, doc_key, 1_500).unwrap_err();
+        assert_eq!(err.code, "IO_ERROR");
+    }
+
+    #[test]
+    fn atomic_write_file_and_sync_dir_persist_and_validate_directory() {
+        let tmp = TempDir::new().unwrap();
+        let dest = tmp.path().join("durable.bin");
+
+        atomic_write_file(&dest, b"durable-v1").unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"durable-v1");
+
+        atomic_write_file(&dest, b"durable-v2").unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"durable-v2");
+
+        sync_dir(tmp.path()).unwrap();
+
+        #[cfg(unix)]
+        {
+            let missing = tmp.path().join("nonexistent-subdir");
+            assert!(sync_dir(&missing).is_err());
+        }
     }
 }
