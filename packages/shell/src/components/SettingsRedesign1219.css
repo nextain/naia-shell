@@ -1441,3 +1441,8 @@
 	gap: 10px;
 	padding: 0 12px 12px;
 }
+
+/* Mobile portrait safe top clearance so the floating .web-mobile-menu never overlaps the header or close button */
+[data-naia-mobile="true"] .local-bridge-app__header {
+	padding-top: max(64px, calc(env(safe-area-inset-top) + 56px)) !important;
+}

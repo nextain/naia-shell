@@ -15,8 +15,8 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
 	BUNDLE_MANIFEST_FILENAME,
 	isValidSemver,
@@ -36,6 +36,17 @@ export const ALLOW_NAVIGATION_HOSTS = Object.freeze([
 	"api.naia.land",
 	"api-dev.naia.land",
 ]);
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+
+export const ANDROID_VOICE_PLUGIN_SRC_REL =
+	"packages/capacitor-native-bridge/native/android/NaiaVoiceAudioPlugin.kt";
+export const ANDROID_VOICE_PLUGIN_DEST_REL =
+	"android/app/src/main/java/land/naia/capacitor/voice/NaiaVoiceAudioPlugin.kt";
+export const IOS_VOICE_PLUGIN_SRC_REL =
+	"packages/capacitor-native-bridge/native/ios/NaiaVoiceAudioPlugin.swift";
+export const IOS_VOICE_PLUGIN_DEST_REL =
+	"ios/App/App/Plugins/NaiaVoiceAudioPlugin.swift";
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const REVERSE_DNS_APP_ID_RE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
@@ -556,6 +567,26 @@ export function createCapacitorStagingPlan(options) {
 					},
 				};
 
+	const nativePlugins = resolvedOverrides.voiceEnabled
+		? platform === "android"
+			? [
+					{
+						name: "NaiaVoiceAudio",
+						platform: "android",
+						sourceRelativePath: ANDROID_VOICE_PLUGIN_SRC_REL,
+						destRelativePath: ANDROID_VOICE_PLUGIN_DEST_REL,
+					},
+				]
+			: [
+					{
+						name: "NaiaVoiceAudio",
+						platform: "ios",
+						sourceRelativePath: IOS_VOICE_PLUGIN_SRC_REL,
+						destRelativePath: IOS_VOICE_PLUGIN_DEST_REL,
+					},
+				]
+		: [];
+
 	return {
 		platform,
 		instance,
@@ -574,6 +605,7 @@ export function createCapacitorStagingPlan(options) {
 				flagSecureAndroid: resolvedOverrides.flagSecureAndroid,
 			},
 		},
+		nativePlugins,
 		...platformDetails,
 		preservesShellPackageJson: true,
 	};
@@ -595,6 +627,18 @@ export function stageCapacitorApp(options) {
 		`${JSON.stringify(plan.capacitorConfig, null, 2)}\n`,
 		"utf8",
 	);
+
+	for (const plugin of plan.nativePlugins) {
+		const sourcePath = join(REPO_ROOT, plugin.sourceRelativePath);
+		if (!existsSync(sourcePath) || !statSync(sourcePath).isFile()) {
+			throw new Error(
+				`Missing native plugin template for ${plugin.name}: ${plugin.sourceRelativePath}`,
+			);
+		}
+		const destPath = join(plan.stageDir, plugin.destRelativePath);
+		mkdirSync(dirname(destPath), { recursive: true });
+		cpSync(sourcePath, destPath, { force: true });
+	}
 
 	if (plan.platform === "android") {
 		const androidManifestPath = join(
