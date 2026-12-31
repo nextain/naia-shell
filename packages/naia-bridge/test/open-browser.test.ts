@@ -314,6 +314,46 @@ describe("open-browser pure module", () => {
 			);
 		}
 	});
+
+	it("falls back to standard platform opener in openUrlInBrowser when appMode chromePath does not exist on disk", () => {
+		const deepLink =
+			"https://www.naia.land/app#naia-bridge?url=http%3A%2F%2F127.0.0.1%3A3940%2F&code=123456";
+		const cases = [
+			{
+				platform: "darwin" as const,
+				expectedCommand: "open",
+				expectedArgs: [deepLink],
+			},
+			{
+				platform: "win32" as const,
+				expectedCommand: "rundll32.exe",
+				expectedArgs: ["url.dll,FileProtocolHandler", deepLink],
+			},
+			{
+				platform: "linux" as const,
+				expectedCommand: "xdg-open",
+				expectedArgs: [deepLink],
+			},
+		];
+
+		for (const c of cases) {
+			const calls: Array<{ command: string; args: string[] }> = [];
+			const fakeSpawn = (command: string, args: string[]) => {
+				calls.push({ command, args });
+				return { on: () => {}, unref: () => {} };
+			};
+			openUrlInBrowser(deepLink, {
+				platform: c.platform,
+				appMode: true,
+				chromePath: "/nonexistent/path/to/chrome-binary",
+				existsSyncImpl: () => false,
+				spawnImpl: fakeSpawn,
+			});
+			expect(calls).toEqual([
+				{ command: c.expectedCommand, args: c.expectedArgs },
+			]);
+		}
+	});
 });
 
 describe("naia-bridge CLI connect URL options", () => {
