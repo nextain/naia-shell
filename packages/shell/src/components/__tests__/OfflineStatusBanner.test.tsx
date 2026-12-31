@@ -61,6 +61,26 @@ describe("OfflineStatusBanner", () => {
 		expect(screen.getByTestId("offline-status-banner")).toBeTruthy();
 	});
 
+	it("exposes CSS-class mobile clearance markup, content container, and action/dismiss buttons", () => {
+		setNavigatorOnline(false);
+		const { rerender } = render(<OfflineStatusBanner reserveMenuSpace />);
+
+		const banner = screen.getByTestId("offline-status-banner");
+		expect(banner.getAttribute("class")).toBe(
+			"offline-status-banner offline-status-banner--reserve-menu",
+		);
+		expect(screen.getByTestId("offline-status-banner-content")).toBeTruthy();
+		expect(
+			screen.getByTestId("offline-status-banner-open-bridge"),
+		).toBeTruthy();
+		expect(screen.getByTestId("offline-status-banner-dismiss")).toBeTruthy();
+
+		rerender(<OfflineStatusBanner reserveMenuSpace={false} />);
+		expect(
+			screen.getByTestId("offline-status-banner").getAttribute("class"),
+		).toBe("offline-status-banner");
+	});
+
 	it("dismisses on click, auto-hides on online, and re-arms on next offline transition", () => {
 		setNavigatorOnline(false);
 		render(<OfflineStatusBanner reserveMenuSpace />);
