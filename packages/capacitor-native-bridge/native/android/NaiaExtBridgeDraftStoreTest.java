@@ -96,7 +96,7 @@ public class NaiaExtBridgeDraftStoreTest {
     }
 
     @Test
-    public void matchesExtensionPairedMagicEnforcesZipAndOle2Pairing() {
+    public void matchesExtensionMagicPairing() {
         assertTrue(NaiaExtBridgePlugin.matchesExtensionPairedMagic(".docx", ZIP_BYTES));
         assertTrue(NaiaExtBridgePlugin.matchesExtensionPairedMagic(".hwpx", ZIP_BYTES));
         assertFalse(NaiaExtBridgePlugin.matchesExtensionPairedMagic(".docx", OLE2_BYTES));
