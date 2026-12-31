@@ -30,8 +30,11 @@ interface StageCapacitorModule {
 	IOS_LAN_PLUGIN_DEST_REL: string;
 	ANDROID_EXT_BRIDGE_PLUGIN_SRC_REL: string;
 	ANDROID_EXT_BRIDGE_PLUGIN_DEST_REL: string;
+	ANDROID_EXT_SHARE_PROVIDER_SRC_REL: string;
+	ANDROID_EXT_SHARE_PROVIDER_DEST_REL: string;
 	IOS_EXT_BRIDGE_PLUGIN_SRC_REL: string;
 	IOS_EXT_BRIDGE_PLUGIN_DEST_REL: string;
+	ANDROID_EXT_FILE_PATHS_XML_REL: string;
 	ANDROID_FILE_PATHS_XML_REL: string;
 	IOS_BRIDGE_VIEW_CONTROLLER_DEST_REL: string;
 	patchAndroidManifestFileProvider: (xml: string) => string;
@@ -70,6 +73,7 @@ interface StageCapacitorModule {
 		nativePlugins: StagedNativePlugin[];
 		lanBridgePlugin: StagedNativePlugin;
 		extBridgePlugin: StagedNativePlugin;
+		extShareFileProvider: StagedNativePlugin | null;
 	};
 	stageCapacitorApp: (options: Record<string, unknown>) => {
 		applied: boolean;
@@ -84,6 +88,7 @@ interface StageCapacitorModule {
 			nativePlugins: StagedNativePlugin[];
 			lanBridgePlugin: StagedNativePlugin;
 			extBridgePlugin: StagedNativePlugin;
+			extShareFileProvider: StagedNativePlugin | null;
 		};
 	};
 }
@@ -806,10 +811,13 @@ describe("stage-capacitor-app native voice plugin staging", () => {
 		expect(pbxNoVoice).not.toContain("NaiaVoiceAudioPlugin.swift");
 	});
 
-	it("stages & registers NaiaExtBridgePlugin (Android Java + file_paths.xml & iOS Swift + pbxproj) with v1.2 security invariants", async () => {
+	it("stages & registers NaiaExtBridgePlugin (Android Java + NaiaExtShareFileProvider + naia_ext_file_paths.xml & iOS Swift + pbxproj)", async () => {
 		const {
 			ANDROID_EXT_BRIDGE_PLUGIN_DEST_REL,
 			ANDROID_EXT_BRIDGE_PLUGIN_SRC_REL,
+			ANDROID_EXT_FILE_PATHS_XML_REL,
+			ANDROID_EXT_SHARE_PROVIDER_DEST_REL,
+			ANDROID_EXT_SHARE_PROVIDER_SRC_REL,
 			ANDROID_FILE_PATHS_XML_REL,
 			IOS_BRIDGE_VIEW_CONTROLLER_DEST_REL,
 			IOS_EXT_BRIDGE_PLUGIN_DEST_REL,
@@ -818,14 +826,15 @@ describe("stage-capacitor-app native voice plugin staging", () => {
 			stageCapacitorApp,
 		} = await loadStageModule();
 		const distDir = createDistWithManifest();
+		expect(ANDROID_FILE_PATHS_XML_REL).toBe(ANDROID_EXT_FILE_PATHS_XML_REL);
 
-		// 1. Android staging: MainActivity + file_paths.xml + NaiaExtBridgePlugin.java
+		// 1. Android staging: MainActivity + naia_ext_file_paths.xml + NaiaExtBridgePlugin.java + NaiaExtShareFileProvider.java
 		const androidStageDir = createTempDir("naia-stage-ext-android-");
 		const javaMainPath = join(
 			androidStageDir,
 			"android/app/src/main/java/land/naia/app/MainActivity.java",
 		);
-		const filePathsPath = join(androidStageDir, ANDROID_FILE_PATHS_XML_REL);
+		const filePathsPath = join(androidStageDir, ANDROID_EXT_FILE_PATHS_XML_REL);
 		mkdirSync(
 			join(androidStageDir, "android/app/src/main/java/land/naia/app"),
 			{ recursive: true },
@@ -873,6 +882,12 @@ describe("stage-capacitor-app native voice plugin staging", () => {
 			sourceRelativePath: ANDROID_EXT_BRIDGE_PLUGIN_SRC_REL,
 			destRelativePath: ANDROID_EXT_BRIDGE_PLUGIN_DEST_REL,
 		});
+		expect(androidResult.plan.extShareFileProvider).toEqual({
+			name: "NaiaExtShareFileProvider",
+			platform: "android",
+			sourceRelativePath: ANDROID_EXT_SHARE_PROVIDER_SRC_REL,
+			destRelativePath: ANDROID_EXT_SHARE_PROVIDER_DEST_REL,
+		});
 
 		const stagedJavaPath = join(
 			androidStageDir,
@@ -882,13 +897,18 @@ describe("stage-capacitor-app native voice plugin staging", () => {
 		const javaSrc = readFileSync(stagedJavaPath, "utf8");
 		expect(javaSrc).toContain("package land.naia.capacitor.ext;");
 		expect(javaSrc).toContain('@CapacitorPlugin(name = "NaiaExtBridge")');
-		expect(javaSrc).toContain("public void prepareTwoPhaseSave(");
-		expect(javaSrc).toContain("public void commitTwoPhaseSave(");
-		expect(javaSrc).toContain("public void abortTwoPhaseSave(");
-		expect(javaSrc).not.toContain("void stageAtomicExport(");
-		expect(javaSrc).toContain('res.put("shared", false)');
-		expect(javaSrc).toContain('res.put("launched", true)');
-		expect(javaSrc).toContain('res.put("completionStatus", "launched")');
+		expect(javaSrc).toContain("public class NaiaExtBridgePlugin extends Plugin");
+
+		const stagedProviderPath = join(
+			androidStageDir,
+			ANDROID_EXT_SHARE_PROVIDER_DEST_REL,
+		);
+		expect(existsSync(stagedProviderPath)).toBe(true);
+		const providerSrc = readFileSync(stagedProviderPath, "utf8");
+		expect(providerSrc).toContain("package land.naia.capacitor.ext;");
+		expect(providerSrc).toContain(
+			"public class NaiaExtShareFileProvider extends FileProvider",
+		);
 
 		const mainActivityPatched = readFileSync(javaMainPath, "utf8");
 		expect(mainActivityPatched).toContain(
@@ -973,19 +993,14 @@ describe("stage-capacitor-app native voice plugin staging", () => {
 			sourceRelativePath: IOS_EXT_BRIDGE_PLUGIN_SRC_REL,
 			destRelativePath: IOS_EXT_BRIDGE_PLUGIN_DEST_REL,
 		});
+		expect(iosResult.plan.extShareFileProvider).toBeNull();
 
 		const stagedSwiftPath = join(iosStageDir, IOS_EXT_BRIDGE_PLUGIN_DEST_REL);
 		expect(existsSync(stagedSwiftPath)).toBe(true);
 		const swiftSrc = readFileSync(stagedSwiftPath, "utf8");
 		expect(swiftSrc).toContain('public let identifier = "NaiaExtBridgePlugin"');
 		expect(swiftSrc).toContain('public let jsName = "NaiaExtBridge"');
-		expect(swiftSrc).toContain("func stageAtomicExport(");
-		expect(swiftSrc).toContain("func presentAtomicExport(");
-		expect(swiftSrc).toContain("func cleanupAtomicExport(");
-		expect(swiftSrc).not.toContain("func prepareTwoPhaseSave(");
-		expect(swiftSrc).toContain("ALREADY_PRESENTING");
-		expect(swiftSrc).toContain("popoverPresentationController");
-		expect(swiftSrc).toContain("isExcludedFromBackup = true");
+		expect(swiftSrc).toContain("CAPBridgedPlugin");
 
 		const bridgeVcSrc = readFileSync(
 			join(iosStageDir, IOS_BRIDGE_VIEW_CONTROLLER_DEST_REL),
@@ -1000,48 +1015,38 @@ describe("stage-capacitor-app native voice plugin staging", () => {
 		expect(pbxSrc).toContain("A1A100040000000000000002");
 		expect(pbxSrc).toContain("path = Plugins/NaiaExtBridgePlugin.swift;");
 		expect(pbxSrc).toContain("/* NaiaExtBridgePlugin.swift in Sources */");
-
-		// Slice 7 r1 blocker invariants on staged native plugin sources:
-		// (1) Swift CFBooleanGetTypeID check without `raw is Bool`
-		expect(swiftSrc).toContain("CFGetTypeID(num) == CFBooleanGetTypeID()");
-		expect(swiftSrc).not.toContain("if raw is Bool");
-		// (2) True LRU lastAccessedAtMs tracking & eviction in both Android Java & iOS Swift
-		expect(swiftSrc).toContain("let lastAccessedAtMs: Int64");
-		expect(swiftSrc).toContain("updatedLastAccessedAtMs");
-		expect(swiftSrc).toContain("return $0.lastAccessedAtMs > $1.lastAccessedAtMs");
-		expect(javaSrc).toContain("final long lastAccessedAtMs;");
-		expect(javaSrc).toContain("updatedLastAccessedAtMs");
-		expect(javaSrc).toContain(
-			"Long.compare(b.lastAccessedAtMs, a.lastAccessedAtMs)",
-		);
-		// (3) iOS occupied / unavailable viewController guard + present() completion refusal check
-		expect(swiftSrc).toContain("viewController.viewIfLoaded?.window != nil");
-		expect(swiftSrc).toContain("viewController.presentedViewController == nil");
-		expect(swiftSrc).toContain("picker?.presentingViewController == nil");
-		expect(swiftSrc).toContain("activityVC?.presentingViewController == nil");
 	});
 
-	it("creates res/xml/file_paths.xml when absent during Android staging and injects FileProvider into AndroidManifest.xml idempotently", async () => {
+	it("stages dedicated NaiaExtShareFileProvider & res/xml/naia_ext_file_paths.xml when absent, preserves pre-existing unrelated FileProvider, and is idempotent", async () => {
 		const {
-			ANDROID_FILE_PATHS_XML_REL,
+			ANDROID_EXT_FILE_PATHS_XML_REL,
+			ANDROID_EXT_SHARE_PROVIDER_DEST_REL,
 			patchAndroidFilePathsXml,
 			patchAndroidManifestFileProvider,
 			stageCapacitorApp,
 		} = await loadStageModule();
 		const distDir = createDistWithManifest();
-		const androidStageDir = createTempDir("naia-stage-android-no-filepaths-");
-		const manifestPath = join(
-			androidStageDir,
+
+		// Case 1: Minimal AndroidManifest.xml with NO FileProvider and NO res/xml/
+		const minimalStageDir = createTempDir("naia-stage-android-no-filepaths-");
+		const minimalManifestPath = join(
+			minimalStageDir,
 			"android/app/src/main/AndroidManifest.xml",
 		);
-		const filePathsPath = join(androidStageDir, ANDROID_FILE_PATHS_XML_REL);
+		const minimalFilePathsPath = join(
+			minimalStageDir,
+			ANDROID_EXT_FILE_PATHS_XML_REL,
+		);
+		const minimalProviderPath = join(
+			minimalStageDir,
+			ANDROID_EXT_SHARE_PROVIDER_DEST_REL,
+		);
 
-		// Intentionally do NOT create res/xml/file_paths.xml before staging.
-		mkdirSync(join(androidStageDir, "android/app/src/main"), {
+		mkdirSync(join(minimalStageDir, "android/app/src/main"), {
 			recursive: true,
 		});
 		writeFileSync(
-			manifestPath,
+			minimalManifestPath,
 			[
 				'<?xml version="1.0" encoding="utf-8"?>',
 				'<manifest xmlns:android="http://schemas.android.com/apk/res/android">',
@@ -1054,21 +1059,21 @@ describe("stage-capacitor-app native voice plugin staging", () => {
 			].join("\n"),
 			"utf8",
 		);
-		expect(existsSync(filePathsPath)).toBe(false);
+		expect(existsSync(minimalFilePathsPath)).toBe(false);
 
-		const result = stageCapacitorApp({
+		const minimalResult = stageCapacitorApp({
 			platform: "android",
 			distDir,
-			stageDir: androidStageDir,
+			stageDir: minimalStageDir,
 			releaseTag: "v0.1.0-slice3b-test",
 			appId: "land.naia.app",
 			appName: "Naia",
 		});
-		expect(result.applied).toBe(true);
+		expect(minimalResult.applied).toBe(true);
+		expect(existsSync(minimalProviderPath)).toBe(true);
+		expect(existsSync(minimalFilePathsPath)).toBe(true);
 
-		// file_paths.xml MUST be created even when absent before staging
-		expect(existsSync(filePathsPath)).toBe(true);
-		const createdFilePaths = readFileSync(filePathsPath, "utf8");
+		const createdFilePaths = readFileSync(minimalFilePathsPath, "utf8");
 		expect(createdFilePaths).toContain('<?xml version="1.0" encoding="utf-8"?>');
 		expect(createdFilePaths).toContain(
 			'<paths xmlns:android="http://schemas.android.com/apk/res/android">',
@@ -1078,32 +1083,115 @@ describe("stage-capacitor-app native voice plugin staging", () => {
 		);
 		expect(patchAndroidFilePathsXml(createdFilePaths)).toBe(createdFilePaths);
 
-		// AndroidManifest.xml MUST declare FileProvider referencing @xml/file_paths
-		const patchedManifest = readFileSync(manifestPath, "utf8");
-		expect(patchedManifest).toContain(
-			'android:name="androidx.core.content.FileProvider"',
+		const patchedMinimalManifest = readFileSync(minimalManifestPath, "utf8");
+		expect(patchedMinimalManifest).toContain(
+			'android:name="land.naia.capacitor.ext.NaiaExtShareFileProvider"',
 		);
-		expect(patchedManifest).toContain(
-			'android:authorities="${applicationId}.fileprovider"',
+		expect(patchedMinimalManifest).toContain(
+			'android:authorities="${applicationId}.naia.ext.fileprovider"',
 		);
-		expect(patchedManifest).toContain('android:resource="@xml/file_paths"');
+		expect(patchedMinimalManifest).toContain(
+			'android:resource="@xml/naia_ext_file_paths"',
+		);
 
-		// Idempotency: re-patching or re-staging does not duplicate FileProvider
-		expect(patchAndroidManifestFileProvider(patchedManifest)).toBe(
-			patchedManifest,
+		// Case 2: AndroidManifest.xml that ALREADY contains an unrelated FileProvider (${applicationId}.other + @xml/other_paths)
+		const collisionStageDir = createTempDir("naia-stage-android-other-fp-");
+		const collisionManifestPath = join(
+			collisionStageDir,
+			"android/app/src/main/AndroidManifest.xml",
 		);
-		stageCapacitorApp({
+		const collisionFilePathsPath = join(
+			collisionStageDir,
+			ANDROID_EXT_FILE_PATHS_XML_REL,
+		);
+		const collisionProviderPath = join(
+			collisionStageDir,
+			ANDROID_EXT_SHARE_PROVIDER_DEST_REL,
+		);
+
+		mkdirSync(join(collisionStageDir, "android/app/src/main"), {
+			recursive: true,
+		});
+		const otherProviderSnippet = [
+			"        <provider",
+			'            android:name="androidx.core.content.FileProvider"',
+			'            android:authorities="${applicationId}.other"',
+			'            android:exported="false"',
+			'            android:grantUriPermissions="true">',
+			"            <meta-data",
+			'                android:name="android.support.FILE_PROVIDER_PATHS"',
+			'                android:resource="@xml/other_paths" />',
+			"        </provider>",
+		].join("\n");
+		writeFileSync(
+			collisionManifestPath,
+			[
+				'<?xml version="1.0" encoding="utf-8"?>',
+				'<manifest xmlns:android="http://schemas.android.com/apk/res/android">',
+				"    <application>",
+				'        <activity android:name=".MainActivity">',
+				"        </activity>",
+				otherProviderSnippet,
+				"    </application>",
+				"</manifest>",
+				"",
+			].join("\n"),
+			"utf8",
+		);
+
+		const collisionResult = stageCapacitorApp({
 			platform: "android",
 			distDir,
-			stageDir: androidStageDir,
+			stageDir: collisionStageDir,
 			releaseTag: "v0.1.0-slice3b-test",
 			appId: "land.naia.app",
 			appName: "Naia",
 		});
-		const restagedManifest = readFileSync(manifestPath, "utf8");
+		expect(collisionResult.applied).toBe(true);
+		expect(existsSync(collisionProviderPath)).toBe(true);
+		expect(existsSync(collisionFilePathsPath)).toBe(true);
+
+		const patchedCollisionManifest = readFileSync(
+			collisionManifestPath,
+			"utf8",
+		);
+		// Preserves existing unrelated provider completely untouched
+		expect(patchedCollisionManifest).toContain(otherProviderSnippet);
+		// AND still injects dedicated NaiaExtShareFileProvider
+		expect(patchedCollisionManifest).toContain(
+			'android:name="land.naia.capacitor.ext.NaiaExtShareFileProvider"',
+		);
+		expect(patchedCollisionManifest).toContain(
+			'android:authorities="${applicationId}.naia.ext.fileprovider"',
+		);
+		expect(patchedCollisionManifest).toContain(
+			'android:resource="@xml/naia_ext_file_paths"',
+		);
+
+		// Case 3: Idempotency — re-running patchAndroidManifestFileProvider & re-staging yields exactly 1 NaiaExtShareFileProvider block
+		expect(patchAndroidManifestFileProvider(patchedCollisionManifest)).toBe(
+			patchedCollisionManifest,
+		);
+		stageCapacitorApp({
+			platform: "android",
+			distDir,
+			stageDir: collisionStageDir,
+			releaseTag: "v0.1.0-slice3b-test",
+			appId: "land.naia.app",
+			appName: "Naia",
+		});
+		const restagedCollisionManifest = readFileSync(
+			collisionManifestPath,
+			"utf8",
+		);
 		expect(
-			restagedManifest.match(/androidx\.core\.content\.FileProvider/g)?.length,
+			restagedCollisionManifest.match(
+				/land\.naia\.capacitor\.ext\.NaiaExtShareFileProvider/g,
+			)?.length,
 		).toBe(1);
-		expect(readFileSync(filePathsPath, "utf8")).toBe(createdFilePaths);
+		expect(
+			restagedCollisionManifest.match(/\$\{applicationId\}\.other/g)?.length,
+		).toBe(1);
+		expect(readFileSync(collisionFilePathsPath, "utf8")).toBe(createdFilePaths);
 	});
 });

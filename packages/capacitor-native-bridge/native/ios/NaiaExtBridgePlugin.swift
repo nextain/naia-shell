@@ -128,7 +128,7 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
         var state: StagedExportState
     }
 
-    private struct DraftEnvelope {
+    internal struct DraftEnvelope {
         let record: [String: Any]
         let blobFile: String
         let bytesSha256: String
@@ -137,6 +137,11 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
         let docKey: String
         let byteLength: Int64
         let jsonUrl: URL
+    }
+
+    internal struct DraftStoreError: Error {
+        let errorCode: String
+        let message: String
     }
 
     private let ioQueue = DispatchQueue(label: "land.naia.capacitor.ext.io", qos: .userInitiated)
@@ -186,7 +191,7 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
         return ext.count > 1 ? ext : ""
     }
 
-    private static func isSafeBasename(_ fileName: String?, allowedExts: Set<String>) -> Bool {
+    internal static func isSafeBasename(_ fileName: String?, allowedExts: Set<String>) -> Bool {
         guard let name = fileName, !name.isEmpty, name.utf16.count <= 255 else {
             return false
         }
@@ -209,7 +214,7 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
         return true
     }
 
-    private static func matchesExtensionPairedMagic(_ ext: String, data: Data) -> Bool {
+    internal static func matchesExtensionPairedMagic(_ ext: String, data: Data) -> Bool {
         if ext == ".docx" || ext == ".hwpx" {
             return startsWithMagic(data, magic: zipMagic)
         }
@@ -263,7 +268,7 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
         return true
     }
 
-    private static func parseOptionalDocRevision(_ obj: [String: Any], key: String) throws -> Int64? {
+    internal static func parseOptionalDocRevision(_ obj: [String: Any], key: String) throws -> Int64? {
         guard let raw = obj[key], !(raw is NSNull) else {
             return nil
         }
@@ -273,7 +278,7 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
         return parsed
     }
 
-    private static func parseSafeIntValue(_ raw: Any?) -> Int64? {
+    internal static func parseSafeIntValue(_ raw: Any?) -> Int64? {
         guard let raw = raw, !(raw is NSNull) else { return nil }
         if let num = raw as? NSNumber {
             if CFGetTypeID(num) == CFBooleanGetTypeID() {
@@ -709,43 +714,62 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    @objc func presentAtomicExport(_ call: CAPPluginCall) {
-        guard let stageId = call.getString("stageId"), !stageId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            call.resolve(Self.errorResult("CANCELLED", "Missing stageId"))
-            return
-        }
+    internal func registerStagedExportSession(
+        stageId: String,
+        dirUrl: URL,
+        fileUrl: URL,
+        docRevision: Int64?,
+        createdAtMs: Int64
+    ) {
+        stageLock.lock()
+        stagedExports[stageId] = StagedExportSession(
+            stageId: stageId,
+            dirUrl: dirUrl,
+            fileUrl: fileUrl,
+            docRevision: docRevision,
+            createdAtMs: createdAtMs,
+            state: .staged
+        )
+        stagedExportOrder.append(stageId)
+        stageLock.unlock()
+    }
 
-        let now = Self.nowMs()
+    internal func presentStagedExport(
+        stageId: String,
+        from hostViewController: UIViewController?,
+        nowMs: Int64 = NaiaExtBridgePlugin.nowMs(),
+        resolve: @escaping ([String: Any]) -> Void
+    ) {
         stageLock.lock()
         guard var session = stagedExports[stageId] else {
             stageLock.unlock()
-            call.resolve(Self.errorResult("CANCELLED", "Staged export session not found"))
+            resolve(Self.errorResult("CANCELLED", "Staged export session not found"))
             return
         }
         if session.state == .presenting {
             stageLock.unlock()
-            call.resolve(Self.errorResult("ALREADY_PRESENTING", "Picker already presenting; user must cancel in OS picker"))
+            resolve(Self.errorResult("ALREADY_PRESENTING", "Picker already presenting; user must cancel in OS picker"))
             return
         }
-        if now - session.createdAtMs > Self.stageTtlMs {
+        if nowMs - session.createdAtMs > Self.stageTtlMs {
             stagedExports.removeValue(forKey: stageId)
             stagedExportOrder.removeAll { $0 == stageId }
             stageLock.unlock()
             try? FileManager.default.removeItem(at: session.dirUrl)
-            call.resolve(Self.errorResult("CANCELLED", "Staged export session expired"))
+            resolve(Self.errorResult("CANCELLED", "Staged export session expired"))
             return
         }
         session.state = .presenting
         stagedExports[stageId] = session
         stageLock.unlock()
 
-        DispatchQueue.main.async { [weak self] in
+        let presentOnMain: () -> Void = { [weak self] in
             guard let self = self,
-                  let viewController = self.bridge?.viewController,
+                  let viewController = hostViewController,
                   viewController.viewIfLoaded?.window != nil,
                   viewController.presentedViewController == nil else {
                 self?.removeStagedExportAndCleanup(stageId)
-                call.resolve(Self.errorResult("IO_ERROR", "Host view controller is unavailable or already presenting another modal"))
+                resolve(Self.errorResult("IO_ERROR", "Host view controller is unavailable or already presenting another modal"))
                 return
             }
 
@@ -780,7 +804,7 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
                         if let rev = session.docRevision {
                             res["docRevision"] = rev
                         }
-                        call.resolve(res)
+                        resolve(res)
                     }
                 },
                 onCancel: { [weak self] in
@@ -789,7 +813,7 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
                             self?.releaseDelegate(id)
                         }
                         self?.removeStagedExportAndCleanup(stageId)
-                        call.resolve(Self.errorResult("CANCELLED", "User cancelled export picker"))
+                        resolve(Self.errorResult("CANCELLED", "User cancelled export picker"))
                     }
                 }
             )
@@ -802,10 +826,26 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
                             self?.releaseDelegate(id)
                         }
                         self?.removeStagedExportAndCleanup(stageId)
-                        call.resolve(Self.errorResult("IO_ERROR", "Failed to present iOS export picker"))
+                        resolve(Self.errorResult("IO_ERROR", "Failed to present iOS export picker"))
                     }
                 }
             }
+        }
+
+        if Thread.isMainThread {
+            presentOnMain()
+        } else {
+            DispatchQueue.main.async(execute: presentOnMain)
+        }
+    }
+
+    @objc func presentAtomicExport(_ call: CAPPluginCall) {
+        guard let stageId = call.getString("stageId"), !stageId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            call.resolve(Self.errorResult("CANCELLED", "Missing stageId"))
+            return
+        }
+        presentStagedExport(stageId: stageId, from: self.bridge?.viewController) { result in
+            call.resolve(result)
         }
     }
 
@@ -1038,7 +1078,7 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
         return count
     }
 
-    private static func validateRecordMetadata(_ record: [String: Any]?) -> (errorCode: String, message: String)? {
+    internal static func validateRecordMetadata(_ record: [String: Any]?) -> (errorCode: String, message: String)? {
         guard let record = record else {
             return ("INVALID_KEY", "Missing record metadata")
         }
@@ -1072,6 +1112,177 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
         ])
     }
 
+    internal static func draftGetInDir(appDir: URL, docKey: String, nowMs: Int64) throws -> (record: [String: Any], bytes: Data)? {
+        let leaf = sha256HexUtf8Raw(docKey)
+        let jsonUrl = appDir.appendingPathComponent("\(leaf).json")
+        if !FileManager.default.fileExists(atPath: jsonUrl.path) {
+            return nil
+        }
+        guard let env = readEnvelopeFile(jsonUrl) else {
+            throw DraftStoreError(errorCode: "IO_ERROR", message: "Corrupted draft envelope")
+        }
+        if nowMs - env.savedAtMs > ttlMs {
+            try? FileManager.default.removeItem(at: jsonUrl)
+            try? FileManager.default.removeItem(at: appDir.appendingPathComponent(env.blobFile))
+            return nil
+        }
+        let blobUrl = appDir.appendingPathComponent(env.blobFile)
+        let bytes: Data
+        do {
+            bytes = try readBoundedFile(blobUrl, maxBytes: maxBytes)
+        } catch {
+            throw DraftStoreError(errorCode: "IO_ERROR", message: "Failed reading draft blob: \(error.localizedDescription)")
+        }
+        let actualSha = sha256Hex(bytes)
+        if actualSha != env.bytesSha256 {
+            throw DraftStoreError(errorCode: "IO_ERROR", message: "Draft blob SHA-256 verification failed")
+        }
+        // Best-effort atomic update of lastAccessedAtMs for true LRU without mutating record.savedAtMs.
+        let updatedLastAccessedAtMs = max(env.lastAccessedAtMs, nowMs)
+        if updatedLastAccessedAtMs != env.lastAccessedAtMs {
+            let touchedEnvelope: [String: Any] = [
+                "record": env.record,
+                "blobFile": env.blobFile,
+                "bytesSha256": env.bytesSha256,
+                "lastAccessedAtMs": updatedLastAccessedAtMs
+            ]
+            if let touchedData = try? JSONSerialization.data(withJSONObject: touchedEnvelope, options: []) {
+                do {
+                    try writeFileDurableAtomic(dirUrl: appDir, targetUrl: jsonUrl, data: touchedData, excludeBackup: true)
+                    try syncDir(appDir)
+                } catch {
+                    // Best-effort: never fail a valid draftGet read if access-time persistence fails.
+                }
+            }
+        }
+        return (record: env.record, bytes: bytes)
+    }
+
+    internal static func draftListInDir(appDir: URL, keyPrefix: String?, nowMs: Int64) -> [[String: Any]] {
+        let live = loadAndPruneAppEnvelopes(appDir: appDir, nowMs: nowMs)
+        sweepStaleBlobsAfterDirSync(appDir: appDir, liveEnvelopes: live)
+
+        return live
+            .filter { keyPrefix == nil || $0.docKey.hasPrefix(keyPrefix!) }
+            .sorted {
+                if $0.savedAtMs != $1.savedAtMs {
+                    return $0.savedAtMs > $1.savedAtMs
+                }
+                return $0.docKey < $1.docKey
+            }
+            .map { $0.record }
+    }
+
+    internal static func draftPutInDir(
+        appDir: URL,
+        recordObj: [String: Any],
+        bytes: Data,
+        nowMs: Int64
+    ) throws -> Int64 {
+        if let err = validateRecordMetadata(recordObj) {
+            throw DraftStoreError(errorCode: err.errorCode, message: err.message)
+        }
+        var storedRecord = recordObj
+        guard let docKey = storedRecord["docKey"] as? String else {
+            throw DraftStoreError(errorCode: "INVALID_KEY", message: "Missing record metadata")
+        }
+        if bytes.isEmpty {
+            throw DraftStoreError(errorCode: "IO_ERROR", message: "Draft bytesBase64 must be non-empty")
+        }
+        if bytes.count > maxBytes {
+            throw DraftStoreError(errorCode: "PAYLOAD_TOO_LARGE", message: "Draft snapshot exceeds 25 MiB limit")
+        }
+
+        try FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true)
+        excludeFromBackup(appDir)
+
+        let live = loadAndPruneAppEnvelopes(appDir: appDir, nowMs: nowMs)
+
+        var otherBytes: Int64 = 0
+        var otherEntries: [DraftEnvelope] = []
+        for env in live {
+            if env.docKey != docKey {
+                otherBytes += max(0, env.byteLength)
+                otherEntries.append(env)
+            }
+        }
+        if otherBytes + Int64(bytes.count) > appQuotaBytes {
+            throw DraftStoreError(errorCode: "QUOTA_EXCEEDED", message: "Draft storage quota exceeded (128 MiB per app)")
+        }
+
+        let leaf = sha256HexUtf8Raw(docKey)
+        let jsonUrl = appDir.appendingPathComponent("\(leaf).json")
+        let prevEnv = FileManager.default.fileExists(atPath: jsonUrl.path) ? readEnvelopeFile(jsonUrl) : nil
+        let previousBlobName = prevEnv?.blobFile
+
+        let incomingSavedAt = (storedRecord["savedAtMs"] as? NSNumber)?.int64Value ?? 0
+        let savedAtMs = incomingSavedAt > 0 ? incomingSavedAt : nowMs
+        storedRecord["savedAtMs"] = savedAtMs
+        storedRecord["byteLength"] = bytes.count
+
+        let lastAccessedAtMs = max(savedAtMs, nowMs)
+        let bytesSha256 = sha256Hex(bytes)
+        let newBlobName = "\(leaf)-\(randomHex(16)).bin"
+        let newBlobUrl = appDir.appendingPathComponent(newBlobName)
+
+        let envelopeObj: [String: Any] = [
+            "record": storedRecord,
+            "blobFile": newBlobName,
+            "bytesSha256": bytesSha256,
+            "lastAccessedAtMs": lastAccessedAtMs
+        ]
+        let envelopeData = try JSONSerialization.data(withJSONObject: envelopeObj, options: [])
+
+        var metadataRenamed = false
+        do {
+            try writeFileDurableAtomic(dirUrl: appDir, targetUrl: newBlobUrl, data: bytes, excludeBackup: true)
+            try syncDir(appDir)
+            try writeFileDurableAtomic(dirUrl: appDir, targetUrl: jsonUrl, data: envelopeData, excludeBackup: true)
+            metadataRenamed = true
+        } catch {
+            if !metadataRenamed {
+                try? FileManager.default.removeItem(at: newBlobUrl)
+            }
+            throw DraftStoreError(errorCode: "IO_ERROR", message: "Failed writing draft snapshot: \(error.localizedDescription)")
+        }
+
+        // Separate post-rename syncDir: if this fails, keep BOTH new & previous blobs.
+        do {
+            try syncDir(appDir)
+        } catch {
+            throw DraftStoreError(errorCode: "IO_ERROR", message: "Post-rename directory sync failed: \(error.localizedDescription)")
+        }
+
+        // Only after post-rename syncDir succeeds: remove previous blob & enforce LRU.
+        if let prevName = previousBlobName, prevName != newBlobName {
+            try? FileManager.default.removeItem(at: appDir.appendingPathComponent(prevName))
+        }
+
+        if otherEntries.count + 1 > defaultMaxSnapshots {
+            otherEntries.sort {
+                if $0.lastAccessedAtMs != $1.lastAccessedAtMs {
+                    return $0.lastAccessedAtMs > $1.lastAccessedAtMs
+                }
+                if $0.savedAtMs != $1.savedAtMs {
+                    return $0.savedAtMs > $1.savedAtMs
+                }
+                return $0.docKey < $1.docKey
+            }
+            let keepCount = max(0, defaultMaxSnapshots - 1)
+            if otherEntries.count > keepCount {
+                for i in keepCount..<otherEntries.count {
+                    let victim = otherEntries[i]
+                    try? FileManager.default.removeItem(at: victim.jsonUrl)
+                    try? FileManager.default.removeItem(at: appDir.appendingPathComponent(victim.blobFile))
+                }
+            }
+        }
+
+        let refreshed = loadAndPruneAppEnvelopes(appDir: appDir, nowMs: nowMs)
+        sweepStaleBlobsAfterDirSync(appDir: appDir, liveEnvelopes: refreshed)
+        return savedAtMs
+    }
+
     @objc func draftGet(_ call: CAPPluginCall) {
         guard let accountScopeHash = call.getString("accountScopeHash"),
               let appId = call.getString("appId"),
@@ -1090,52 +1301,16 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
 
             do {
                 let appDir = try Self.getAppDraftDir(accountScopeHash: accountScopeHash, appId: appId)
-                let leaf = Self.sha256HexUtf8Raw(docKey)
-                let jsonUrl = appDir.appendingPathComponent("\(leaf).json")
-                if !FileManager.default.fileExists(atPath: jsonUrl.path) {
+                guard let result = try Self.draftGetInDir(appDir: appDir, docKey: docKey, nowMs: Self.nowMs()) else {
                     call.resolve(["record": NSNull()])
                     return
-                }
-                guard let env = Self.readEnvelopeFile(jsonUrl) else {
-                    call.reject("Corrupted draft envelope", "IO_ERROR")
-                    return
-                }
-                let now = Self.nowMs()
-                if now - env.savedAtMs > Self.ttlMs {
-                    try? FileManager.default.removeItem(at: jsonUrl)
-                    try? FileManager.default.removeItem(at: appDir.appendingPathComponent(env.blobFile))
-                    call.resolve(["record": NSNull()])
-                    return
-                }
-                let blobUrl = appDir.appendingPathComponent(env.blobFile)
-                let bytes = try Self.readBoundedFile(blobUrl, maxBytes: Self.maxBytes)
-                let actualSha = Self.sha256Hex(bytes)
-                if actualSha != env.bytesSha256 {
-                    call.reject("Draft blob SHA-256 verification failed", "IO_ERROR")
-                    return
-                }
-                // Best-effort atomic update of lastAccessedAtMs for true LRU without mutating record.savedAtMs.
-                let updatedLastAccessedAtMs = max(env.lastAccessedAtMs, now)
-                if updatedLastAccessedAtMs != env.lastAccessedAtMs {
-                    let touchedEnvelope: [String: Any] = [
-                        "record": env.record,
-                        "blobFile": env.blobFile,
-                        "bytesSha256": env.bytesSha256,
-                        "lastAccessedAtMs": updatedLastAccessedAtMs
-                    ]
-                    if let touchedData = try? JSONSerialization.data(withJSONObject: touchedEnvelope, options: []) {
-                        do {
-                            try Self.writeFileDurableAtomic(dirUrl: appDir, targetUrl: jsonUrl, data: touchedData, excludeBackup: true)
-                            try Self.syncDir(appDir)
-                        } catch {
-                            // Best-effort: never fail a valid draftGet read if access-time persistence fails.
-                        }
-                    }
                 }
                 call.resolve([
-                    "record": env.record,
-                    "bytesBase64": bytes.base64EncodedString()
+                    "record": result.record,
+                    "bytesBase64": result.bytes.base64EncodedString()
                 ])
+            } catch let err as DraftStoreError {
+                call.reject(err.message, err.errorCode)
             } catch {
                 call.reject("draftGet failed: \(error.localizedDescription)", "IO_ERROR")
             }
@@ -1163,19 +1338,7 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
 
             do {
                 let appDir = try Self.getAppDraftDir(accountScopeHash: accountScopeHash, appId: appId)
-                let live = Self.loadAndPruneAppEnvelopes(appDir: appDir, nowMs: Self.nowMs())
-                Self.sweepStaleBlobsAfterDirSync(appDir: appDir, liveEnvelopes: live)
-
-                let matched = live
-                    .filter { keyPrefix == nil || $0.docKey.hasPrefix(keyPrefix!) }
-                    .sorted {
-                        if $0.savedAtMs != $1.savedAtMs {
-                            return $0.savedAtMs > $1.savedAtMs
-                        }
-                        return $0.docKey < $1.docKey
-                    }
-                    .map { $0.record }
-
+                let matched = Self.draftListInDir(appDir: appDir, keyPrefix: keyPrefix, nowMs: Self.nowMs())
                 call.resolve(["records": matched])
             } catch {
                 call.reject("draftList failed: \(error.localizedDescription)", "IO_ERROR")
@@ -1196,7 +1359,7 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
             call.reject(err.message, err.errorCode)
             return
         }
-        guard var storedRecord = recordObj, let docKey = storedRecord["docKey"] as? String else {
+        guard let validRecord = recordObj else {
             call.reject("Missing record metadata", "INVALID_KEY")
             return
         }
@@ -1220,99 +1383,15 @@ public class NaiaExtBridgePlugin: CAPPlugin, CAPBridgedPlugin {
 
             do {
                 let appDir = try Self.getAppDraftDir(accountScopeHash: accountScopeHash, appId: appId)
-                try FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true)
-                Self.excludeFromBackup(appDir)
-
-                let now = Self.nowMs()
-                let live = Self.loadAndPruneAppEnvelopes(appDir: appDir, nowMs: now)
-
-                var otherBytes: Int64 = 0
-                var otherEntries: [DraftEnvelope] = []
-                for env in live {
-                    if env.docKey != docKey {
-                        otherBytes += max(0, env.byteLength)
-                        otherEntries.append(env)
-                    }
-                }
-                if otherBytes + Int64(bytes.count) > Self.appQuotaBytes {
-                    call.reject("Draft storage quota exceeded (128 MiB per app)", "QUOTA_EXCEEDED")
-                    return
-                }
-
-                let leaf = Self.sha256HexUtf8Raw(docKey)
-                let jsonUrl = appDir.appendingPathComponent("\(leaf).json")
-                let prevEnv = FileManager.default.fileExists(atPath: jsonUrl.path) ? Self.readEnvelopeFile(jsonUrl) : nil
-                let previousBlobName = prevEnv?.blobFile
-
-                let incomingSavedAt = (storedRecord["savedAtMs"] as? NSNumber)?.int64Value ?? 0
-                let savedAtMs = incomingSavedAt > 0 ? incomingSavedAt : now
-                storedRecord["savedAtMs"] = savedAtMs
-                storedRecord["byteLength"] = bytes.count
-
-                let lastAccessedAtMs = max(savedAtMs, now)
-                let bytesSha256 = Self.sha256Hex(bytes)
-                let newBlobName = "\(leaf)-\(Self.randomHex(16)).bin"
-                let newBlobUrl = appDir.appendingPathComponent(newBlobName)
-
-                let envelopeObj: [String: Any] = [
-                    "record": storedRecord,
-                    "blobFile": newBlobName,
-                    "bytesSha256": bytesSha256,
-                    "lastAccessedAtMs": lastAccessedAtMs
-                ]
-                let envelopeData = try JSONSerialization.data(withJSONObject: envelopeObj, options: [])
-
-                var metadataRenamed = false
-                do {
-                    try Self.writeFileDurableAtomic(dirUrl: appDir, targetUrl: newBlobUrl, data: bytes, excludeBackup: true)
-                    try Self.syncDir(appDir)
-                    try Self.writeFileDurableAtomic(dirUrl: appDir, targetUrl: jsonUrl, data: envelopeData, excludeBackup: true)
-                    metadataRenamed = true
-                } catch {
-                    if !metadataRenamed {
-                        try? FileManager.default.removeItem(at: newBlobUrl)
-                    }
-                    call.reject("Failed writing draft snapshot: \(error.localizedDescription)", "IO_ERROR")
-                    return
-                }
-
-                // Separate post-rename syncDir: if this fails, keep BOTH new & previous blobs.
-                do {
-                    try Self.syncDir(appDir)
-                } catch {
-                    call.reject("Post-rename directory sync failed: \(error.localizedDescription)", "IO_ERROR")
-                    return
-                }
-
-                // Only after post-rename syncDir succeeds: remove previous blob & enforce LRU.
-                if let prevName = previousBlobName, prevName != newBlobName {
-                    try? FileManager.default.removeItem(at: appDir.appendingPathComponent(prevName))
-                }
-
-                if otherEntries.count + 1 > Self.defaultMaxSnapshots {
-                    otherEntries.sort {
-                        if $0.lastAccessedAtMs != $1.lastAccessedAtMs {
-                            return $0.lastAccessedAtMs > $1.lastAccessedAtMs
-                        }
-                        if $0.savedAtMs != $1.savedAtMs {
-                            return $0.savedAtMs > $1.savedAtMs
-                        }
-                        return $0.docKey < $1.docKey
-                    }
-                    let keepCount = max(0, Self.defaultMaxSnapshots - 1)
-                    if otherEntries.count > keepCount {
-                        for i in keepCount..<otherEntries.count {
-                            let victim = otherEntries[i]
-                            try? FileManager.default.removeItem(at: victim.jsonUrl)
-                            try? FileManager.default.removeItem(at: appDir.appendingPathComponent(victim.blobFile))
-                        }
-                    }
-                }
-
-                let refreshed = Self.loadAndPruneAppEnvelopes(appDir: appDir, nowMs: now)
-                Self.sweepStaleBlobsAfterDirSync(appDir: appDir, liveEnvelopes: refreshed)
-
+                let savedAtMs = try Self.draftPutInDir(
+                    appDir: appDir,
+                    recordObj: validRecord,
+                    bytes: bytes,
+                    nowMs: Self.nowMs()
+                )
                 call.resolve(["savedAtMs": savedAtMs])
+            } catch let err as DraftStoreError {
+                call.reject(err.message, err.errorCode)
             } catch {
                 call.reject("draftPut failed: \(error.localizedDescription)", "IO_ERROR")
             }

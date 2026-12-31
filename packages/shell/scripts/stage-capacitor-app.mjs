@@ -63,13 +63,18 @@ export const ANDROID_EXT_BRIDGE_PLUGIN_SRC_REL =
 	"packages/capacitor-native-bridge/native/android/NaiaExtBridgePlugin.java";
 export const ANDROID_EXT_BRIDGE_PLUGIN_DEST_REL =
 	"android/app/src/main/java/land/naia/capacitor/ext/NaiaExtBridgePlugin.java";
+export const ANDROID_EXT_SHARE_PROVIDER_SRC_REL =
+	"packages/capacitor-native-bridge/native/android/NaiaExtShareFileProvider.java";
+export const ANDROID_EXT_SHARE_PROVIDER_DEST_REL =
+	"android/app/src/main/java/land/naia/capacitor/ext/NaiaExtShareFileProvider.java";
 export const IOS_EXT_BRIDGE_PLUGIN_SRC_REL =
 	"packages/capacitor-native-bridge/native/ios/NaiaExtBridgePlugin.swift";
 export const IOS_EXT_BRIDGE_PLUGIN_DEST_REL =
 	"ios/App/App/Plugins/NaiaExtBridgePlugin.swift";
 
-export const ANDROID_FILE_PATHS_XML_REL =
-	"android/app/src/main/res/xml/file_paths.xml";
+export const ANDROID_EXT_FILE_PATHS_XML_REL =
+	"android/app/src/main/res/xml/naia_ext_file_paths.xml";
+export const ANDROID_FILE_PATHS_XML_REL = ANDROID_EXT_FILE_PATHS_XML_REL;
 
 export const IOS_BRIDGE_VIEW_CONTROLLER_DEST_REL =
 	"ios/App/App/NaiaBridgeViewController.swift";
@@ -339,8 +344,8 @@ export function patchAndroidManifestOAuth(xml, options = {}) {
 
 export function patchAndroidManifestFileProvider(xml) {
 	if (
-		xml.includes("androidx.core.content.FileProvider") ||
-		xml.includes("${applicationId}.fileprovider")
+		xml.includes("land.naia.capacitor.ext.NaiaExtShareFileProvider") &&
+		xml.includes("${applicationId}.naia.ext.fileprovider")
 	) {
 		return xml;
 	}
@@ -349,13 +354,13 @@ export function patchAndroidManifestFileProvider(xml) {
 	}
 	const providerBlock = [
 		"        <provider",
-		'            android:name="androidx.core.content.FileProvider"',
-		'            android:authorities="${applicationId}.fileprovider"',
+		'            android:name="land.naia.capacitor.ext.NaiaExtShareFileProvider"',
+		'            android:authorities="${applicationId}.naia.ext.fileprovider"',
 		'            android:exported="false"',
 		'            android:grantUriPermissions="true">',
 		"            <meta-data",
 		'                android:name="android.support.FILE_PROVIDER_PATHS"',
-		'                android:resource="@xml/file_paths" />',
+		'                android:resource="@xml/naia_ext_file_paths" />',
 		"        </provider>",
 		"    </application>",
 	].join("\n");
@@ -1076,6 +1081,16 @@ export function createCapacitorStagingPlan(options) {
 					destRelativePath: IOS_EXT_BRIDGE_PLUGIN_DEST_REL,
 				};
 
+	const extShareFileProvider =
+		platform === "android"
+			? {
+					name: "NaiaExtShareFileProvider",
+					platform: "android",
+					sourceRelativePath: ANDROID_EXT_SHARE_PROVIDER_SRC_REL,
+					destRelativePath: ANDROID_EXT_SHARE_PROVIDER_DEST_REL,
+				}
+			: null;
+
 	return {
 		platform,
 		instance,
@@ -1097,6 +1112,7 @@ export function createCapacitorStagingPlan(options) {
 		nativePlugins,
 		lanBridgePlugin,
 		extBridgePlugin,
+		extShareFileProvider,
 		...platformDetails,
 		preservesShellPackageJson: true,
 	};
@@ -1176,6 +1192,27 @@ export function stageCapacitorApp(options) {
 		cpSync(extSourcePath, extDestPath, { force: true });
 	}
 
+	if (plan.extShareFileProvider) {
+		const providerSourcePath = join(
+			REPO_ROOT,
+			plan.extShareFileProvider.sourceRelativePath,
+		);
+		if (
+			!existsSync(providerSourcePath) ||
+			!statSync(providerSourcePath).isFile()
+		) {
+			throw new Error(
+				`Missing native file provider template for ${plan.extShareFileProvider.name}: ${plan.extShareFileProvider.sourceRelativePath}`,
+			);
+		}
+		const providerDestPath = join(
+			plan.stageDir,
+			plan.extShareFileProvider.destRelativePath,
+		);
+		mkdirSync(dirname(providerDestPath), { recursive: true });
+		cpSync(providerSourcePath, providerDestPath, { force: true });
+	}
+
 	if (plan.platform === "android") {
 		for (const staleKtRel of ANDROID_STALE_KT_PLUGIN_DEST_RELS) {
 			rmSync(join(plan.stageDir, staleKtRel), { force: true });
@@ -1192,7 +1229,10 @@ export function stageCapacitorApp(options) {
 			updated = patchAndroidManifestFileProvider(updated);
 			writeFileSync(androidManifestPath, updated, "utf8");
 		}
-		const filePathsXmlPath = join(plan.stageDir, ANDROID_FILE_PATHS_XML_REL);
+		const filePathsXmlPath = join(
+			plan.stageDir,
+			ANDROID_EXT_FILE_PATHS_XML_REL,
+		);
 		mkdirSync(dirname(filePathsXmlPath), { recursive: true });
 		const existingFilePaths = existsSync(filePathsXmlPath)
 			? readFileSync(filePathsXmlPath, "utf8")

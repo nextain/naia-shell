@@ -159,7 +159,7 @@ public class NaiaExtBridgePlugin extends Plugin {
         }
     }
 
-    private static final class DraftEnvelope {
+    static final class DraftEnvelope {
         final JSONObject record;
         final String blobFile;
         final String bytesSha256;
@@ -190,6 +190,25 @@ public class NaiaExtBridgePlugin extends Plugin {
         }
     }
 
+    static final class DraftGetResult {
+        final JSONObject record;
+        final byte[] bytes;
+
+        DraftGetResult(JSONObject record, byte[] bytes) {
+            this.record = record;
+            this.bytes = bytes;
+        }
+    }
+
+    static final class DraftStoreException extends IOException {
+        final String errorCode;
+
+        DraftStoreException(String errorCode, String message) {
+            super(message);
+            this.errorCode = errorCode;
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Helper utilities & strict validators (ZERO Unicode normalization)
     // -----------------------------------------------------------------------
@@ -213,7 +232,7 @@ public class NaiaExtBridgePlugin extends Plugin {
         return fileName.substring(dot).toLowerCase(Locale.US);
     }
 
-    private static boolean isSafeBasename(String fileName, Set<String> allowedExts) {
+    static boolean isSafeBasename(String fileName, Set<String> allowedExts) {
         if (fileName == null || fileName.isEmpty() || fileName.length() > 255) {
             return false;
         }
@@ -235,7 +254,7 @@ public class NaiaExtBridgePlugin extends Plugin {
         return true;
     }
 
-    private static boolean matchesExtensionPairedMagic(String ext, byte[] bytes) {
+    static boolean matchesExtensionPairedMagic(String ext, byte[] bytes) {
         if (".docx".equals(ext) || ".hwpx".equals(ext)) {
             return startsWith(bytes, ZIP_MAGIC);
         }
@@ -291,7 +310,7 @@ public class NaiaExtBridgePlugin extends Plugin {
         return true;
     }
 
-    private static Long parseOptionalDocRevision(JSObject data, String key) throws IllegalArgumentException {
+    static Long parseOptionalDocRevision(JSONObject data, String key) throws IllegalArgumentException {
         if (data == null || !data.has(key) || data.isNull(key)) {
             return null;
         }
@@ -313,7 +332,7 @@ public class NaiaExtBridgePlugin extends Plugin {
         return v;
     }
 
-    private static long parseRequiredSafeInt(JSONObject obj, String key) throws IllegalArgumentException {
+    static long parseRequiredSafeInt(JSONObject obj, String key) throws IllegalArgumentException {
         if (obj == null || !obj.has(key) || obj.isNull(key)) {
             throw new IllegalArgumentException("Missing integer field: " + key);
         }
@@ -865,7 +884,7 @@ public class NaiaExtBridgePlugin extends Plugin {
             try {
                 contentUri = FileProvider.getUriForFile(
                     ctx,
-                    ctx.getPackageName() + ".fileprovider",
+                    ctx.getPackageName() + ".naia.ext.fileprovider",
                     outFile
                 );
             } catch (IllegalArgumentException e) {
@@ -930,7 +949,7 @@ public class NaiaExtBridgePlugin extends Plugin {
         return new File(getAccountDir(accountScopeHash), appId);
     }
 
-    private static DraftEnvelope readEnvelopeFile(File jsonFile) {
+    static DraftEnvelope readEnvelopeFile(File jsonFile) {
         try {
             byte[] raw = readFileBytes(jsonFile, 1024 * 1024);
             JSONObject env = new JSONObject(new String(raw, StandardCharsets.UTF_8));
@@ -1021,7 +1040,7 @@ public class NaiaExtBridgePlugin extends Plugin {
         }
     }
 
-    private static void validateRecordMetadata(JSONObject record) throws IllegalArgumentException {
+    static void validateRecordMetadata(JSONObject record) throws IllegalArgumentException {
         if (record == null) {
             throw new IllegalArgumentException("INVALID_KEY: Missing record metadata");
         }
@@ -1059,6 +1078,192 @@ public class NaiaExtBridgePlugin extends Plugin {
         call.resolve(res);
     }
 
+    static DraftGetResult draftGetInDir(File appDir, String docKey, long nowMs) throws IOException {
+        String leaf = sha256HexUtf8Raw(docKey);
+        File jsonFile = new File(appDir, leaf + ".json");
+        if (!jsonFile.exists()) {
+            return null;
+        }
+        DraftEnvelope env = readEnvelopeFile(jsonFile);
+        if (env == null) {
+            throw new DraftStoreException("IO_ERROR", "Corrupted draft envelope");
+        }
+        if (nowMs - env.savedAtMs > TTL_MS) {
+            //noinspection ResultOfMethodCallIgnored
+            jsonFile.delete();
+            //noinspection ResultOfMethodCallIgnored
+            new File(appDir, env.blobFile).delete();
+            return null;
+        }
+        File blobFile = new File(appDir, env.blobFile);
+        if (!blobFile.exists()) {
+            throw new DraftStoreException("IO_ERROR", "Missing draft blob file");
+        }
+        byte[] bytes = readFileBytes(blobFile, MAX_BYTES);
+        String actualSha = sha256Hex(bytes);
+        if (!actualSha.equals(env.bytesSha256)) {
+            throw new DraftStoreException("IO_ERROR", "Draft blob SHA-256 verification failed");
+        }
+        // Best-effort atomic update of lastAccessedAtMs for true LRU without mutating record.savedAtMs.
+        long updatedLastAccessedAtMs = Math.max(env.lastAccessedAtMs, nowMs);
+        if (updatedLastAccessedAtMs != env.lastAccessedAtMs) {
+            try {
+                JSONObject touchedEnvelope = new JSONObject();
+                touchedEnvelope.put("record", env.record);
+                touchedEnvelope.put("blobFile", env.blobFile);
+                touchedEnvelope.put("bytesSha256", env.bytesSha256);
+                touchedEnvelope.put("lastAccessedAtMs", updatedLastAccessedAtMs);
+                byte[] touchedBytes = touchedEnvelope.toString().getBytes(StandardCharsets.UTF_8);
+                writeFileDurableAtomic(appDir, jsonFile, touchedBytes);
+                syncDir(appDir);
+            } catch (Exception ignored) {
+                // Best-effort: never fail a valid draftGet read if access-time persistence fails.
+            }
+        }
+        return new DraftGetResult(env.record, bytes);
+    }
+
+    static List<JSONObject> draftListInDir(File appDir, String keyPrefix, long nowMs) {
+        List<DraftEnvelope> live = loadAndPruneAppEnvelopes(appDir, nowMs);
+        sweepStaleBlobsAfterDirSync(appDir, live);
+
+        List<DraftEnvelope> matched = new ArrayList<>();
+        for (DraftEnvelope env : live) {
+            if (keyPrefix == null || env.docKey.startsWith(keyPrefix)) {
+                matched.add(env);
+            }
+        }
+        Collections.sort(matched, new Comparator<DraftEnvelope>() {
+            @Override
+            public int compare(DraftEnvelope a, DraftEnvelope b) {
+                int bySaved = Long.compare(b.savedAtMs, a.savedAtMs);
+                if (bySaved != 0) return bySaved;
+                return a.docKey.compareTo(b.docKey);
+            }
+        });
+
+        List<JSONObject> records = new ArrayList<>(matched.size());
+        for (DraftEnvelope env : matched) {
+            records.add(env.record);
+        }
+        return records;
+    }
+
+    static long draftPutInDir(
+        File appDir,
+        JSONObject recordObj,
+        byte[] bytes,
+        long nowMs,
+        String blobToken
+    ) throws IOException, JSONException {
+        validateRecordMetadata(recordObj);
+        if (bytes == null || bytes.length == 0) {
+            throw new DraftStoreException("IO_ERROR", "Draft bytesBase64 must be non-empty");
+        }
+        if (bytes.length > MAX_BYTES) {
+            throw new DraftStoreException("PAYLOAD_TOO_LARGE", "Draft snapshot exceeds 25 MiB limit");
+        }
+        if (!appDir.exists() && !appDir.mkdirs()) {
+            throw new DraftStoreException("IO_ERROR", "Failed creating draft app directory");
+        }
+
+        List<DraftEnvelope> live = loadAndPruneAppEnvelopes(appDir, nowMs);
+
+        String docKey = recordObj.getString("docKey");
+        long otherBytes = 0L;
+        List<DraftEnvelope> otherEntries = new ArrayList<>();
+        for (DraftEnvelope env : live) {
+            if (!docKey.equals(env.docKey)) {
+                otherBytes += Math.max(0L, env.byteLength);
+                otherEntries.add(env);
+            }
+        }
+
+        if (otherBytes + bytes.length > APP_QUOTA_BYTES) {
+            throw new DraftStoreException("QUOTA_EXCEEDED", "Draft storage quota exceeded (128 MiB per app)");
+        }
+
+        String leaf = sha256HexUtf8Raw(docKey);
+        File jsonFile = new File(appDir, leaf + ".json");
+        DraftEnvelope prevEnv = jsonFile.exists() ? readEnvelopeFile(jsonFile) : null;
+        String previousBlobName = prevEnv != null ? prevEnv.blobFile : null;
+
+        long savedAtMs = recordObj.optLong("savedAtMs", 0L);
+        if (savedAtMs <= 0L) {
+            savedAtMs = nowMs;
+        }
+        JSONObject storedRecord = new JSONObject(recordObj.toString());
+        storedRecord.put("savedAtMs", savedAtMs);
+        storedRecord.put("byteLength", bytes.length);
+
+        long lastAccessedAtMs = Math.max(savedAtMs, nowMs);
+        String bytesSha256 = sha256Hex(bytes);
+        String newBlobName = leaf + "-" + blobToken + ".bin";
+        File newBlobFile = new File(appDir, newBlobName);
+
+        JSONObject envelopeJson = new JSONObject();
+        envelopeJson.put("record", storedRecord);
+        envelopeJson.put("blobFile", newBlobName);
+        envelopeJson.put("bytesSha256", bytesSha256);
+        envelopeJson.put("lastAccessedAtMs", lastAccessedAtMs);
+        byte[] envelopeBytes = envelopeJson.toString().getBytes(StandardCharsets.UTF_8);
+
+        boolean metadataRenamed = false;
+        try {
+            writeFileDurableAtomic(appDir, newBlobFile, bytes);
+            syncDir(appDir);
+            writeFileDurableAtomic(appDir, jsonFile, envelopeBytes);
+            metadataRenamed = true;
+        } catch (IOException e) {
+            if (!metadataRenamed && newBlobFile.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                newBlobFile.delete();
+            }
+            throw new DraftStoreException("IO_ERROR", "Failed writing draft snapshot: " + e.getMessage());
+        }
+
+        // Separate post-rename syncDir: if this fails, keep BOTH new & previous blobs.
+        try {
+            syncDir(appDir);
+        } catch (IOException e) {
+            throw new DraftStoreException("IO_ERROR", "Post-rename directory sync failed: " + e.getMessage());
+        }
+
+        // Only after post-rename syncDir succeeds: delete previous blob & enforce LRU.
+        if (previousBlobName != null && !previousBlobName.equals(newBlobName)) {
+            File oldBlob = new File(appDir, previousBlobName);
+            if (oldBlob.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                oldBlob.delete();
+            }
+        }
+
+        if (otherEntries.size() + 1 > DEFAULT_MAX_SNAPSHOTS) {
+            Collections.sort(otherEntries, new Comparator<DraftEnvelope>() {
+                @Override
+                public int compare(DraftEnvelope a, DraftEnvelope b) {
+                    int byAccessed = Long.compare(b.lastAccessedAtMs, a.lastAccessedAtMs);
+                    if (byAccessed != 0) return byAccessed;
+                    int bySaved = Long.compare(b.savedAtMs, a.savedAtMs);
+                    if (bySaved != 0) return bySaved;
+                    return a.docKey.compareTo(b.docKey);
+                }
+            });
+            int keepCount = Math.max(0, DEFAULT_MAX_SNAPSHOTS - 1);
+            for (int i = keepCount; i < otherEntries.size(); i++) {
+                DraftEnvelope victim = otherEntries.get(i);
+                //noinspection ResultOfMethodCallIgnored
+                victim.jsonFile.delete();
+                //noinspection ResultOfMethodCallIgnored
+                new File(appDir, victim.blobFile).delete();
+            }
+        }
+
+        List<DraftEnvelope> refreshed = loadAndPruneAppEnvelopes(appDir, nowMs);
+        sweepStaleBlobsAfterDirSync(appDir, refreshed);
+        return savedAtMs;
+    }
+
     @PluginMethod
     public void draftGet(PluginCall call) {
         String accountScopeHash = call.getString("accountScopeHash");
@@ -1073,61 +1278,19 @@ public class NaiaExtBridgePlugin extends Plugin {
             synchronized (draftLock) {
                 try {
                     File appDir = getAppDraftDir(accountScopeHash, appId);
-                    String leaf = sha256HexUtf8Raw(docKey);
-                    File jsonFile = new File(appDir, leaf + ".json");
-                    if (!jsonFile.exists()) {
+                    DraftGetResult result = draftGetInDir(appDir, docKey, System.currentTimeMillis());
+                    if (result == null) {
                         JSObject empty = new JSObject();
                         empty.put("record", JSONObject.NULL);
                         call.resolve(empty);
                         return;
-                    }
-                    DraftEnvelope env = readEnvelopeFile(jsonFile);
-                    if (env == null) {
-                        call.reject("Corrupted draft envelope", "IO_ERROR");
-                        return;
-                    }
-                    long now = System.currentTimeMillis();
-                    if (now - env.savedAtMs > TTL_MS) {
-                        //noinspection ResultOfMethodCallIgnored
-                        jsonFile.delete();
-                        //noinspection ResultOfMethodCallIgnored
-                        new File(appDir, env.blobFile).delete();
-                        JSObject empty = new JSObject();
-                        empty.put("record", JSONObject.NULL);
-                        call.resolve(empty);
-                        return;
-                    }
-                    File blobFile = new File(appDir, env.blobFile);
-                    if (!blobFile.exists()) {
-                        call.reject("Missing draft blob file", "IO_ERROR");
-                        return;
-                    }
-                    byte[] bytes = readFileBytes(blobFile, MAX_BYTES);
-                    String actualSha = sha256Hex(bytes);
-                    if (!actualSha.equals(env.bytesSha256)) {
-                        call.reject("Draft blob SHA-256 verification failed", "IO_ERROR");
-                        return;
-                    }
-                    // Best-effort atomic update of lastAccessedAtMs for true LRU without mutating record.savedAtMs.
-                    long updatedLastAccessedAtMs = Math.max(env.lastAccessedAtMs, now);
-                    if (updatedLastAccessedAtMs != env.lastAccessedAtMs) {
-                        try {
-                            JSONObject touchedEnvelope = new JSONObject();
-                            touchedEnvelope.put("record", env.record);
-                            touchedEnvelope.put("blobFile", env.blobFile);
-                            touchedEnvelope.put("bytesSha256", env.bytesSha256);
-                            touchedEnvelope.put("lastAccessedAtMs", updatedLastAccessedAtMs);
-                            byte[] touchedBytes = touchedEnvelope.toString().getBytes(StandardCharsets.UTF_8);
-                            writeFileDurableAtomic(appDir, jsonFile, touchedBytes);
-                            syncDir(appDir);
-                        } catch (Exception ignored) {
-                            // Best-effort: never fail a valid draftGet read if access-time persistence fails.
-                        }
                     }
                     JSObject res = new JSObject();
-                    res.put("record", env.record);
-                    res.put("bytesBase64", Base64.encodeToString(bytes, Base64.NO_WRAP));
+                    res.put("record", result.record);
+                    res.put("bytesBase64", Base64.encodeToString(result.bytes, Base64.NO_WRAP));
                     call.resolve(res);
+                } catch (DraftStoreException e) {
+                    call.reject(e.getMessage(), e.errorCode);
                 } catch (IOException e) {
                     call.reject("draftGet failed: " + e.getMessage(), "IO_ERROR");
                 }
@@ -1153,28 +1316,10 @@ public class NaiaExtBridgePlugin extends Plugin {
             synchronized (draftLock) {
                 try {
                     File appDir = getAppDraftDir(accountScopeHash, appId);
-                    long now = System.currentTimeMillis();
-                    List<DraftEnvelope> live = loadAndPruneAppEnvelopes(appDir, now);
-                    sweepStaleBlobsAfterDirSync(appDir, live);
-
-                    List<DraftEnvelope> matched = new ArrayList<>();
-                    for (DraftEnvelope env : live) {
-                        if (keyPrefix == null || env.docKey.startsWith(keyPrefix)) {
-                            matched.add(env);
-                        }
-                    }
-                    Collections.sort(matched, new Comparator<DraftEnvelope>() {
-                        @Override
-                        public int compare(DraftEnvelope a, DraftEnvelope b) {
-                            int bySaved = Long.compare(b.savedAtMs, a.savedAtMs);
-                            if (bySaved != 0) return bySaved;
-                            return a.docKey.compareTo(b.docKey);
-                        }
-                    });
-
+                    List<JSONObject> matched = draftListInDir(appDir, keyPrefix, System.currentTimeMillis());
                     JSONArray records = new JSONArray();
-                    for (DraftEnvelope env : matched) {
-                        records.put(env.record);
+                    for (JSONObject rec : matched) {
+                        records.put(rec);
                     }
                     JSObject res = new JSObject();
                     res.put("records", records);
@@ -1222,112 +1367,18 @@ public class NaiaExtBridgePlugin extends Plugin {
             synchronized (draftLock) {
                 try {
                     File appDir = getAppDraftDir(accountScopeHash, appId);
-                    if (!appDir.exists() && !appDir.mkdirs()) {
-                        call.reject("Failed creating draft app directory", "IO_ERROR");
-                        return;
-                    }
-                    long now = System.currentTimeMillis();
-                    List<DraftEnvelope> live = loadAndPruneAppEnvelopes(appDir, now);
-
-                    String docKey = recordObj.getString("docKey");
-                    long otherBytes = 0L;
-                    List<DraftEnvelope> otherEntries = new ArrayList<>();
-                    for (DraftEnvelope env : live) {
-                        if (!docKey.equals(env.docKey)) {
-                            otherBytes += Math.max(0L, env.byteLength);
-                            otherEntries.add(env);
-                        }
-                    }
-
-                    if (otherBytes + bytes.length > APP_QUOTA_BYTES) {
-                        call.reject("Draft storage quota exceeded (128 MiB per app)", "QUOTA_EXCEEDED");
-                        return;
-                    }
-
-                    String leaf = sha256HexUtf8Raw(docKey);
-                    File jsonFile = new File(appDir, leaf + ".json");
-                    DraftEnvelope prevEnv = jsonFile.exists() ? readEnvelopeFile(jsonFile) : null;
-                    String previousBlobName = prevEnv != null ? prevEnv.blobFile : null;
-
-                    long savedAtMs = recordObj.optLong("savedAtMs", 0L);
-                    if (savedAtMs <= 0L) {
-                        savedAtMs = now;
-                    }
-                    JSONObject storedRecord = new JSONObject(recordObj.toString());
-                    storedRecord.put("savedAtMs", savedAtMs);
-                    storedRecord.put("byteLength", bytes.length);
-
-                    long lastAccessedAtMs = Math.max(savedAtMs, now);
-                    String bytesSha256 = sha256Hex(bytes);
-                    String newBlobName = leaf + "-" + randomHex(16) + ".bin";
-                    File newBlobFile = new File(appDir, newBlobName);
-
-                    JSONObject envelopeJson = new JSONObject();
-                    envelopeJson.put("record", storedRecord);
-                    envelopeJson.put("blobFile", newBlobName);
-                    envelopeJson.put("bytesSha256", bytesSha256);
-                    envelopeJson.put("lastAccessedAtMs", lastAccessedAtMs);
-                    byte[] envelopeBytes = envelopeJson.toString().getBytes(StandardCharsets.UTF_8);
-
-                    boolean metadataRenamed = false;
-                    try {
-                        writeFileDurableAtomic(appDir, newBlobFile, bytes);
-                        syncDir(appDir);
-                        writeFileDurableAtomic(appDir, jsonFile, envelopeBytes);
-                        metadataRenamed = true;
-                    } catch (IOException e) {
-                        if (!metadataRenamed && newBlobFile.exists()) {
-                            //noinspection ResultOfMethodCallIgnored
-                            newBlobFile.delete();
-                        }
-                        call.reject("Failed writing draft snapshot: " + e.getMessage(), "IO_ERROR");
-                        return;
-                    }
-
-                    // Separate post-rename syncDir: if this fails, keep BOTH new & previous blobs.
-                    try {
-                        syncDir(appDir);
-                    } catch (IOException e) {
-                        call.reject("Post-rename directory sync failed: " + e.getMessage(), "IO_ERROR");
-                        return;
-                    }
-
-                    // Only after post-rename syncDir succeeds: delete previous blob & enforce LRU.
-                    if (previousBlobName != null && !previousBlobName.equals(newBlobName)) {
-                        File oldBlob = new File(appDir, previousBlobName);
-                        if (oldBlob.exists()) {
-                            //noinspection ResultOfMethodCallIgnored
-                            oldBlob.delete();
-                        }
-                    }
-
-                    if (otherEntries.size() + 1 > DEFAULT_MAX_SNAPSHOTS) {
-                        Collections.sort(otherEntries, new Comparator<DraftEnvelope>() {
-                            @Override
-                            public int compare(DraftEnvelope a, DraftEnvelope b) {
-                                int byAccessed = Long.compare(b.lastAccessedAtMs, a.lastAccessedAtMs);
-                                if (byAccessed != 0) return byAccessed;
-                                int bySaved = Long.compare(b.savedAtMs, a.savedAtMs);
-                                if (bySaved != 0) return bySaved;
-                                return a.docKey.compareTo(b.docKey);
-                            }
-                        });
-                        int keepCount = Math.max(0, DEFAULT_MAX_SNAPSHOTS - 1);
-                        for (int i = keepCount; i < otherEntries.size(); i++) {
-                            DraftEnvelope victim = otherEntries.get(i);
-                            //noinspection ResultOfMethodCallIgnored
-                            victim.jsonFile.delete();
-                            //noinspection ResultOfMethodCallIgnored
-                            new File(appDir, victim.blobFile).delete();
-                        }
-                    }
-
-                    List<DraftEnvelope> refreshed = loadAndPruneAppEnvelopes(appDir, now);
-                    sweepStaleBlobsAfterDirSync(appDir, refreshed);
-
+                    long savedAtMs = draftPutInDir(
+                        appDir,
+                        recordObj,
+                        bytes,
+                        System.currentTimeMillis(),
+                        randomHex(16)
+                    );
                     JSObject res = new JSObject();
                     res.put("savedAtMs", savedAtMs);
                     call.resolve(res);
+                } catch (DraftStoreException e) {
+                    call.reject(e.getMessage(), e.errorCode);
                 } catch (JSONException | IOException e) {
                     call.reject("draftPut failed: " + e.getMessage(), "IO_ERROR");
                 }
