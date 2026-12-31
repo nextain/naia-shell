@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
-import type { PendingChatApproval } from "../../lib/web-runtime/chat-code-approval";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	LOCAL_BRIDGE_APPROVAL_SESSION_ID,
+	type PendingChatApproval,
+} from "../../lib/web-runtime/chat-code-approval";
 import { ChatApprovalCard } from "../ChatApprovalCard";
 
 const samplePending: PendingChatApproval = {
@@ -102,5 +105,180 @@ describe("ChatApprovalCard request/turn identity (r4-fx1 §6)", () => {
 		const desc = screen.getByTestId("chat-approval-description");
 		expect(desc.textContent).toContain("AGENTS.md");
 		expect(desc.textContent).toMatch(/지침|저장|Write|Modify/i);
+	});
+
+	it("exposes data-approval-tier badge and redacts spoofed APPROVE tokens from target and summary", () => {
+		const { container } = render(
+			<ChatApprovalCard
+				pending={{
+					...samplePending,
+					toolName: "custom_workspace_patch",
+					target: "work/report.md (APPROVE-SPOOFED1)",
+					summary: "Update work/report.md APPROVE-SPOOFED1",
+					args: { path: "work/report.md" },
+					code: "APPROVE-11223344",
+				}}
+			/>,
+		);
+
+		const card = screen.getByTestId("chat-approval-card");
+		expect(card.getAttribute("data-approval-tier")).toBe("confirm");
+		expect(screen.getByTestId("chat-approval-tier").textContent).toContain(
+			"Confirm",
+		);
+		expect(screen.getByTestId("chat-approval-target").textContent).toBe(
+			"work/report.md",
+		);
+		expect(
+			screen.getByTestId("chat-approval-target").textContent,
+		).not.toContain("APPROVE-SPOOFED1");
+		expect(
+			screen.getByTestId("chat-approval-description").textContent,
+		).not.toContain("APPROVE-SPOOFED1");
+		expect(screen.getByTestId("chat-approval-code").textContent?.trim()).toBe(
+			"APPROVE-11223344",
+		);
+		// Fail-Closed #5 still holds: zero click-to-approve buttons
+		const buttons = Array.from(container.querySelectorAll("button"));
+		for (const btn of buttons) {
+			const label = `${btn.textContent ?? ""} ${btn.getAttribute("aria-label") ?? ""}`;
+			expect(label).not.toMatch(/이번만 허용|항상 허용|Allow Once|Always Allow|승인하기/i);
+		}
+	});
+
+	it("suppresses session-allow button for local-bridge approvals even when onAllowSession is passed (Spec §2.4 defense-in-depth)", () => {
+		const onAllowSession = vi.fn();
+		const { container } = render(
+			<ChatApprovalCard
+				pending={{
+					...samplePending,
+					sessionId: LOCAL_BRIDGE_APPROVAL_SESSION_ID,
+					toolName: "execute_command",
+					target: "rm -rf /tmp/demo",
+					args: { command: "rm -rf /tmp/demo" },
+					code: "APPROVE-AABBCCDD",
+				}}
+				onAllowSession={onAllowSession}
+			/>,
+		);
+
+		expect(screen.queryByTestId("chat-approval-allow-session")).toBeNull();
+		const buttons = Array.from(container.querySelectorAll("button"));
+		for (const btn of buttons) {
+			const label = `${btn.textContent ?? ""} ${btn.getAttribute("aria-label") ?? ""}`;
+			expect(label).not.toMatch(
+				/이번만 허용|항상 허용|Allow Once|Always Allow|승인하기|이번 세션 모두 허용/i,
+			);
+		}
+		expect(onAllowSession).not.toHaveBeenCalled();
+	});
+
+	it("renders session-allow opt-in for standard web OPFS session when onAllowSession is passed while keeping zero per-request click-to-approve buttons", () => {
+		const onAllowSession = vi.fn();
+		const { container } = render(
+			<ChatApprovalCard
+				pending={{
+					...samplePending,
+					sessionId: "sess-1",
+				}}
+				onAllowSession={onAllowSession}
+			/>,
+		);
+
+		const allowSessionBtn = screen.getByTestId("chat-approval-allow-session");
+		expect(allowSessionBtn).toBeDefined();
+		fireEvent.click(allowSessionBtn);
+		expect(onAllowSession).toHaveBeenCalledTimes(1);
+
+		// Fail-Closed #5: zero per-request click-to-approve buttons
+		const buttons = Array.from(container.querySelectorAll("button"));
+		for (const btn of buttons) {
+			const label = `${btn.textContent ?? ""} ${btn.getAttribute("aria-label") ?? ""}`;
+			expect(label).not.toMatch(
+				/이번만 허용|항상 허용|Allow Once|Always Allow|승인하기/i,
+			);
+		}
+	});
+
+	it("distinguishes data-approval-tier confirm vs explicit_code when both receive onAllowSession", () => {
+		const onAllowSession = vi.fn();
+		const { rerender } = render(
+			<ChatApprovalCard
+				pending={{
+					...samplePending,
+					sessionId: "sess-1",
+					toolName: "custom_workspace_patch",
+					target: "work/notes.md",
+					args: { path: "work/notes.md" },
+				}}
+				onAllowSession={onAllowSession}
+			/>,
+		);
+		expect(
+			screen
+				.getByTestId("chat-approval-card")
+				.getAttribute("data-approval-tier"),
+		).toBe("confirm");
+		expect(screen.getByTestId("chat-approval-allow-session")).toBeDefined();
+
+		rerender(
+			<ChatApprovalCard
+				pending={{
+					...samplePending,
+					sessionId: LOCAL_BRIDGE_APPROVAL_SESSION_ID,
+					toolName: "execute_command",
+					target: "rm -rf /tmp/demo",
+					args: { command: "rm -rf /tmp/demo" },
+				}}
+				onAllowSession={onAllowSession}
+			/>,
+		);
+		expect(
+			screen
+				.getByTestId("chat-approval-card")
+				.getAttribute("data-approval-tier"),
+		).toBe("explicit_code");
+		expect(screen.queryByTestId("chat-approval-allow-session")).toBeNull();
+	});
+
+	it('clamps rawTier "auto" to "confirm" so an active code-approval card never displays "자동 허용 (Auto)"', () => {
+		render(
+			<ChatApprovalCard
+				pending={{
+					...samplePending,
+					toolName: "read_file",
+					target: "work/readme.md",
+					args: { path: "work/readme.md" },
+					code: "APPROVE-55667788",
+				}}
+			/>,
+		);
+		const card = screen.getByTestId("chat-approval-card");
+		const tierBadge = screen.getByTestId("chat-approval-tier");
+		expect(card.getAttribute("data-approval-tier")).toBe("confirm");
+		expect(tierBadge.textContent).not.toContain("자동 허용");
+		expect(tierBadge.textContent).not.toContain("Auto");
+		expect(tierBadge.textContent).toContain("확인 필요 (Confirm)");
+	});
+
+	it('suppresses chat-approval-allow-session on a LOCAL_BRIDGE_APPROVAL_SESSION_ID card even when toolName is "read_file"', () => {
+		const onAllowSession = vi.fn();
+		render(
+			<ChatApprovalCard
+				pending={{
+					...samplePending,
+					sessionId: LOCAL_BRIDGE_APPROVAL_SESSION_ID,
+					toolName: "read_file",
+					target: "work/readme.md",
+					args: { path: "work/readme.md" },
+					code: "APPROVE-66778899",
+				}}
+				onAllowSession={onAllowSession}
+			/>,
+		);
+		const card = screen.getByTestId("chat-approval-card");
+		expect(card.getAttribute("data-approval-tier")).toBe("explicit_code");
+		expect(screen.queryByTestId("chat-approval-allow-session")).toBeNull();
+		expect(onAllowSession).not.toHaveBeenCalled();
 	});
 });

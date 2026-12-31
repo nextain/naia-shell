@@ -953,31 +953,7 @@ async function main() {
 
 	// ③ 스테이징 — 정책은 매트릭스 staging 필드가 소유(P1-R1: 하드코딩이면 매트릭스가 장식이 됨)
 	const stagingUnits = [
-		{
-			key: "agent",
-			script: "scripts/stage-agent.mjs",
-			sibling: pairedAgentRoot,
-		},
-		{
-			key: "bgmSidecar",
-			script: "scripts/stage-bgm-sidecar.mjs",
-			sibling: resolve(SHELL, "../bgm-sidecar"),
-		},
-		{
-			key: "naiaBridge",
-			script: "scripts/stage-naia-bridge.mjs",
-			sibling: resolve(SHELL, "../naia-bridge"),
-		},
-		{
-			key: "cascadeLoader",
-			script: "scripts/stage-cascade-loader.mjs",
-			sibling: CASCADE_LOADER_SIBLING,
-		},
-		{
-			key: "herdr",
-			script: "scripts/stage-herdr.mjs",
-			sibling: resolve(herdrReleaseDir(), "herdr.exe"),
-		},
+		...createCoreStagingUnits(pairedAgentRoot),
 		// Which platforms carry a VoxCPM2 runtime is a matrix fact, not a
 		// condition to restate here (#530). Naming win32 in code is what kept
 		// Linux out even after the matrix declared it, and would do so again
@@ -1009,21 +985,16 @@ async function main() {
 	let herdrPresent = false;
 	let voxcpm2RuntimePresent = false;
 	for (const unit of stagingUnits) {
-		if (
-			store === "mas" &&
-			["agent", "bgmSidecar", "naiaBridge", "herdr", "cascadeLoader", "voxcpm2Runtime"].includes(
-				unit.key,
-			)
-		) {
-			console.log(
-				`[stage-runtime] ③ ${unit.key} skip — store=mas 프로파일에서 네이티브 사이드카 배제`,
-			);
-			continue;
-		}
-		if (desktopWebCore && unit.key !== "naiaBridge") {
-			console.log(
-				`[stage-runtime] ③ ${unit.key} skip — desktop Web+Bridge 단일 코어 모드에서 레거시 사이드카 배제`,
-			);
+		if (shouldSkipStagingUnit(unit.key, { store, desktopWebCore })) {
+			if (store === "mas") {
+				console.log(
+					`[stage-runtime] ③ ${unit.key} skip — store=mas 프로파일에서 네이티브 사이드카 배제`,
+				);
+			} else {
+				console.log(
+					`[stage-runtime] ③ ${unit.key} skip — desktop Web+Bridge 단일 코어 모드에서 레거시 사이드카 배제`,
+				);
+			}
 			continue;
 		}
 		if (unit.key === "herdr" && storeProfile?.includeHerdr === false) {
@@ -1119,6 +1090,56 @@ async function main() {
 		(store === null ? " --features builtin-updater" : "") +
 		(process.env.NAIA_TAURI_NO_BUNDLE === "1" ? " --no-bundle" : "");
 	run(tauriBuildCommand, SHELL, tauriBuildEnv);
+}
+
+export function createCoreStagingUnits(
+	pairedAgentRoot,
+	shellDir = SHELL,
+	cascadeLoaderSibling = CASCADE_LOADER_SIBLING,
+	herdrDir = herdrReleaseDir(),
+) {
+	return [
+		{
+			key: "agent",
+			script: "scripts/stage-agent.mjs",
+			sibling: pairedAgentRoot,
+		},
+		{
+			key: "bgmSidecar",
+			script: "scripts/stage-bgm-sidecar.mjs",
+			sibling: resolve(shellDir, "../bgm-sidecar"),
+		},
+		{
+			key: "naiaBridge",
+			script: "scripts/stage-naia-bridge.mjs",
+			sibling: resolve(shellDir, "../naia-bridge"),
+		},
+		{
+			key: "cascadeLoader",
+			script: "scripts/stage-cascade-loader.mjs",
+			sibling: cascadeLoaderSibling,
+		},
+		{
+			key: "herdr",
+			script: "scripts/stage-herdr.mjs",
+			sibling: resolve(herdrDir, "herdr.exe"),
+		},
+	];
+}
+
+export function shouldSkipStagingUnit(unitKey, { store, desktopWebCore }) {
+	return (
+		(store === "mas" &&
+			[
+				"agent",
+				"bgmSidecar",
+				"naiaBridge",
+				"herdr",
+				"cascadeLoader",
+				"voxcpm2Runtime",
+			].includes(unitKey)) ||
+		(Boolean(desktopWebCore) && unitKey !== "naiaBridge")
+	);
 }
 
 // vitest 가 순수 함수만 import 할 수 있도록 main 은 직접 실행 시에만.

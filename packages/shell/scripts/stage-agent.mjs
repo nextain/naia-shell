@@ -33,6 +33,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
 	REQUIRED_AGENT_COMMIT,
 	REQUIRED_MEMORY_COMMIT,
@@ -80,6 +81,21 @@ function normalizePath(path) {
 	return resolve(path).replaceAll("\\", "/");
 }
 
+export function verifyPairedMemoryCheckout(memoryDir, stage, options = {}) {
+	const problem = validateMemoryCheckout(
+		memoryDir,
+		REQUIRED_MEMORY_COMMIT,
+		REQUIRED_MEMORY_VERSION,
+		options,
+	);
+	if (problem) {
+		throw new Error(
+			`[stage-agent] paired naia-memory ${problem} (${stage}): ${memoryDir}`,
+		);
+	}
+}
+
+function runStageAgentMain() {
 const AGENT_SCRIPT = process.env.NAIA_AGENT_SCRIPT;
 const AGENT_PROTO_DIR = process.env.NAIA_AGENT_PROTO_DIR;
 if (!AGENT_SCRIPT || !AGENT_PROTO_DIR) {
@@ -206,13 +222,10 @@ if (!existsSync(AGENT)) {
 
 const MEMORY = resolve(AGENT, "../naia-memory");
 function assertPairedMemoryCheckout(stage) {
-	const problem = validateMemoryCheckout(
-		MEMORY,
-		REQUIRED_MEMORY_COMMIT,
-		REQUIRED_MEMORY_VERSION,
-	);
-	if (problem) {
-		die(`[stage-agent] paired naia-memory ${problem} (${stage}): ${MEMORY}`);
+	try {
+		verifyPairedMemoryCheckout(MEMORY, stage);
+	} catch (err) {
+		die(err instanceof Error ? err.message : String(err));
 	}
 }
 assertPairedMemoryCheckout("before build");
@@ -354,3 +367,9 @@ for (const p of [
 	}
 }
 console.log(`[stage-agent] ✅ 스테이징 완료: ${STAGE}`);
+}
+
+const isMain =
+	process.argv[1] &&
+	resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) runStageAgentMain();

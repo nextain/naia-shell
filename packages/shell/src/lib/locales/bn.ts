@@ -342,6 +342,7 @@ export default {
 	"chat.wireError.scope": "এই চ্যানেল ওই জ্ঞান অ্যাক্সেস করতে পারে না।",
 	"chat.wireError.session": "AI সেশনের মেয়াদ শেষ। নতুন কথোপকথন শুরু করুন।",
 	"chat.wireError.processing": "নির্বাচিত AI প্রক্রিয়াকরণ স্থান পরীক্ষা বা অনুমোদন করুন।",
+	"chat.wireError.contextWindow": "কথোপকথনটি মডেলের প্রসঙ্গ সীমা অতিক্রম করেছে। একটি নতুন কথোপকথন শুরু করুন বা ইনপুট সংক্ষিপ্ত করুন।",
 	"chat.noAuthMessage": "AI চ্যাট শুরু করতে, Naia অ্যাকাউন্টে লগ ইন করুন বা AI মডেল সেট করুন।",
 	"chat.noAuthConfirm": "AI মডেল সেটিং",
 	"chat.settings": "সেটিংস",

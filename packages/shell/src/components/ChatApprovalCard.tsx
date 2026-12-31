@@ -1,5 +1,13 @@
 import { useState } from "react";
-import type { PendingChatApproval } from "../lib/web-runtime/chat-code-approval";
+import {
+	classifyShellApprovalTier,
+	getShellApprovalTierLabel,
+	redactApprovalCodeTokens,
+} from "../lib/web-runtime/approval-tier-policy";
+import {
+	type PendingChatApproval,
+	isSessionAutoApprovalForbidden,
+} from "../lib/web-runtime/chat-code-approval";
 
 interface Props {
 	pending: PendingChatApproval;
@@ -20,7 +28,9 @@ function formatExpiresAt(ms: number): string {
 }
 
 function describeApprovalAction(pending: PendingChatApproval): string {
-	const target = pending.target?.trim() || pending.toolName;
+	const target =
+		redactApprovalCodeTokens(pending.target?.trim() || "") || pending.toolName;
+	const safeSummary = redactApprovalCodeTokens(pending.summary?.trim() || "");
 	const leaf = target.split("/").pop()?.toLowerCase() ?? "";
 	switch (pending.toolName) {
 		case "skill_ax_doc_write":
@@ -37,8 +47,8 @@ function describeApprovalAction(pending: PendingChatApproval): string {
 		case "execute_command":
 			return `명령 실행 (Run command): ${target}`;
 		default:
-			if (pending.summary?.trim() && pending.summary.trim() !== pending.toolName) {
-				return `작업 실행 요청 (Action request): ${pending.summary.trim()}`;
+			if (safeSummary && safeSummary !== pending.toolName) {
+				return `작업 실행 요청 (Action request): ${safeSummary}`;
 			}
 			return `도구 실행 요청 (Tool execution: ${pending.toolName}): ${target}`;
 	}
@@ -46,12 +56,31 @@ function describeApprovalAction(pending: PendingChatApproval): string {
 
 /**
  * System approval request card displayed directly in the chat timeline.
- * Fail-Closed: intentionally contains NO click-to-approve button. The user
- * must submit the one-time APPROVE-XXXXXXXX code via the chat input.
+ * - Fail-Closed #5: intentionally contains zero per-request click-to-approve
+ *   buttons (`Allow Once` / `Always Allow`); single-request approval requires
+ *   submitting the one-time `APPROVE-XXXXXXXX` code via the chat input.
+ * - Spec §2.4 defense-in-depth: `onAllowSession` ("이번 세션 모두 허용") is
+ *   strictly suppressed whenever `isSessionAutoApprovalForbidden(pending.sessionId)`
+ *   is true (`LOCAL_BRIDGE_APPROVAL_SESSION_ID`), even if a caller passes
+ *   `onAllowSession`, while non-local-bridge web OPFS sessions preserve
+ *   Spec §2.4 opt-in behavior when `onAllowSession` is provided.
  */
 export function ChatApprovalCard({ pending, onAllowSession }: Props) {
 	const [copied, setCopied] = useState(false);
+	const canAllowSession =
+		Boolean(onAllowSession) &&
+		!isSessionAutoApprovalForbidden(pending.sessionId);
 	const actionDescription = describeApprovalAction(pending);
+	const safeTarget = redactApprovalCodeTokens(pending.target);
+	const rawTier = classifyShellApprovalTier({
+		toolName: pending.toolName,
+		target: pending.target,
+		sessionId: pending.sessionId,
+		args: pending.args,
+		description: pending.summary,
+	});
+	const tier = rawTier === "auto" ? "confirm" : rawTier;
+	const tierLabel = getShellApprovalTierLabel(tier);
 
 	const handleCopyCode = () => {
 		if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
@@ -72,11 +101,18 @@ export function ChatApprovalCard({ pending, onAllowSession }: Props) {
 		<div
 			className="chat-message system chat-approval-card"
 			data-testid="chat-approval-card"
+			data-approval-tier={tier}
 			role="status"
 			aria-live="polite"
 		>
 			<div className="chat-approval-card__header">
 				<strong>실행 승인 코드 입력 필요</strong>
+				<span
+					className="chat-approval-card__tier"
+					data-testid="chat-approval-tier"
+				>
+					{tierLabel.badge}
+				</span>
 				<span className="chat-approval-card__expiry">
 					만료: {formatExpiresAt(pending.expiresAt)}
 				</span>
@@ -104,7 +140,7 @@ export function ChatApprovalCard({ pending, onAllowSession }: Props) {
 				</div>
 				<div>
 					<dt>대상</dt>
-					<dd data-testid="chat-approval-target">{pending.target}</dd>
+					<dd data-testid="chat-approval-target">{safeTarget}</dd>
 				</div>
 				<div>
 					<dt>변경 크기</dt>
@@ -129,7 +165,7 @@ export function ChatApprovalCard({ pending, onAllowSession }: Props) {
 				>
 					{copied ? "복사됨" : "코드 복사"}
 				</button>
-				{onAllowSession && (
+				{canAllowSession && (
 					<button
 						type="button"
 						className="chat-approval-card__allow-session-btn"

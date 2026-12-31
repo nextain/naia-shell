@@ -342,6 +342,7 @@ export default {
 	"chat.wireError.scope": "Kanal ini tidak dapat mengakses pengetahuan tersebut.",
 	"chat.wireError.session": "Sesi AI telah kedaluwarsa. Mulai percakapan baru.",
 	"chat.wireError.processing": "Periksa atau setujui lokasi pemrosesan AI yang dipilih.",
+	"chat.wireError.contextWindow": "Percakapan melebihi batas konteks model. Mulai percakapan baru atau persingkat input.",
 	"chat.noAuthMessage": "Untuk memulai obrolan, masuk ke akun Naia Anda atau konfigurasikan model AI.",
 	"chat.noAuthConfirm": "Pengaturan Model AI",
 	"chat.settings": "Pengaturan",

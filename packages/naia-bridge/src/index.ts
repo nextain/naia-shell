@@ -150,6 +150,7 @@ export {
 export {
 	buildBridgeConnectUrl,
 	openUrlInBrowser,
+	resolveChromeAppCommand,
 	validateHttpUrl,
 } from "./open-browser.js";
 export {

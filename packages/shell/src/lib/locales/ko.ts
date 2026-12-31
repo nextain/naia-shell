@@ -345,6 +345,7 @@ export default {
 	"chat.wireError.scope": "이 채널에서는 해당 지식에 접근할 수 없습니다.",
 	"chat.wireError.session": "AI 세션이 만료되었습니다. 새 대화를 시작해 주세요.",
 	"chat.wireError.processing": "선택한 AI 처리 위치를 확인하거나 승인이 필요합니다.",
+	"chat.wireError.contextWindow": "대화가 모델의 컨텍스트 한도를 초과했습니다. 새 대화를 시작하거나 입력을 줄여 주세요.",
 	"chat.noAuthMessage": "AI 대화를 시작하려면 Naia 계정 로그인이나 AI 모델 설정이 필요합니다.\n설정의 About 탭에서 Naia 계정에 로그인하거나, AI 모델 탭에서 모델 설정을 완료해주세요.",
 	"chat.noAuthConfirm": "AI 모델 설정",
 	"chat.settings": "설정",

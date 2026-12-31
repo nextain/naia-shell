@@ -342,6 +342,7 @@ export default {
 	"chat.wireError.scope": "Kênh này không thể truy cập nguồn kiến thức đó.",
 	"chat.wireError.session": "Phiên AI đã hết hạn. Hãy bắt đầu cuộc trò chuyện mới.",
 	"chat.wireError.processing": "Hãy kiểm tra hoặc phê duyệt vị trí xử lý AI đã chọn.",
+	"chat.wireError.contextWindow": "Cuộc trò chuyện đã vượt quá giới hạn ngữ cảnh của mô hình. Hãy bắt đầu cuộc trò chuyện mới hoặc rút ngắn nội dung nhập.",
 	"chat.noAuthMessage": "Để bắt đầu trò chuyện, hãy đăng nhập tài khoản Naia hoặc cấu hình mô hình AI.",
 	"chat.noAuthConfirm": "Cài đặt mô hình AI",
 	"chat.settings": "Cài đặt",

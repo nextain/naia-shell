@@ -342,6 +342,7 @@ export default {
 	"chat.wireError.scope": "Este canal no puede acceder a ese conocimiento.",
 	"chat.wireError.session": "La sesión de IA caducó. Inicia una nueva conversación.",
 	"chat.wireError.processing": "Comprueba o aprueba la ubicación de procesamiento de IA seleccionada.",
+	"chat.wireError.contextWindow": "La conversación superó el límite de contexto del modelo. Inicia una nueva conversación o acorta el mensaje.",
 	"chat.noAuthMessage": "Para iniciar el chat, inicie sesión en su cuenta Naia o configure un modelo de IA.",
 	"chat.noAuthConfirm": "Configuración del modelo de IA",
 	"chat.settings": "Configuración",
